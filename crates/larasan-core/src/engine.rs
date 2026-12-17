@@ -804,3 +804,80 @@ impl Larasan {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::State;
+
+    fn engine_di(dir: &std::path::Path) -> Larasan {
+        let layout = Layout::new(dir);
+        layout.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.join("hosts-uji"));
+        state.save(&layout.state_file()).expect("simpan state");
+        Larasan::open(layout).expect("buka engine")
+    }
+
+    #[test]
+    fn snapshot_memuat_service_dan_situs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
+        let report = engine.sync_sites().expect("sync");
+        assert_eq!(report.sites.len(), 1);
+        assert_eq!(report.sites[0].url, "http://blog.test");
+
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.root, dir.path());
+        assert!(snapshot.notes.iter().any(|note| note.contains("belum terpasang")));
+        assert!(!snapshot.components.is_empty());
+    }
+
+    #[test]
+    fn pengaturan_tidak_valid_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let mut settings = engine.state().settings.clone();
+        settings.tld = String::new();
+        assert!(engine.apply_settings(settings.clone()).is_err());
+
+        settings.tld = "test".to_string();
+        settings.backup_keep = 0;
+        assert!(engine.apply_settings(settings.clone()).is_err());
+
+        settings.backup_keep = 3;
+        settings.web_server = "lighttpd".to_string();
+        assert!(engine.apply_settings(settings).is_err());
+    }
+
+    #[test]
+    fn pengaturan_valid_tersimpan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let mut settings = engine.state().settings.clone();
+        settings.tld = "lokal".to_string();
+        settings.http_port = 8080;
+        engine.apply_settings(settings).expect("simpan");
+
+        let ulang = Larasan::open(Layout::new(dir.path())).expect("buka ulang");
+        assert_eq!(ulang.state().settings.tld, "lokal");
+        assert_eq!(ulang.state().settings.http_port, 8080);
+    }
+
+    #[test]
+    fn situs_dijeda_hilang_dari_hosts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("toko")).expect("mkdir");
+        engine.sync_sites().expect("sync");
+
+        let hosts_path = engine.hosts_path().to_path_buf();
+        let isi = std::fs::read_to_string(&hosts_path).expect("baca hosts");
+        assert!(isi.contains("toko.test"));
+
+        engine.set_site_paused("toko", true).expect("jeda");
+        let isi = std::fs::read_to_string(&hosts_path).expect("baca hosts");
+        assert!(!isi.contains("toko.test"));
+    }
+}
