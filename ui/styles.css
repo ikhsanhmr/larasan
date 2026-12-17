@@ -114,7 +114,7 @@ html, body {
 .services { display: flex; flex-direction: column; gap: 0; }
 .svc {
   display: flex; align-items: center; gap: 9px;
-  height: 32px;
+  height: 28px;
 }
 .toggle {
   width: 26px; height: 13px; border-radius: 999px;
@@ -134,7 +134,7 @@ html, body {
 .svc-idle .svc-name { color: #4b5563; }
 
 .port-column { display: flex; flex-direction: column; gap: 0; padding-top: 0; }
-.port-row { display: flex; align-items: center; gap: 22px; height: 32px; }
+.port-row { display: flex; align-items: center; gap: 22px; height: 28px; }
 .port-value { font-size: 13.5px; color: #1f2328; min-width: 96px; }
 .link-btn {
   border: 0; background: transparent; color: #1a73e8;
@@ -198,25 +198,25 @@ html, body {
   border-radius: 4px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
   padding: 5px 0;
-  min-width: 250px;
+  min-width: 190px;
   z-index: 20;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .menu.hidden { display: none; }
 .menu-item {
   position: relative;
   display: flex; align-items: center; gap: 10px;
-  height: 40px;
-  padding: 0 12px 0 10px;
+  height: 26px;
+  padding: 0 10px 0 8px;
   cursor: default;
   white-space: nowrap;
 }
 .menu-item:hover, .menu-item.active { background: #cfe4fb; }
 .menu-item .label { flex: 1; }
-.menu-item .mico { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
+.menu-item .mico { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; }
 .menu-item .arrow { color: #6b7280; font-size: 11px; }
 .menu-item .check { width: 12px; color: #12b76a; font-size: 11px; }
-.menu-sep { height: 1px; background: #eceff2; margin: 6px 0; }
+.menu-sep { height: 1px; background: #eceff2; margin: 4px 0; }
 .menu .submenu {
   display: none;
   position: absolute;
