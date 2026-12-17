@@ -1,0 +1,15 @@
+/target
+**/target
+node_modules/
+/ui/dist
+/src-tauri/gen
+/data/
+/logs/
+/tmp/
+/bin/
+/www/*
+!/www/.gitkeep
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
