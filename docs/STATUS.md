@@ -51,3 +51,9 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 - Menu konteks Explorer untuk membuka folder situs.
 - Uninstaller yang membersihkan tray icon dan file hosts. Saat ini uninstall hanya menghapus aplikasi; folder `www/`, `data/`, dan `bin/` tetap ada (dan memang sengaja, supaya data tidak hilang).
 - Pemeriksaan pembaruan aplikasi.
+
+## Installer Windows
+
+Workflow `.github/workflows/build-windows.yml` membangun `Larasan_<versi>_x64-setup.exe` (NSIS, target `x86_64-pc-windows-msvc`) di runner Windows milik GitHub, menghitung SHA256, menyimpannya sebagai artifact, dan melampirkannya ke rilis saat ada tag `v*`.
+
+Kejujuran soal status: workflow ini **belum pernah dijalankan**. Repo GitHub masih kosong dan tidak ada satu pun run CI, jadi tidak ada installer yang bisa diunduh sekarang. Yang sudah diperiksa di mesin Linux: YAML-nya valid, perintah `cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis` sesuai CLI Tauri 2, dan path hasil build cocok dengan `src-tauri/target/<triple>/release/bundle/nsis`. Angka ukuran installer dan RAM idle tetap harus diukur setelah build pertama berhasil.

@@ -15,7 +15,17 @@ Kalau `git` meminta login, ikuti prompt-nya (browser atau token). Skrip ini tida
 ## Setelah push
 
 1. Workflow **CI** jalan otomatis pada push ke `main` (tes di Ubuntu dan Windows).
-2. Untuk membuat installer: buka tab Actions, jalankan **Build installer Windows**, lalu unduh artifact `larasan-windows`.
+2. Untuk membuat installer, buat tag versi lalu dorong tag itu:
+
+   ```powershell
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+   Tag `v*` memicu workflow **Build installer Windows**, yang membangun installer NSIS di runner Windows, menyimpannya sebagai artifact `larasan-windows-x64`, lalu melampirkan dua berkas ke GitHub Release: `Larasan_0.1.0_x64-setup.exe` dan `Larasan_0.1.0_x64-setup.exe.sha256`. Halaman `releases/latest` di README akan menunjuk ke rilis ini.
+3. Tanpa tag, workflow tetap bisa dijalankan manual dari tab Actions (**Run workflow**). Hasilnya hanya artifact, tidak ada rilis.
+
+Syarat nama aset: versi di `src-tauri/tauri.conf.json` dan `Cargo.toml` harus sama dengan angka di tag. Kalau berbeda, workflow tetap jalan tetapi menulis peringatan di ringkasan.
 
 ## Kalau ada yang salah
 

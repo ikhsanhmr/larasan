@@ -2,6 +2,33 @@
 
 Local development environment portable untuk Windows 10/11 64-bit, ditulis dengan Rust dan Tauri 2. Alur pakainya mirip Laragon: klik Start All, folder di `www/` langsung bisa dibuka sebagai `http://nama.test`. Semua kode lisensi MIT, ditulis dari nol, tanpa kode, logo, ikon, atau nama dari Laragon.
 
+## Download (Windows 10/11)
+
+Installer resmi selalu ada di halaman rilis terbaru:
+
+**https://github.com/ikhsanhmr/larasan/releases/latest**
+
+Berkas yang ada di setiap rilis:
+
+- `Larasan_<versi>_x64-setup.exe` - installer NSIS, dipasang untuk pemakai saat ini (tidak perlu hak admin)
+- `Larasan_<versi>_x64-setup.exe.sha256` - checksum SHA256 untuk berkas yang sama
+
+Cara pasang:
+
+1. Buka tautan di atas, lalu unduh berkas `Larasan_<versi>_x64-setup.exe`.
+2. Windows akan menampilkan peringatan **Windows protected your PC** dari SmartScreen. Ini muncul karena installer belum ditandatangani secara digital (sertifikat code signing berbayar). Klik **More info**, lalu **Run anyway**.
+3. Ikuti wizard pemasangan, lalu jalankan Larasan dari menu Start.
+
+Cek checksum (opsional, di PowerShell):
+
+```powershell
+Get-FileHash .\Larasan_0.1.0_x64-setup.exe -Algorithm SHA256
+```
+
+Bandingkan hasilnya dengan isi berkas `.sha256` dari halaman rilis yang sama.
+
+Installer dibangun otomatis oleh GitHub Actions setiap kali ada tag `v*` (workflow `.github/workflows/build-windows.yml`). Kalau rilis gagal, hasil build tetap tersimpan sebagai artifact di tab Actions. Cara membangun sendiri ada di bagian Mulai cepat di bawah.
+
 ## Yang sudah jalan dan yang belum
 
 Baca `docs/STATUS.md` sebelum memakai. Di situ ada daftar fitur yang sudah teruji, yang baru ditulis dan belum diuji di Windows, dan yang belum ada sama sekali. Proyek ini tidak punya tombol dekoratif: setiap tombol di UI memanggil fungsi yang benar-benar ada, dan fitur yang butuh komponen belum terpasang akan menolak dengan pesan yang jelas.
