@@ -231,6 +231,10 @@ pub fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), String>
             "logs" => core.layout().logs(),
             "data" => core.layout().data(),
             "etc" => core.layout().etc(),
+            "terminal" => {
+                let root = core.layout().root().to_path_buf();
+                return larasan_core::platform::open_terminal(&root).map_err(error_text);
+            }
             other => return Err(format!("folder tidak dikenal: {other}")),
         };
         larasan_core::platform::open_path(&path).map_err(error_text)

@@ -7,121 +7,62 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <header class="bar">
-      <div class="brand">
-        <span class="dot"></span>
-        <h1>Larasan</h1>
-        <span id="root-path" class="muted"></span>
+    <div class="app">
+      <div class="titlebar">
+        <span class="title-icon"></span>
+        <span id="window-title" class="title-text">Larasan</span>
+        <span class="win-buttons">
+          <button class="win-btn" aria-label="Minimize">&#8211;</button>
+          <button class="win-btn" aria-label="Maximize">&#9633;</button>
+          <button class="win-btn close" aria-label="Close">&#10005;</button>
+        </span>
       </div>
-      <div class="actions">
-        <button id="btn-start" class="primary">Start All</button>
-        <button id="btn-stop">Stop All</button>
-        <button id="btn-sync">Sync vhost</button>
+
+      <div class="topbar">
+        <button id="menu-button" class="menu-button">
+          <span class="mark"></span>
+          <span class="menu-label">Menu</span>
+        </button>
+        <div class="top-right">
+          <span class="chip">[default]</span>
+          <button id="btn-help" class="icon-btn help" title="Bantuan">h</button>
+          <button id="btn-preferences" class="icon-btn" title="Pengaturan">&#9881;</button>
+        </div>
       </div>
-    </header>
 
-    <p id="banner" class="banner" hidden></p>
+      <div id="dashboard" class="dashboard">
+        <div class="services" id="service-list"></div>
+        <div class="port-column" id="port-list"></div>
+      </div>
 
-    <main>
-      <section class="card">
-        <div class="card-head">
-          <h2>Service</h2>
-          <span id="service-summary" class="muted"></span>
+      <div id="panel" class="panel hidden">
+        <div class="panel-head">
+          <h2 id="panel-title">Panel</h2>
+          <button id="panel-close" class="link-btn">Tutup</button>
         </div>
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Service</th>
-              <th>Status</th>
-              <th>PID</th>
-              <th>Port</th>
-              <th>Aksi</th>
-            </tr>
-          </thead>
-          <tbody id="service-rows"></tbody>
-        </table>
-      </section>
+        <div id="panel-body" class="panel-body"></div>
+      </div>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Situs</h2>
-          <span id="site-summary" class="muted"></span>
-        </div>
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Nama</th>
-              <th>URL</th>
-              <th>Folder</th>
-              <th>Aksi</th>
-            </tr>
-          </thead>
-          <tbody id="site-rows"></tbody>
-        </table>
-        <div class="row-actions">
-          <button id="btn-new-app">Quick App</button>
-          <button id="btn-open-www">Buka folder www</button>
-        </div>
-      </section>
+      <p id="banner" class="banner" hidden></p>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Komponen</h2>
-          <span class="muted">Unduhan resmi vendor, checksum diperiksa</span>
-        </div>
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Komponen</th>
-              <th>Terpasang</th>
-              <th>Aktif</th>
-              <th>Aksi</th>
-            </tr>
-          </thead>
-          <tbody id="component-rows"></tbody>
-        </table>
-      </section>
+      <div class="bottombar">
+        <button id="btn-toggle" class="bar-btn"><span class="ico">&#9632;</span><span id="toggle-label">Start</span></button>
+        <button id="btn-web" class="bar-btn"><span class="ico">&#127760;</span>Web</button>
+        <button id="btn-database" class="bar-btn"><span class="ico">&#128449;</span>Database</button>
+        <button id="btn-terminal" class="bar-btn"><span class="ico">&#9000;</span>Terminal</button>
+        <button id="btn-root" class="bar-btn"><span class="ico">&#128193;</span>Root</button>
+      </div>
+    </div>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Log</h2>
-          <select id="log-select"></select>
-        </div>
-        <pre id="log-view" class="log"></pre>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>Pengaturan</h2>
-        </div>
-        <form id="settings-form" class="grid">
-          <label>TLD <input id="set-tld" name="tld" /></label>
-          <label>Port HTTP <input id="set-http" name="http_port" type="number" /></label>
-          <label>Port HTTPS <input id="set-https" name="https_port" type="number" /></label>
-          <label>Port MySQL <input id="set-mysql" name="mysql_port" type="number" /></label>
-          <label>Port PostgreSQL <input id="set-pg" name="postgres_port" type="number" /></label>
-          <label>Port PHP FastCGI <input id="set-php" name="php_fastcgi_port" type="number" /></label>
-          <label>Web server
-            <select id="set-web">
-              <option value="apache">Apache</option>
-              <option value="nginx">Nginx</option>
-            </select>
-          </label>
-          <label>Simpan backup <input id="set-keep" name="backup_keep" type="number" min="1" /></label>
-          <div class="full">
-            <button type="submit" class="primary">Simpan pengaturan</button>
-          </div>
-        </form>
-      </section>
-    </main>
+    <div id="menu" class="menu hidden"></div>
 
     <dialog id="dialog">
       <form method="dialog" id="dialog-form">
         <h2 id="dialog-title">Judul</h2>
-        <div id="dialog-body" class="grid"></div>
+        <div id="dialog-body" class="dialog-body"></div>
         <div class="dialog-actions">
-          <button value="cancel" id="dialog-cancel">Batal</button>
-          <button value="ok" class="primary" id="dialog-ok">Jalankan</button>
+          <button value="cancel">Batal</button>
+          <button value="ok" class="primary">Jalankan</button>
         </div>
       </form>
     </dialog>

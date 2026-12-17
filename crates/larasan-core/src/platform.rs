@@ -124,6 +124,30 @@ pub fn open_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Membuka terminal di folder tertentu.
+pub fn open_terminal(dir: &std::path::Path) -> Result<()> {
+    let text = dir.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "cmd.exe", "/K"])
+            .arg(format!("cd /d {text}"));
+        hide_console(&mut cmd);
+        cmd.spawn()
+            .map_err(|e| Error::process(format!("gagal membuka terminal di {text}: {e}")))?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open")
+            .arg(&text)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| Error::process(format!("gagal membuka terminal di {text}: {e}")))?;
+    }
+    Ok(())
+}
+
 /// Membuka folder di file manager.
 pub fn open_path(path: &std::path::Path) -> Result<()> {
     let text = path.to_string_lossy().to_string();

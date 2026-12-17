@@ -1,4 +1,5 @@
-// UI Larasan: tanpa framework, hanya DOM API dan pemanggilan command Tauri.
+// UI Larasan. Tata letak mengikuti acuan Laragon: daftar service di kiri,
+// port di kanan, baris tombol di bawah, dan menu popup dari tombol Menu.
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -12,21 +13,9 @@ type ServiceStatus = {
   detail: string;
 };
 
-type SiteView = {
-  name: string;
-  url: string;
-  root: string;
-  paused: boolean;
-  tls: boolean;
-  php: boolean;
-};
+type SiteView = { name: string; url: string; root: string; paused: boolean; tls: boolean; php: boolean };
 
-type ComponentView = {
-  id: string;
-  display: string;
-  installed: string[];
-  active: string | null;
-};
+type ComponentView = { id: string; display: string; installed: string[]; active: string | null };
 
 type Settings = {
   tld: string;
@@ -52,19 +41,45 @@ type Snapshot = {
   notes: string[];
 };
 
-type ActionReport = {
-  started: string[];
-  failed: string[];
-  skipped: string[];
-  notes: string[];
+type ActionReport = { started: string[]; failed: string[]; skipped: string[]; notes: string[] };
+type Extension = { name: string; enabled: boolean };
+
+type MenuNode = {
+  label: string;
+  action?: () => void;
+  submenu?: MenuNode[];
+  check?: boolean;
+  separator?: boolean;
 };
 
-type SyncReport = {
-  sites: SiteView[];
-  hosts_changed: boolean;
-  files_written: number;
-  skipped_folders: string[];
+const SERVICE_COMPONENT: Record<string, string> = {
+  apache: "apache",
+  nginx: "nginx",
+  php: "php",
+  mysql: "mariadb",
+  postgres: "postgres",
+  ngrok: "ngrok",
 };
+
+let snapshot: Snapshot | null = null;
+
+const ICONS: Record<string, string> = {
+  lock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#12b76a" stroke-width="2.4"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+  stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1a73e8" stroke-width="2.4"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+  start: '<svg width="12" height="12" viewBox="0 0 24 24" fill="#12b76a"><path d="M7 4l13 8-13 8z"/></svg>',
+  web: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18"/></svg>',
+  database: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
+  terminal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>',
+  root: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+};
+
+function icon(name: string): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = "ico";
+  span.innerHTML = ICONS[name] ?? "";
+  return span;
+}
+
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -74,7 +89,7 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
-function banner(message: string, kind: "error" | "info" = "error"): void {
+function banner(message: string, kind: "error" | "info" = "info"): void {
   const node = el<HTMLParagraphElement>("banner");
   if (!message) {
     node.hidden = true;
@@ -82,7 +97,7 @@ function banner(message: string, kind: "error" | "info" = "error"): void {
     return;
   }
   node.hidden = false;
-  node.className = kind === "info" ? "banner info" : "banner";
+  node.className = kind === "error" ? "banner" : "banner info";
   node.textContent = message;
 }
 
@@ -90,305 +105,427 @@ async function call<T>(command: string, args: Record<string, unknown> = {}): Pro
   try {
     return await invoke<T>(command, args);
   } catch (error) {
-    banner(String(error));
+    banner(String(error), "error");
     throw error;
   }
 }
 
-function button(label: string, onClick: () => void, extraClass = ""): HTMLButtonElement {
-  const node = document.createElement("button");
-  node.textContent = label;
-  if (extraClass) {
-    node.className = extraClass;
-  }
-  node.addEventListener("click", onClick);
-  return node;
+function componentOf(serviceId: string): ComponentView | undefined {
+  const target = SERVICE_COMPONENT[serviceId];
+  return snapshot?.components.find((item) => item.id === target);
+}
+
+function serviceVersion(serviceId: string): string {
+  return componentOf(serviceId)?.active ?? "";
 }
 
 function renderServices(services: ServiceStatus[]): void {
-  const body = el<HTMLTableSectionElement>("service-rows");
-  body.innerHTML = "";
-  let running = 0;
-  for (const service of services) {
-    if (service.running) {
-      running += 1;
-    }
-    const row = document.createElement("tr");
+  const list = el<HTMLDivElement>("service-list");
+  const ports = el<HTMLDivElement>("port-list");
+  list.innerHTML = "";
+  ports.innerHTML = "";
 
-    const name = document.createElement("td");
+  services.forEach((service, index) => {
+    const row = document.createElement("div");
+    row.className = service.running ? "svc" : "svc svc-idle";
+
+    const toggle = document.createElement("button");
+    toggle.className = service.running ? "toggle on" : "toggle";
+    toggle.title = service.running ? `Hentikan ${service.display}` : `Jalankan ${service.display}`;
+    toggle.addEventListener("click", async () => {
+      if (service.running) {
+        await call("stop_service", { id: service.id });
+      } else {
+        await call("start_service", { id: service.id });
+      }
+      await refresh();
+    });
+    row.appendChild(toggle);
+
+    const name = document.createElement("span");
+    name.className = "svc-name";
     name.textContent = service.display;
     row.appendChild(name);
 
-    const status = document.createElement("td");
-    const pill = document.createElement("span");
-    pill.className = service.running ? "pill on" : "pill off";
-    pill.textContent = service.running ? "jalan" : "berhenti";
-    status.appendChild(pill);
-    row.appendChild(status);
+    const version = document.createElement("span");
+    version.className = "svc-version";
+    version.textContent = serviceVersion(service.id);
+    row.appendChild(version);
 
-    const pid = document.createElement("td");
-    pid.textContent = service.pid ? String(service.pid) : "-";
-    row.appendChild(pid);
+    if (service.running && service.pid) {
+      const flag = document.createElement("span");
+      flag.className = "svc-flag";
+      flag.innerHTML = ICONS.lock;
+      flag.title = `Berjalan sebagai Administrator, PID ${service.pid}`;
+      row.appendChild(flag);
+    }
+    list.appendChild(row);
 
-    const ports = document.createElement("td");
-    ports.textContent = service.ports.join(", ") || "-";
-    row.appendChild(ports);
-
-    const actions = document.createElement("td");
-    actions.appendChild(button("Start", async () => {
-      await call("start_service", { id: service.id });
-      await refresh();
-    }));
-    actions.appendChild(button("Stop", async () => {
-      await call("stop_service", { id: service.id });
-      await refresh();
-    }));
-    actions.appendChild(button("Log", async () => {
-      el<HTMLSelectElement>("log-select").value = service.id;
-      await loadLog();
-    }));
-    row.appendChild(actions);
-
-    body.appendChild(row);
-  }
-  el("service-summary").textContent = `${running} dari ${services.length} service berjalan`;
+    const portRow = document.createElement("div");
+    portRow.className = "port-row";
+    const value = document.createElement("span");
+    value.className = "port-value";
+    value.textContent = service.ports.length ? service.ports.join("/") : "-";
+    portRow.appendChild(value);
+    if (index === 0) {
+      const reload = document.createElement("button");
+      reload.className = "link-btn";
+      reload.textContent = "Reload";
+      reload.addEventListener("click", async () => {
+        const report = await call<{ files_written: number; hosts_changed: boolean }>("sync_sites");
+        banner(`vhost ditulis ${report.files_written} berkas, hosts ${report.hosts_changed ? "diperbarui" : "tidak berubah"}`);
+        await refresh();
+      });
+      portRow.appendChild(reload);
+    }
+    ports.appendChild(portRow);
+  });
 }
 
-function renderSites(sites: SiteView[]): void {
-  const body = el<HTMLTableSectionElement>("site-rows");
+function openPanel(title: string, build: (body: HTMLDivElement) => void): void {
+  el("panel-title").textContent = title;
+  const body = el<HTMLDivElement>("panel-body");
   body.innerHTML = "";
-  for (const site of sites) {
-    const row = document.createElement("tr");
+  build(body);
+  el("panel").classList.remove("hidden");
+}
 
-    const name = document.createElement("td");
-    name.textContent = site.name + (site.paused ? " (dijeda)" : "");
-    row.appendChild(name);
+function closePanel(): void {
+  el("panel").classList.add("hidden");
+}
 
-    const url = document.createElement("td");
-    const link = document.createElement("a");
-    link.textContent = site.url;
-    link.href = "#";
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      void call("open_url", { url: site.url });
+async function openLog(serviceId?: string): Promise<void> {
+  const services = snapshot?.services ?? [];
+  openPanel("Log", (body) => {
+    const select = document.createElement("select");
+    for (const service of services) {
+      const option = document.createElement("option");
+      option.value = service.id;
+      option.textContent = service.display;
+      select.appendChild(option);
+    }
+    if (serviceId) {
+      select.value = serviceId;
+    }
+    const pre = document.createElement("pre");
+    pre.style.marginTop = "10px";
+    const load = async (): Promise<void> => {
+      try {
+        const lines = await invoke<string[]>("tail_log", { service: select.value, lines: 200 });
+        pre.textContent = lines.length ? lines.join("\n") : "(log masih kosong)";
+      } catch (error) {
+        pre.textContent = String(error);
+      }
+    };
+    select.addEventListener("change", () => void load());
+    body.appendChild(select);
+    body.appendChild(pre);
+    void load();
+  });
+}
+
+async function openPhpIni(): Promise<void> {
+  openPanel("php.ini", (body) => {
+    const pre = document.createElement("pre");
+    invoke<string>("read_php_ini")
+      .then((text) => {
+        pre.textContent = text;
+      })
+      .catch((error: unknown) => {
+        pre.textContent = String(error);
+      });
+    body.appendChild(pre);
+  });
+}
+
+async function openExtensions(): Promise<void> {
+  const extensions = await call<Extension[]>("php_extensions");
+  openPanel("Ekstensi PHP", (body) => {
+    for (const extension of extensions) {
+      const row = document.createElement("label");
+      row.className = "ext-row";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = extension.enabled;
+      box.addEventListener("change", async () => {
+        await call("set_php_extension", { name: extension.name, enabled: box.checked });
+        banner(`Ekstensi ${extension.name} ${box.checked ? "diaktifkan" : "dinonaktifkan"}. Restart PHP agar berlaku.`);
+      });
+      row.appendChild(box);
+      row.appendChild(document.createTextNode(extension.name));
+      body.appendChild(row);
+    }
+  });
+}
+
+function openSettings(): void {
+  if (!snapshot) {
+    return;
+  }
+  const current = snapshot.settings;
+  openPanel("Preferences", (body) => {
+    const grid = document.createElement("div");
+    grid.className = "grid";
+    const fields: Array<[string, string, string, string]> = [
+      ["TLD", "tld", current.tld, "text"],
+      ["Port HTTP", "http_port", String(current.http_port), "number"],
+      ["Port HTTPS", "https_port", String(current.https_port), "number"],
+      ["Port MySQL", "mysql_port", String(current.mysql_port), "number"],
+      ["Port PostgreSQL", "postgres_port", String(current.postgres_port), "number"],
+      ["Port PHP FastCGI", "php_fastcgi_port", String(current.php_fastcgi_port), "number"],
+      ["Simpan backup", "backup_keep", String(current.backup_keep), "number"],
+    ];
+    const inputs = new Map<string, HTMLInputElement>();
+    for (const [label, key, value, type] of fields) {
+      const wrap = document.createElement("label");
+      wrap.textContent = label;
+      const input = document.createElement("input");
+      input.type = type;
+      input.value = value;
+      inputs.set(key, input);
+      wrap.appendChild(input);
+      grid.appendChild(wrap);
+    }
+
+    const webWrap = document.createElement("label");
+    webWrap.textContent = "Web server";
+    const web = document.createElement("select");
+    for (const [value, label] of [
+      ["apache", "Apache"],
+      ["nginx", "Nginx"],
+    ]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      web.appendChild(option);
+    }
+    web.value = current.web_server;
+    webWrap.appendChild(web);
+    grid.appendChild(webWrap);
+
+    const actions = document.createElement("div");
+    actions.className = "full";
+    const save = document.createElement("button");
+    save.textContent = "Simpan";
+    save.className = "link-btn";
+    save.addEventListener("click", async () => {
+      const settings: Settings = {
+        ...current,
+        tld: inputs.get("tld")?.value.trim() ?? current.tld,
+        http_port: Number(inputs.get("http_port")?.value ?? current.http_port),
+        https_port: Number(inputs.get("https_port")?.value ?? current.https_port),
+        mysql_port: Number(inputs.get("mysql_port")?.value ?? current.mysql_port),
+        postgres_port: Number(inputs.get("postgres_port")?.value ?? current.postgres_port),
+        php_fastcgi_port: Number(inputs.get("php_fastcgi_port")?.value ?? current.php_fastcgi_port),
+        backup_keep: Number(inputs.get("backup_keep")?.value ?? current.backup_keep),
+        web_server: web.value,
+      };
+      await call("save_settings", { settings });
+      banner("Pengaturan disimpan. Restart service agar port baru dipakai.");
+      await refresh();
     });
-    url.appendChild(link);
-    row.appendChild(url);
-
-    const root = document.createElement("td");
-    root.className = "path";
-    root.textContent = site.root;
-    row.appendChild(root);
-
-    const actions = document.createElement("td");
-    actions.appendChild(button(site.paused ? "Aktifkan" : "Jeda", async () => {
-      await call("set_site_paused", { name: site.name, paused: !site.paused });
-      await refresh();
-    }));
-    actions.appendChild(button("SSL", async () => {
-      await call("make_cert", { name: site.name });
-      await refresh();
-    }));
-    row.appendChild(actions);
-
-    body.appendChild(row);
-  }
-  el("site-summary").textContent = `${sites.length} folder di www`;
+    actions.appendChild(save);
+    grid.appendChild(actions);
+    body.appendChild(grid);
+  });
 }
 
-function renderComponents(components: ComponentView[]): void {
-  const body = el<HTMLTableSectionElement>("component-rows");
-  body.innerHTML = "";
-  for (const component of components) {
-    const row = document.createElement("tr");
-
-    const name = document.createElement("td");
-    name.textContent = component.display;
-    row.appendChild(name);
-
-    const installed = document.createElement("td");
-    installed.textContent = component.installed.join(", ") || "belum ada";
-    row.appendChild(installed);
-
-    const active = document.createElement("td");
-    active.textContent = component.active ?? "-";
-    row.appendChild(active);
-
-    const actions = document.createElement("td");
-    actions.appendChild(button("Pasang", () => installDialog(component)));
-    if (component.installed.length > 1) {
-      actions.appendChild(button("Ganti versi", () => switchDialog(component)));
-    }
-    row.appendChild(actions);
-
-    body.appendChild(row);
-  }
-}
-
-function field(labelText: string, value = "", type = "text"): { wrap: HTMLLabelElement; input: HTMLInputElement } {
-  const wrap = document.createElement("label");
-  wrap.textContent = labelText;
-  const input = document.createElement("input");
-  input.type = type;
-  input.value = value;
-  wrap.appendChild(input);
-  return { wrap, input };
-}
-
-async function dialog(title: string, body: HTMLElement[]): Promise<boolean> {
-  const node = el<HTMLDialogElement>("dialog");
+async function openQuickApp(kind: string, title: string): Promise<void> {
+  const dialog = el<HTMLDialogElement>("dialog");
   el("dialog-title").textContent = title;
-  const container = el("dialog-body");
-  container.innerHTML = "";
-  for (const item of body) {
-    container.appendChild(item);
-  }
-  return new Promise((resolve) => {
-    node.addEventListener("close", () => resolve(node.returnValue === "ok"), { once: true });
-    node.showModal();
-  });
-}
-
-async function installDialog(component: ComponentView): Promise<void> {
-  const version = field("Versi (tanpa huruf v)", "");
-  const checksum = field("Checksum SHA-256 (kosongkan kalau vendor menyediakan berkas checksum)", "");
-  const ok = await dialog(`Pasang ${component.display}`, [version.wrap, checksum.wrap]);
-  if (!ok) {
-    return;
-  }
-  banner("Mengunduh dan memeriksa checksum...", "info");
-  const report = await call<{ version: string; files: number; dir: string }>("install_component", {
-    id: component.id,
-    version: version.input.value.trim(),
-    checksum: checksum.input.value.trim() || null,
-  });
-  banner(`${component.display} ${report.version} terpasang (${report.files} berkas) di ${report.dir}`, "info");
-  await refresh();
-}
-
-async function switchDialog(component: ComponentView): Promise<void> {
-  const select = document.createElement("select");
-  for (const version of component.installed) {
-    const option = document.createElement("option");
-    option.value = version;
-    option.textContent = version;
-    if (version === component.active) {
-      option.selected = true;
-    }
-    select.appendChild(option);
-  }
+  const body = el("dialog-body");
+  body.innerHTML = "";
   const wrap = document.createElement("label");
-  wrap.textContent = "Versi aktif";
-  wrap.appendChild(select);
-  const ok = await dialog(`Ganti versi ${component.display}`, [wrap]);
-  if (!ok) {
-    return;
-  }
-  await call("switch_version", { id: component.id, version: select.value });
-  await refresh();
-}
-
-async function quickAppDialog(): Promise<void> {
-  const kind = document.createElement("select");
-  for (const [value, label] of [
-    ["blank", "Proyek kosong (index.php)"],
-    ["laravel", "Laravel (butuh Composer + internet)"],
-    ["wordpress", "WordPress (butuh internet + checksum)"],
-  ]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    kind.appendChild(option);
-  }
-  const kindWrap = document.createElement("label");
-  kindWrap.textContent = "Jenis";
-  kindWrap.appendChild(kind);
-
-  const name = field("Nama proyek (huruf kecil, angka, tanda hubung)");
-  const ok = await dialog("Quick App", [kindWrap, name.wrap]);
-  if (!ok) {
-    return;
-  }
-  const plan = await call<{ name: string; dir: string; notes: string[] }>("quick_app", {
-    kind: kind.value,
-    name: name.input.value.trim(),
+  wrap.textContent = "Nama proyek (huruf kecil, angka, tanda hubung)";
+  const input = document.createElement("input");
+  wrap.appendChild(input);
+  body.appendChild(wrap);
+  const ok = await new Promise<boolean>((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+    dialog.showModal();
   });
-  banner(`Proyek ${plan.name} dibuat di ${plan.dir}${plan.notes.length ? "\n" + plan.notes.join("\n") : ""}`, "info");
+  if (!ok || !input.value.trim()) {
+    return;
+  }
+  const plan = await call<{ name: string; dir: string }>("quick_app", { kind, name: input.value.trim() });
+  banner(`Proyek ${plan.name} dibuat di ${plan.dir}`);
   await refresh();
 }
 
-async function loadLog(): Promise<void> {
-  const select = el<HTMLSelectElement>("log-select");
-  const service = select.value;
-  if (!service) {
-    return;
+function buildMenu(nodes: MenuNode[], nested = false): HTMLElement {
+  const box = document.createElement("div");
+  if (nested) {
+    box.className = "submenu";
   }
-  const view = el<HTMLPreElement>("log-view");
-  try {
-    const lines = await invoke<string[]>("tail_log", { service, lines: 200 });
-    view.textContent = lines.length ? lines.join("\n") : "(log masih kosong)";
-  } catch (error) {
-    view.textContent = String(error);
+  for (const node of nodes) {
+    if (node.separator) {
+      const line = document.createElement("div");
+      line.className = "menu-sep";
+      box.appendChild(line);
+      continue;
+    }
+    const item = document.createElement("div");
+    item.className = "menu-item";
+
+    const check = document.createElement("span");
+    check.className = "check";
+    check.textContent = node.check ? "✓" : "";
+    item.appendChild(check);
+
+    const label = document.createElement("span");
+    label.className = "label";
+    label.textContent = node.label;
+    item.appendChild(label);
+
+    if (node.submenu) {
+      const arrow = document.createElement("span");
+      arrow.className = "arrow";
+      arrow.textContent = "›";
+      item.appendChild(arrow);
+      item.appendChild(buildMenu(node.submenu, true));
+    } else if (node.action) {
+      const action = node.action;
+      item.addEventListener("click", () => {
+        hideMenu();
+        action();
+      });
+    }
+    box.appendChild(item);
   }
+  return box;
 }
 
-function fillSettings(settings: Settings): void {
-  el<HTMLInputElement>("set-tld").value = settings.tld;
-  el<HTMLInputElement>("set-http").value = String(settings.http_port);
-  el<HTMLInputElement>("set-https").value = String(settings.https_port);
-  el<HTMLInputElement>("set-mysql").value = String(settings.mysql_port);
-  el<HTMLInputElement>("set-pg").value = String(settings.postgres_port);
-  el<HTMLInputElement>("set-php").value = String(settings.php_fastcgi_port);
-  el<HTMLSelectElement>("set-web").value = settings.web_server;
-  el<HTMLInputElement>("set-keep").value = String(settings.backup_keep);
+function versionSubmenu(componentId: string, label: string): MenuNode[] {
+  const component = snapshot?.components.find((item) => item.id === componentId);
+  if (!component || component.installed.length === 0) {
+    return [{ label: "Belum ada versi terpasang" }];
+  }
+  return component.installed.map((version) => ({
+    label,
+    check: version === component.active,
+    action: async () => {
+      await call("switch_version", { id: componentId, version });
+      banner(`Versi ${componentId} diganti ke ${version}`);
+      await refresh();
+    },
+  }));
 }
 
-function readSettings(current: Settings): Settings {
-  return {
-    ...current,
-    tld: el<HTMLInputElement>("set-tld").value.trim(),
-    http_port: Number(el<HTMLInputElement>("set-http").value),
-    https_port: Number(el<HTMLInputElement>("set-https").value),
-    mysql_port: Number(el<HTMLInputElement>("set-mysql").value),
-    postgres_port: Number(el<HTMLInputElement>("set-pg").value),
-    php_fastcgi_port: Number(el<HTMLInputElement>("set-php").value),
-    web_server: el<HTMLSelectElement>("set-web").value,
-    backup_keep: Number(el<HTMLInputElement>("set-keep").value),
-  };
+function serviceMenu(serviceId: string): MenuNode[] {
+  const service = snapshot?.services.find((item) => item.id === serviceId);
+  const running = service?.running ?? false;
+  return [
+    { label: running ? `Stop ${service?.display ?? serviceId}` : `Start ${service?.display ?? serviceId}`, action: async () => {
+        if (running) {
+          await call("stop_service", { id: serviceId });
+        } else {
+          await call("start_service", { id: serviceId });
+        }
+        await refresh();
+      } },
+    { label: "Log", action: () => void openLog(serviceId) },
+  ];
 }
 
-let lastSnapshot: Snapshot | null = null;
+function menuNodes(): MenuNode[] {
+  const sites = snapshot?.sites ?? [];
+  const webServer = snapshot?.settings.web_server === "nginx" ? "nginx" : "apache";
+  const webLabel = webServer === "nginx" ? "Nginx" : "Apache";
+  const anyRunning = (snapshot?.services ?? []).some((service) => service.running);
 
-async function refresh(): Promise<void> {
-  const snapshot = await call<Snapshot>("snapshot");
-  lastSnapshot = snapshot;
-  el("root-path").textContent = snapshot.root;
-  renderServices(snapshot.services);
-  renderSites(snapshot.sites);
-  renderComponents(snapshot.components);
-  fillSettings(snapshot.settings);
+  return [
+    {
+      label: "Larasan",
+      submenu: [
+        { label: "Tentang Larasan", action: () => banner(`Larasan 0.1.0\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
+      ],
+    },
+    {
+      label: "www",
+      submenu: [
+        ...sites.map<MenuNode>((site) => ({ label: site.name, action: () => void call("open_url", { url: site.url }) })),
+        { separator: true, label: "" },
+        { label: "Buka folder www", action: () => void call("open_path", { kind: "www" }) },
+      ],
+    },
+    {
+      label: "Quick app",
+      submenu: [
+        { label: "Proyek kosong", action: () => void openQuickApp("blank", "Proyek kosong") },
+        { label: "Laravel", action: () => void openQuickApp("laravel", "Laravel") },
+        { label: "WordPress", action: () => void openQuickApp("wordpress", "WordPress") },
+      ],
+    },
+    {
+      label: "Tools",
+      submenu: [
+        { label: "Quick add komponen", action: () => void openPanel("Quick add", (body) => { body.textContent = "Pilih komponen di panel Komponen."; }) },
+        { label: "Log", action: () => void openLog() },
+        { label: "Preferences...", action: openSettings },
+      ],
+    },
+    { separator: true, label: "" },
+    {
+      label: webLabel,
+      check: (snapshot?.services ?? []).some((service) => service.id === webServer && service.running),
+      submenu: serviceMenu(webServer),
+    },
+    {
+      label: "MySQL",
+      check: (snapshot?.services ?? []).some((service) => service.id === "mysql" && service.running),
+      submenu: [
+        ...serviceMenu("mysql"),
+        { label: "Backup database", action: () => void openPanel("Backup database", (body) => {
+            body.textContent = "Isi nama database lalu jalankan backup. Berkas disimpan di data/backups.";
+            const input = document.createElement("input");
+            const run = document.createElement("button");
+            run.className = "link-btn";
+            run.textContent = "Backup sekarang";
+            run.addEventListener("click", async () => {
+              const path = await call<string>("backup_now", { engine: "mysql", database: input.value.trim() });
+              banner(`Backup dibuat: ${path}`);
+            });
+            body.appendChild(input);
+            body.appendChild(run);
+          }) },
+        { label: "dir: data", action: () => void call("open_path", { kind: "data" }) },
+      ],
+    },
+    {
+      label: "PostgreSQL",
+      check: (snapshot?.services ?? []).some((service) => service.id === "postgres" && service.running),
+      submenu: serviceMenu("postgres"),
+    },
+    {
+      label: "PHP",
+      submenu: [
+        { label: "Version", submenu: versionSubmenu("php", "") },
+        { label: "Extensions", action: () => void openExtensions() },
+        { label: "php.ini", action: () => void openPhpIni() },
+        { label: "dir: etc", action: () => void call("open_path", { kind: "etc" }) },
+      ],
+    },
+    { separator: true, label: "" },
+    anyRunning
+      ? { label: "Stop", action: async () => { await call("stop_all"); await refresh(); } }
+      : { label: "Start", action: async () => { await call("start_all"); await refresh(); } },
+    { separator: true, label: "" },
+    { label: "Preferences...", action: openSettings },
+  ];
+}
 
-  const select = el<HTMLSelectElement>("log-select");
-  const previous = select.value;
-  select.innerHTML = "";
-  for (const service of snapshot.services) {
-    const option = document.createElement("option");
-    option.value = service.id;
-    option.textContent = service.display;
-    select.appendChild(option);
-  }
-  if (previous) {
-    select.value = previous;
-  }
+function showMenu(): void {
+  const menu = el<HTMLDivElement>("menu");
+  menu.innerHTML = "";
+  menu.appendChild(buildMenu(menuNodes()));
+  const button = el("menu-button").getBoundingClientRect();
+  menu.style.left = `${button.left + 8}px`;
+  menu.style.top = `${button.bottom + 2}px`;
+  menu.classList.remove("hidden");
+}
 
-  const notes: string[] = [...snapshot.notes];
-  if (!snapshot.elevated) {
-    notes.push("Larasan tidak berjalan sebagai Administrator, jadi perubahan file hosts akan ditolak Windows. Jalankan sebagai Administrator saat perlu.");
-  }
-  banner(notes.join("\n"), notes.length ? "error" : "info");
-  if (!notes.length) {
-    banner("");
-  }
+function hideMenu(): void {
+  el("menu").classList.add("hidden");
 }
 
 function reportText(report: ActionReport): string {
@@ -405,46 +542,97 @@ function reportText(report: ActionReport): string {
   return parts.join("\n");
 }
 
+async function refresh(): Promise<void> {
+  const next = await call<Snapshot>("snapshot");
+  snapshot = next;
+
+  const phpVersion = next.components.find((item) => item.id === "php")?.active ?? "";
+  el("window-title").textContent = `Larasan 2026 v0.1.0 [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
+
+  renderServices(next.services);
+
+  const running = next.services.filter((service) => service.running).length;
+  el("toggle-label").textContent = running > 0 ? "Stop" : "Start";
+  const toggleButton = el("btn-toggle");
+  const toggleIcon = toggleButton.querySelector(".ico");
+  if (toggleIcon) {
+    toggleIcon.innerHTML = running > 0 ? ICONS.stop : ICONS.start;
+  }
+
+  const notes = [...next.notes];
+  if (!next.elevated) {
+    notes.push("Tidak berjalan sebagai Administrator: perubahan file hosts akan ditolak Windows.");
+  }
+  banner(notes.join("\n"), "error");
+}
+
 function wire(): void {
-  el("btn-start").addEventListener("click", async () => {
-    const report = await call<ActionReport>("start_all");
-    banner(reportText(report) || "semua service sudah dicoba dinyalakan", report.failed.length ? "error" : "info");
+  el("menu-button").addEventListener("click", () => {
+    if (el("menu").classList.contains("hidden")) {
+      showMenu();
+    } else {
+      hideMenu();
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    if (!target.closest("#menu") && !target.closest("#menu-button")) {
+      hideMenu();
+    }
+  });
+
+  el("panel-close").addEventListener("click", closePanel);
+  el("btn-help").addEventListener("click", () => banner("Larasan mengelola web server, PHP, dan database dalam satu folder portable."));
+  el("btn-preferences").addEventListener("click", openSettings);
+
+  el("btn-toggle").addEventListener("click", async () => {
+    const running = (snapshot?.services ?? []).some((service) => service.running);
+    const report = await call<ActionReport>(running ? "stop_all" : "start_all");
+    banner(reportText(report) || (running ? "Semua service dihentikan" : "Semua service dicoba dinyalakan"),
+      report.failed.length ? "error" : "info");
     await refresh();
   });
 
-  el("btn-stop").addEventListener("click", async () => {
-    const report = await call<ActionReport>("stop_all");
-    banner(reportText(report) || "semua service berhenti", "info");
-    await refresh();
-  });
-
-  el("btn-sync").addEventListener("click", async () => {
-    const report = await call<SyncReport>("sync_sites");
-    const extra = report.skipped_folders.length
-      ? `\nFolder dilewati karena namanya tidak bisa jadi nama host: ${report.skipped_folders.join(", ")}`
-      : "";
-    banner(
-      `vhost ditulis: ${report.files_written} berkas, hosts ${report.hosts_changed ? "diperbarui" : "tidak berubah"}${extra}`,
-      "info",
-    );
-    await refresh();
-  });
-
-  el("btn-new-app").addEventListener("click", () => void quickAppDialog());
-  el("btn-open-www").addEventListener("click", () => void call("open_path", { kind: "www" }));
-
-  el<HTMLSelectElement>("log-select").addEventListener("change", () => void loadLog());
-
-  el("settings-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!lastSnapshot) {
+  el("btn-web").addEventListener("click", () => {
+    const site = snapshot?.sites.find((item) => !item.paused);
+    if (!site) {
+      banner("Belum ada folder di www. Buat proyek lewat menu Quick app.", "error");
       return;
     }
-    const settings = readSettings(lastSnapshot.settings);
-    await call("save_settings", { settings });
-    banner("Pengaturan disimpan. Service perlu di-restart agar port baru dipakai.", "info");
-    await refresh();
+    void call("open_url", { url: site.url });
   });
+
+  el("btn-database").addEventListener("click", () => {
+    const rows = (snapshot?.services ?? []).filter((service) => service.id === "mysql" || service.id === "postgres");
+    openPanel("Database", (body) => {
+      const pre = document.createElement("pre");
+      pre.textContent = rows
+        .map((service) => `${service.display}: ${service.running ? "berjalan" : "berhenti"}, port ${service.ports.join("/")}`)
+        .join("\n");
+      body.appendChild(pre);
+      const hint = document.createElement("p");
+      hint.textContent = "Backup dan folder data ada di menu MySQL dan PostgreSQL.";
+      hint.style.marginTop = "10px";
+      body.appendChild(hint);
+    });
+  });
+
+  const setIcon = (buttonId: string, name: string): void => {
+    const button = el(buttonId);
+    const existing = button.querySelector(".ico");
+    if (existing) {
+      existing.remove();
+    }
+    button.prepend(icon(name));
+  };
+  setIcon("btn-web", "web");
+  setIcon("btn-database", "database");
+  setIcon("btn-terminal", "terminal");
+  setIcon("btn-root", "root");
+
+  el("btn-terminal").addEventListener("click", () => void call("open_path", { kind: "terminal" }));
+  el("btn-root").addEventListener("click", () => void call("open_path", { kind: "root" }));
 }
 
 window.addEventListener("DOMContentLoaded", () => {
