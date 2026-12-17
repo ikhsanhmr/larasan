@@ -1,0 +1,177 @@
+//! Pembungkus hal-hal khusus sistem operasi.
+//!
+//! Semua pemanggilan Windows diisolasi di sini supaya sisa kode tetap bisa
+//! dites di Linux (CI menjalankan tes yang sama di Ubuntu dan Windows).
+
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use crate::error::{Error, Result};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Menyembunyikan jendela konsol yang muncul saat Larasan menjalankan
+/// proses anak di Windows.
+pub fn hide_console(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command;
+    }
+    command
+}
+
+/// Apakah proses ini berjalan dengan hak Administrator (Windows) atau root.
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("net");
+        cmd.arg("session").stdout(Stdio::null()).stderr(Stdio::null());
+        hide_console(&mut cmd);
+        return cmd.status().map(|status| status.success()).unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("id");
+        cmd.arg("-u");
+        match cmd.output() {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).trim() == "0",
+            Err(_) => false,
+        }
+    }
+}
+
+/// Menghentikan proses beserta anak-anaknya. Di Windows memakai
+/// `taskkill /T /F` supaya Apache/MySQL tidak meninggalkan proses yatim.
+pub fn kill_tree(pid: u32) -> Result<()> {
+    let pid_text = pid.to_string();
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid_text, "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut cmd);
+        let status = cmd
+            .status()
+            .map_err(|e| Error::process(format!("taskkill tidak bisa dijalankan: {e}")))?;
+        if !status.success() {
+            return Err(Error::process(format!(
+                "taskkill keluar dengan status {status} untuk PID {pid}"
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let status = Command::new("kill")
+            .args(["-TERM", &pid_text])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| Error::process(format!("kill tidak bisa dijalankan: {e}")))?;
+        if !status.success() {
+            return Err(Error::process(format!(
+                "kill keluar dengan status {status} untuk PID {pid}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub fn default_hosts_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        system_root
+            .join("System32")
+            .join("drivers")
+            .join("etc")
+            .join("hosts")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/etc/hosts")
+    }
+}
+
+/// Membuka URL di browser default.
+pub fn open_url(url: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", ""]).arg(url);
+        hide_console(&mut cmd);
+        cmd.spawn()
+            .map_err(|e| Error::process(format!("gagal membuka {url}: {e}")))?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| Error::process(format!("gagal membuka {url}: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Membuka folder di file manager.
+pub fn open_path(path: &std::path::Path) -> Result<()> {
+    let text = path.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("explorer");
+        cmd.arg(&text);
+        hide_console(&mut cmd);
+        cmd.spawn()
+            .map_err(|e| Error::process(format!("gagal membuka folder {text}: {e}")))?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open")
+            .arg(&text)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| Error::process(format!("gagal membuka folder {text}: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Nama file executable untuk sebuah tool.
+pub fn exe_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exe_name_mengikuti_platform() {
+        let name = exe_name("php");
+        if cfg!(windows) {
+            assert_eq!(name, "php.exe");
+        } else {
+            assert_eq!(name, "php");
+        }
+    }
+
+    #[test]
+    fn hosts_path_tidak_kosong() {
+        assert!(!default_hosts_path().as_os_str().is_empty());
+    }
+}
