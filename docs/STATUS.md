@@ -1,0 +1,53 @@
+# Status jujur per fitur
+
+Dokumen ini sengaja membedakan tiga hal: yang sudah teruji, yang sudah ditulis tapi belum bisa diuji di mesin pengembangan, dan yang belum ada. Jangan menganggap fitur "sudah ditulis" berarti "sudah terbukti jalan".
+
+Tanggal: 17 Desember 2026.
+
+## Sudah teruji (dijalankan di Linux)
+
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **88 tes lulus**.
+
+| Bagian | Yang diuji |
+| --- | --- |
+| `paths` | susunan folder portable, pembuatan folder, path relatif |
+| `state` | simpan/muat `state.json`, penulisan atomik, cadangan, file rusak tidak ditimpa |
+| `ports` | deteksi port terpakai, menunggu port bebas/aktif, parsing `netstat` Windows dan `ss` Linux |
+| `hosts` | blok terkelola: tambah, ganti, hapus, baris pengguna utuh, CRLF dipertahankan, cadangan |
+| `vhost` | nama situs divalidasi, vhost Apache dan Nginx, penyesuaian `httpd.conf` dan `nginx.conf`, pemindaian `www` |
+| `process` | start/stop nyata dengan proses sungguhan, start ganda ditolak, port bentrok ditolak dengan PID, proses mati sendiri terdeteksi |
+| `procfile` | parsing `nama: perintah`, kutip, nama ganda |
+| `version` | perbandingan versi numerik (8.10 > 8.9), versi aktif |
+| `download` | ekstrak ZIP dan tar.gz, checksum benar/salah, menolak arsip dengan path berbahaya, menolak komponen tanpa checksum |
+| `phpini` | baca/tulis direktif, daftar ekstensi, aktif/nonaktif ekstensi |
+| `backup` | rotasi backup, menolak hasil dump kosong |
+| `ssl`, `ngrok`, `quicksite`, `profiles` | rencana perintah, validasi, penyimpanan token |
+
+## Sudah ditulis, belum bisa diuji di sini
+
+Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang tidak ada di mesin pengembangan. Semua bagian ini **harus diverifikasi di Windows** sebelum dianggap selesai.
+
+| Bagian | Kenapa belum teruji | Cara memverifikasi |
+| --- | --- | --- |
+| Aplikasi Tauri dan tray | butuh Windows (WebView2) untuk dijalankan | jalankan `larasan.exe`, cek tray, Start All |
+| Pemasangan installer NSIS/MSI | butuh Windows | build di CI, pasang hasilnya |
+| Penulisan file hosts asli di `C:\Windows\System32\drivers\etc\hosts` | butuh Windows + Administrator | Sync vhost sebagai Administrator, cek file hosts |
+| Apache (`httpd.exe`) dan Nginx (`nginx.exe`) benar-benar menyala | binary tidak ada di mesin pengembangan | pasang lewat Quick Add, Start All, buka `http://situs.test` |
+| PHP FastCGI (`php-cgi.exe -b`) | sama | pasang PHP, buka file `.php` |
+| MariaDB (`mysqld --defaults-file`) | sama | pasang MariaDB, Start All, cek port 3306 |
+| PostgreSQL (`postgres.exe -D`) | sama | pasang PostgreSQL, jalankan `initdb` sekali, Start All |
+| `mysqldump` / `pg_dump` | butuh database yang benar-benar jalan | tombol Backup |
+| mkcert | binary tidak ada | tombol SSL di situs |
+| ngrok | binary + akun ngrok | isi authtoken, Start |
+| Laravel dan WordPress lewat Quick App | butuh Composer dan internet | Quick App |
+| Angka RAM idle dan ukuran installer | tidak bisa diukur di Linux | `scripts/measure-idle-ram.ps1` |
+
+## Belum ada sama sekali
+
+- Inisialisasi PostgreSQL (`initdb`) otomatis. Saat ini `postgres.exe -D data/postgres` akan gagal kalau folder data belum diinisialisasi. Perlu tombol khusus yang menjalankan `initdb` sekali.
+- Pembuatan user/database awal MySQL dan PostgreSQL.
+- Deteksi otomatis versi terbaru dari situs vendor. Versi diisi pengguna, dan katalog hanya menyediakan pola URL resmi.
+- Auto-start service saat Windows login.
+- Menu konteks Explorer untuk membuka folder situs.
+- Uninstaller yang membersihkan tray icon dan file hosts. Saat ini uninstall hanya menghapus aplikasi; folder `www/`, `data/`, dan `bin/` tetap ada (dan memang sengaja, supaya data tidak hilang).
+- Pemeriksaan pembaruan aplikasi.

@@ -1,0 +1,108 @@
+# Larasan
+
+Local development environment portable untuk Windows 10/11 64-bit, ditulis dengan Rust dan Tauri 2. Alur pakainya mirip Laragon: klik Start All, folder di `www/` langsung bisa dibuka sebagai `http://nama.test`. Semua kode lisensi MIT, ditulis dari nol, tanpa kode, logo, ikon, atau nama dari Laragon.
+
+## Yang sudah jalan dan yang belum
+
+Baca `docs/STATUS.md` sebelum memakai. Di situ ada daftar fitur yang sudah teruji, yang baru ditulis dan belum diuji di Windows, dan yang belum ada sama sekali. Proyek ini tidak punya tombol dekoratif: setiap tombol di UI memanggil fungsi yang benar-benar ada, dan fitur yang butuh komponen belum terpasang akan menolak dengan pesan yang jelas.
+
+## Kebutuhan
+
+- Windows 10 atau 11, 64-bit
+- Untuk memakai: tidak perlu Rust. Cukup installer dari halaman Release.
+- Untuk membangun sendiri: Rust stable (lihat `rust-toolchain.toml`), Node.js 20, dan Tauri CLI 2.
+
+## Mulai cepat (pembangunan)
+
+```powershell
+# 1. UI
+cd ui
+npm ci
+npm run build
+
+# 2. Aplikasi + installer
+cd ..
+cargo install tauri-cli --version "^2" --locked
+cargo tauri build
+```
+
+Hasilnya ada di:
+
+- `src-tauri/target/release/larasan.exe` (aplikasi)
+- `src-tauri/target/release/bundle/nsis/*.exe` (installer NSIS)
+- `src-tauri/target/release/bundle/msi/*.msi` (installer MSI)
+
+Build installer Windows hanya bisa dilakukan di Windows. Di Linux, crate inti tetap bisa dites: `cargo test -p larasan-core`.
+
+## Susunan folder portable
+
+Semua yang dibutuhkan Larasan berada dalam satu folder. Pindahkan foldernya, dan semuanya ikut pindah.
+
+```
+larasan/
+  larasan.exe
+  bin/        apache/ nginx/ php/ mariadb/ postgres/ node/ python/ composer/ phpmyadmin/ mkcert/ ngrok/
+  www/        satu subfolder = satu situs
+  data/       state.json, mysql/, postgres/, backups/, run/, secrets/
+  etc/        vhosts/, apache/, nginx/, mysql/, certs/
+  logs/       satu berkas per service
+  tmp/
+```
+
+`LARASAN_ROOT` bisa dipakai untuk memaksa root folder lain (dipakai juga oleh tes).
+
+## Cara memakai
+
+1. Jalankan `larasan.exe`. Kalau perlu mengubah file hosts, jalankan sebagai Administrator (klik kanan, Run as administrator).
+2. Buka tab Komponen, pasang yang dibutuhkan lewat Quick Add: Apache atau Nginx, PHP, MariaDB, dan seterusnya.
+3. Klik **Start All**.
+4. Buat folder di `www/`, misalnya `www/blog`, lalu klik **Sync vhost**. Situs langsung bisa dibuka di `http://blog.test`.
+5. Klik **Stop All** sebelum menutup aplikasi, atau pilih **Keluar** dari tray.
+
+Menutup jendela hanya menyembunyikan aplikasi ke tray. Service tetap jalan sampai kamu memilih Keluar.
+
+## Fitur per tahap
+
+**Tahap 1 (MVP)**
+
+- Start All / Stop All, status, PID, port per service
+- Kelola Apache, Nginx, PHP (FastCGI), MySQL/MariaDB
+- Pengecekan port bentrok dengan PID pemakainya
+- Tray dengan menu klik kanan
+- Virtual host otomatis untuk setiap folder di `www/`, plus blok terkelola di file hosts
+- Portable, semua path relatif terhadap root
+
+**Tahap 2**
+
+- Ganti versi PHP, web server, dan database
+- Quick App: proyek kosong, Laravel (Composer), WordPress
+- SSL lokal satu klik lewat mkcert
+- Quick Add: unduh komponen dari URL resmi vendor dan verifikasi checksum
+- Penampil log, editor `php.ini`, aktif/nonaktif ekstensi PHP
+
+**Tahap 3**
+
+- PostgreSQL, Node.js, Python, Composer, phpMyAdmin
+- Procfile untuk service kustom per situs
+- Profil multi-stack
+- Share lewat ngrok
+- Backup database dengan rotasi berkas
+
+## Keamanan dan data
+
+- Tidak ada binary pihak ketiga di repo ini. Semua komponen diunduh dari domain resmi vendor saat dipasang.
+- Checksum SHA-256 selalu diperiksa terhadap berkas checksum resmi vendor. Kalau vendor tidak menerbitkan checksum, Larasan menolak memasang dan meminta kamu mengisi checksum-nya. Larasan tidak menanam angka checksum karangan di dalam kode.
+- Tidak ada token atau sandi di repo. Authtoken ngrok disimpan di `data/secrets/` di mesin kamu, bukan di repo.
+- Data database tidak pernah dihapus saat update, ganti versi, atau uninstall. Yang dihapus hanya berkas backup lama, sesuai jumlah simpan yang kamu atur.
+
+## Tes
+
+```bash
+cargo test -p larasan-core          # unit test logika inti
+cargo clippy -p larasan-core --all-targets -- -D warnings
+python3 scripts/check-no-unwrap.py  # memastikan tidak ada unwrap/expect di kode produksi
+```
+
+## Lisensi
+
+MIT. Lihat `LICENSE`.
