@@ -1,0 +1,491 @@
+//! Unduh, verifikasi checksum, dan ekstrak komponen.
+//!
+//! Tidak ada TLS stack di dalam binary Larasan: unduhan memakai `curl.exe`
+//! bawaan Windows 10/11. Efeknya installer kecil dan RAM idle rendah, dan
+//! tidak ada dependensi kriptografi besar yang harus ikut dibangun.
+
+use std::fs::File;
+use std::io::{BufReader, Read, Write};
+use std::path::{Component as PathComponent, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+use crate::catalog::{self, Component, InstallKind};
+use crate::checksum;
+use crate::error::{Error, Result};
+use crate::paths::Layout;
+use crate::platform;
+
+pub trait Fetcher {
+    fn fetch(&self, url: &str, dest: &Path) -> Result<()>;
+    fn fetch_text(&self, url: &str) -> Result<String>;
+}
+
+/// Pengunduh berbasis `curl` sistem.
+pub struct CurlFetcher {
+    program: PathBuf,
+}
+
+impl Default for CurlFetcher {
+    fn default() -> Self {
+        Self::system()
+    }
+}
+
+impl CurlFetcher {
+    pub fn system() -> Self {
+        Self {
+            program: PathBuf::from(platform::exe_name("curl")),
+        }
+    }
+
+    pub fn with_program(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+        }
+    }
+}
+
+impl Fetcher for CurlFetcher {
+    fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["-fsSL", "--retry", "2", "--connect-timeout", "20", "-o"])
+            .arg(dest)
+            .arg(url)
+            .stdin(Stdio::null());
+        platform::hide_console(&mut command);
+        let output = command
+            .output()
+            .map_err(|e| Error::Download(format!("curl tidak bisa dijalankan: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Download(format!(
+                "unduhan {url} gagal ({}): {}",
+                output.status,
+                stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    fn fetch_text(&self, url: &str) -> Result<String> {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["-fsSL", "--retry", "2", "--connect-timeout", "20"])
+            .arg(url)
+            .stdin(Stdio::null());
+        platform::hide_console(&mut command);
+        let output = command
+            .output()
+            .map_err(|e| Error::Download(format!("curl tidak bisa dijalankan: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::Download(format!(
+                "gagal mengambil {url} ({}): {}",
+                output.status,
+                stderr.trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallReport {
+    pub id: String,
+    pub version: String,
+    pub dir: PathBuf,
+    pub files: usize,
+    pub checksum: String,
+}
+
+fn safe_join(base: &Path, relative: &Path) -> Result<PathBuf> {
+    let mut out = base.to_path_buf();
+    for part in relative.components() {
+        match part {
+            PathComponent::Normal(name) => out.push(name),
+            PathComponent::CurDir => {}
+            _ => {
+                return Err(Error::Archive {
+                    path: base.to_path_buf(),
+                    reason: format!("arsip berisi path yang tidak aman: {}", relative.display()),
+                })
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn extract_zip(archive: &Path, dest: &Path) -> Result<usize> {
+    let file = File::open(archive).map_err(|e| Error::io(archive, e))?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(|e| Error::Archive {
+        path: archive.to_path_buf(),
+        reason: e.to_string(),
+    })?;
+    std::fs::create_dir_all(dest).map_err(|e| Error::io(dest, e))?;
+
+    let mut count = 0usize;
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).map_err(|e| Error::Archive {
+            path: archive.to_path_buf(),
+            reason: e.to_string(),
+        })?;
+        let name = entry.name().to_string();
+        if name.ends_with('/') {
+            let dir = safe_join(dest, Path::new(&name))?;
+            std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+            continue;
+        }
+        let out_path = safe_join(dest, Path::new(&name))?;
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        let mut out = File::create(&out_path).map_err(|e| Error::io(&out_path, e))?;
+        let mut buffer = Vec::new();
+        entry.read_to_end(&mut buffer).map_err(|e| Error::Archive {
+            path: archive.to_path_buf(),
+            reason: format!("gagal membaca {name}: {e}"),
+        })?;
+        out.write_all(&buffer).map_err(|e| Error::io(&out_path, e))?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+pub fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<usize> {
+    let file = File::open(archive).map_err(|e| Error::io(archive, e))?;
+    let decoder = flate2::read::GzDecoder::new(BufReader::new(file));
+    let mut tar = tar::Archive::new(decoder);
+    std::fs::create_dir_all(dest).map_err(|e| Error::io(dest, e))?;
+    let mut count = 0usize;
+    let entries = tar.entries().map_err(|e| Error::Archive {
+        path: archive.to_path_buf(),
+        reason: e.to_string(),
+    })?;
+    for entry in entries {
+        let mut entry = entry.map_err(|e| Error::Archive {
+            path: archive.to_path_buf(),
+            reason: e.to_string(),
+        })?;
+        let path = entry
+            .path()
+            .map_err(|e| Error::Archive {
+                path: archive.to_path_buf(),
+                reason: e.to_string(),
+            })?
+            .to_path_buf();
+        let out_path = safe_join(dest, &path)?;
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        entry.unpack(&out_path).map_err(|e| Error::Archive {
+            path: archive.to_path_buf(),
+            reason: format!("gagal mengekstrak {}: {e}", path.display()),
+        })?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to).map_err(|e| Error::io(to, e))?;
+    let entries = std::fs::read_dir(from).map_err(|e| Error::io(from, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(from, e))?;
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target).map_err(|e| Error::io(&target, e))?;
+        }
+    }
+    Ok(())
+}
+
+fn count_files(dir: &Path) -> usize {
+    let mut total = 0;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                total += count_files(&path);
+            } else {
+                total += 1;
+            }
+        }
+    }
+    total
+}
+
+/// Memasang satu komponen: unduh, verifikasi checksum, ekstrak, pindahkan ke
+/// `bin/<id>/<versi>/`.
+pub fn install_component(
+    component: &Component,
+    layout: &Layout,
+    fetcher: &dyn Fetcher,
+) -> Result<InstallReport> {
+    let file_name = catalog::file_name_from_url(&component.url)?;
+
+    let expected = match (&component.checksum, &component.checksum_url) {
+        (Some(value), _) => value.clone(),
+        (None, Some(url)) => {
+            let text = fetcher.fetch_text(url)?;
+            checksum::parse_manifest(&text, Some(&file_name)).ok_or_else(|| {
+                Error::ChecksumMissing(format!(
+                    "{} {} (berkas checksum {url} tidak memuat hash untuk {file_name})",
+                    component.display, component.version
+                ))
+            })?
+        }
+        (None, None) => {
+            return Err(Error::ChecksumMissing(format!(
+                "{} {}. Vendor tidak menerbitkan berkas checksum untuk komponen ini, jadi Larasan menolak memasang tanpa checksum. Isi kolom checksum dengan nilai SHA-256 dari halaman resmi vendor.",
+                component.display, component.version
+            )))
+        }
+    };
+
+    layout.ensure()?;
+    let download_path = layout
+        .tmp()
+        .join(format!("{}-{}-{}", component.id, component.version, file_name));
+
+    fetcher.fetch(&component.url, &download_path)?;
+    checksum::verify_file(&download_path, &expected)?;
+
+    let target = layout.component_version_dir(&component.id, &component.version);
+    if target.exists() {
+        return Err(Error::msg(format!(
+            "{} {} sudah terpasang di {}",
+            component.display,
+            component.version,
+            target.display()
+        )));
+    }
+
+    let staging = layout
+        .tmp()
+        .join(format!("ekstrak-{}-{}", component.id, component.version));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(|e| Error::io(&staging, e))?;
+    }
+
+    match component.install {
+        InstallKind::Zip => {
+            extract_zip(&download_path, &staging)?;
+        }
+        InstallKind::TarGz => {
+            extract_tar_gz(&download_path, &staging)?;
+        }
+        InstallKind::SingleFile => {
+            std::fs::create_dir_all(&staging).map_err(|e| Error::io(&staging, e))?;
+            let target_file = staging.join(&file_name);
+            std::fs::copy(&download_path, &target_file).map_err(|e| Error::io(&target_file, e))?;
+        }
+    }
+
+    let source = match &component.strip_prefix {
+        Some(prefix) => staging.join(prefix),
+        None => staging.clone(),
+    };
+    if !source.exists() {
+        return Err(Error::Archive {
+            path: download_path.clone(),
+            reason: format!(
+                "folder '{}' tidak ada di dalam arsip; struktur arsip mungkin berubah",
+                component
+                    .strip_prefix
+                    .clone()
+                    .unwrap_or_else(|| "(root)".to_string())
+            ),
+        });
+    }
+
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+    }
+    if std::fs::rename(&source, &target).is_err() {
+        copy_dir_recursive(&source, &target)?;
+    }
+
+    let files = count_files(&target);
+    let _ = std::fs::remove_file(&download_path);
+    let _ = std::fs::remove_dir_all(&staging);
+
+    Ok(InstallReport {
+        id: component.id.clone(),
+        version: component.version.clone(),
+        dir: target,
+        files,
+        checksum: expected,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeFetcher {
+        payload: Vec<u8>,
+        manifest: String,
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl FakeFetcher {
+        fn new(payload: Vec<u8>, manifest: &str) -> Self {
+            Self {
+                payload,
+                manifest: manifest.to_string(),
+                calls: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Fetcher for FakeFetcher {
+        fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+            self.calls.borrow_mut().push(url.to_string());
+            let mut file = File::create(dest).map_err(|e| Error::io(dest, e))?;
+            file.write_all(&self.payload).map_err(|e| Error::io(dest, e))?;
+            Ok(())
+        }
+
+        fn fetch_text(&self, url: &str) -> Result<String> {
+            self.calls.borrow_mut().push(url.to_string());
+            Ok(self.manifest.clone())
+        }
+    }
+
+    fn zip_bytes(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, content) in entries {
+                writer
+                    .start_file(*name, options)
+                    .expect("start_file");
+                writer.write_all(content.as_bytes()).expect("tulis");
+            }
+            writer.finish().expect("finish");
+        }
+        buffer.into_inner()
+    }
+
+    fn component(url: &str, checksum: Option<&str>, install: InstallKind, prefix: Option<&str>) -> Component {
+        Component {
+            id: "uji".to_string(),
+            display: "Uji".to_string(),
+            kind: catalog::ComponentKind::Tool,
+            version: "1.0.0".to_string(),
+            url: url.to_string(),
+            checksum_url: None,
+            checksum: checksum.map(str::to_string),
+            install,
+            strip_prefix: prefix.map(str::to_string),
+            homepage: "https://example.invalid".to_string(),
+        }
+    }
+
+    #[test]
+    fn pasang_zip_dengan_checksum_benar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        let payload = zip_bytes(&[("app/berkas.txt", "isi")]);
+        let hash = {
+            let path = dir.path().join("hash-input.bin");
+            std::fs::write(&path, &payload).expect("tulis");
+            checksum::sha256_file(&path).expect("hash")
+        };
+        let fetcher = FakeFetcher::new(payload, "");
+        let comp = component("https://example.invalid/app.zip", Some(&hash), InstallKind::Zip, Some("app"));
+
+        let report = install_component(&comp, &layout, &fetcher).expect("pasang");
+        assert_eq!(report.files, 1);
+        assert!(report.dir.join("berkas.txt").exists());
+    }
+
+    #[test]
+    fn checksum_salah_membatalkan_pemasangan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        let payload = zip_bytes(&[("app/berkas.txt", "isi")]);
+        let fetcher = FakeFetcher::new(payload, "");
+        let comp = component(
+            "https://example.invalid/app.zip",
+            Some(&"0".repeat(64)),
+            InstallKind::Zip,
+            None,
+        );
+
+        let result = install_component(&comp, &layout, &fetcher);
+        assert!(matches!(result, Err(Error::ChecksumMismatch { .. })));
+        assert!(!layout.component_version_dir("uji", "1.0.0").exists());
+    }
+
+    #[test]
+    fn tanpa_checksum_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        let fetcher = FakeFetcher::new(zip_bytes(&[]), "");
+        let comp = component("https://example.invalid/app.zip", None, InstallKind::Zip, None);
+        let result = install_component(&comp, &layout, &fetcher);
+        assert!(matches!(result, Err(Error::ChecksumMissing(_))));
+    }
+
+    #[test]
+    fn checksum_dari_berkas_resmi_vendor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        let payload = zip_bytes(&[("app/berkas.txt", "isi")]);
+        let hash = {
+            let path = dir.path().join("hash-input2.bin");
+            std::fs::write(&path, &payload).expect("tulis");
+            checksum::sha256_file(&path).expect("hash")
+        };
+        let manifest = format!("{hash}  app.zip\n");
+        let fetcher = FakeFetcher::new(payload, &manifest);
+        let mut comp = component("https://example.invalid/app.zip", None, InstallKind::Zip, Some("app"));
+        comp.checksum_url = Some("https://example.invalid/app.zip.sha256".to_string());
+
+        let report = install_component(&comp, &layout, &fetcher).expect("pasang");
+        assert_eq!(report.checksum, hash);
+    }
+
+    #[test]
+    fn zip_dengan_path_berbahaya_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("jahat.zip");
+        std::fs::write(&archive, zip_bytes(&[("../keluar.txt", "x")])).expect("tulis");
+        let dest = dir.path().join("keluar");
+        let result = extract_zip(&archive, &dest);
+        assert!(matches!(result, Err(Error::Archive { .. })));
+        assert!(!dir.path().join("keluar.txt").exists());
+    }
+
+    #[test]
+    fn ekstrak_tar_gz() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("contoh.tar.gz");
+        {
+            let file = File::create(&archive).expect("buat");
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_gnu();
+            let data = b"isi tar";
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "folder/berkas.txt", &data[..])
+                .expect("append");
+            builder.finish().expect("finish");
+        }
+        let dest = dir.path().join("hasil");
+        let count = extract_tar_gz(&archive, &dest).expect("ekstrak");
+        assert_eq!(count, 1);
+        assert!(dest.join("folder").join("berkas.txt").exists());
+    }
+}
