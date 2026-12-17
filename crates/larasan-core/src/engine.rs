@@ -1,0 +1,769 @@
+//! Lapisan yang menyatukan semuanya: state, service, situs, komponen.
+//!
+//! Lapisan UI (Tauri) hanya memanggil fungsi di sini, supaya semua keputusan
+//! penting tetap berada di kode yang bisa dites.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+use crate::backup;
+use crate::catalog::Component;
+use crate::download::{self, Fetcher, InstallReport};
+use crate::error::{Error, Result};
+use crate::hosts;
+use crate::logs;
+use crate::ngrok;
+use crate::paths::Layout;
+use crate::phpini::{self, Extension};
+use crate::platform;
+use crate::process::{ServiceManager, ServiceSpec, ServiceStatus};
+use crate::procfile;
+use crate::quicksite::{self, QuickAppKind, QuickAppPlan};
+use crate::ssl;
+use crate::state::{Settings, State};
+use crate::version;
+use crate::vhost::{self, Site};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SiteView {
+    pub name: String,
+    pub url: String,
+    pub root: PathBuf,
+    pub paused: bool,
+    pub tls: bool,
+    pub php: bool,
+}
+
+impl SiteView {
+    pub fn from_site(site: &Site, settings: &Settings) -> Self {
+        Self {
+            name: site.name.clone(),
+            url: vhost::site_url(&site.name, &settings.tld, site.tls),
+            root: site.root.clone(),
+            paused: site.paused,
+            tls: site.tls,
+            php: site.php,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ComponentView {
+    pub id: String,
+    pub display: String,
+    pub installed: Vec<String>,
+    pub active: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Snapshot {
+    pub root: PathBuf,
+    pub services: Vec<ServiceStatus>,
+    pub sites: Vec<SiteView>,
+    pub components: Vec<ComponentView>,
+    pub settings: Settings,
+    pub elevated: bool,
+    pub hosts_path: PathBuf,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActionReport {
+    pub started: Vec<String>,
+    pub failed: Vec<String>,
+    pub skipped: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncReport {
+    pub sites: Vec<SiteView>,
+    pub hosts_changed: bool,
+    pub files_written: usize,
+    pub skipped_folders: Vec<String>,
+}
+
+pub struct Larasan {
+    layout: Layout,
+    state: State,
+    manager: ServiceManager,
+    hosts_path: PathBuf,
+}
+
+impl Larasan {
+    pub fn open(layout: Layout) -> Result<Self> {
+        layout.ensure()?;
+        let state = State::load(&layout.state_file())?;
+        let hosts_path = state
+            .settings
+            .hosts_path
+            .clone()
+            .unwrap_or_else(platform::default_hosts_path);
+        let manager = ServiceManager::new(layout.clone());
+        let mut engine = Self {
+            layout,
+            state,
+            manager,
+            hosts_path,
+        };
+        engine.rebuild_specs();
+        Ok(engine)
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn hosts_path(&self) -> &Path {
+        &self.hosts_path
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.state.save(&self.layout.state_file())
+    }
+
+    /// Membersihkan sisa proses dari sesi sebelumnya. Hanya PID yang tercatat
+    /// dan masih memegang port service yang dihentikan.
+    pub fn cleanup_orphans(&mut self) -> Vec<String> {
+        self.rebuild_specs();
+        self.manager.cleanup_orphans()
+    }
+
+    fn component_exe(&self, id: &str, relative: &str) -> Option<PathBuf> {
+        let component = self.state.component(id);
+        let active = version::resolve_active(&component.versions, component.active.as_deref())?;
+        let path = self
+            .layout
+            .component_version_dir(id, active)
+            .join(relative);
+        if path.exists() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    fn active_dir(&self, id: &str) -> Option<PathBuf> {
+        let component = self.state.component(id);
+        let active = version::resolve_active(&component.versions, component.active.as_deref())?;
+        Some(self.layout.component_version_dir(id, active))
+    }
+
+    /// Menyusun ulang daftar service dari komponen yang benar-benar terpasang.
+    pub fn rebuild_specs(&mut self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let settings = self.state.settings.clone();
+        let mut specs: Vec<ServiceSpec> = Vec::new();
+
+        let web_id = if settings.web_server == "nginx" {
+            "nginx"
+        } else {
+            "apache"
+        };
+        let web_spec = if web_id == "nginx" {
+            match (self.component_exe("nginx", "nginx.exe"), self.ensure_nginx_conf()) {
+                (Some(exe), Ok(conf)) => Some(
+                    ServiceSpec::new("nginx", "Nginx", exe, self.layout.root())
+                        .arg("-c")
+                        .arg(conf.to_string_lossy().to_string())
+                        .arg("-p")
+                        .arg(self.layout.root().to_string_lossy().to_string())
+                        .port(settings.http_port)
+                        .ready_port(settings.http_port, 15),
+                ),
+                _ => None,
+            }
+        } else {
+            match (self.component_exe("apache", "bin/httpd.exe"), self.ensure_apache_conf()) {
+                (Some(exe), Ok(conf)) => Some(
+                    ServiceSpec::new("apache", "Apache", exe, self.layout.root())
+                        .arg("-f")
+                        .arg(conf.to_string_lossy().to_string())
+                        .port(settings.http_port)
+                        .ready_port(settings.http_port, 15),
+                ),
+                _ => None,
+            }
+        };
+        match web_spec {
+            Some(spec) => specs.push(spec),
+            None => notes.push(format!(
+                "{web_id} belum terpasang, jadi web server belum bisa dijalankan"
+            )),
+        }
+
+        match self.component_exe("php", "php-cgi.exe") {
+            Some(exe) => {
+                let ini = self.ensure_php_ini().unwrap_or_else(|_| self.layout.etc().join("php.ini"));
+                specs.push(
+                    ServiceSpec::new("php", "PHP FastCGI", exe, self.layout.root())
+                        .arg("-b")
+                        .arg(format!("127.0.0.1:{}", settings.php_fastcgi_port))
+                        .arg("-c")
+                        .arg(ini.to_string_lossy().to_string())
+                        .port(settings.php_fastcgi_port)
+                        .ready_port(settings.php_fastcgi_port, 15),
+                );
+            }
+            None => notes.push("PHP belum terpasang".to_string()),
+        }
+
+        match self.component_exe("mariadb", "bin/mysqld.exe") {
+            Some(exe) => {
+                let conf = self.ensure_mysql_conf().unwrap_or_else(|_| self.layout.etc().join("my.ini"));
+                specs.push(
+                    ServiceSpec::new("mysql", "MySQL/MariaDB", exe, self.layout.root())
+                        .arg(format!("--defaults-file={}", conf.to_string_lossy()))
+                        .arg("--console")
+                        .port(settings.mysql_port)
+                        .ready_port(settings.mysql_port, 30),
+                );
+            }
+            None => notes.push("MariaDB belum terpasang".to_string()),
+        }
+
+        match self.component_exe("postgres", "bin/postgres.exe") {
+            Some(exe) => {
+                specs.push(
+                    ServiceSpec::new("postgres", "PostgreSQL", exe, self.layout.root())
+                        .arg("-D")
+                        .arg(self.layout.data().join("postgres").to_string_lossy().to_string())
+                        .arg("-p")
+                        .arg(settings.postgres_port.to_string())
+                        .port(settings.postgres_port)
+                        .ready_port(settings.postgres_port, 30),
+                );
+            }
+            None => notes.push("PostgreSQL belum terpasang".to_string()),
+        }
+
+        for entry in self.custom_services() {
+            specs.push(entry);
+        }
+
+        if ngrok::has_token(&self.layout) {
+            if let Some(exe) = self.component_exe("ngrok", "ngrok.exe") {
+                if let Ok(args) = ngrok::plan(&exe, settings.http_port, None) {
+                    let mut spec = ServiceSpec::new("ngrok", "ngrok tunnel", &args[0], self.layout.root());
+                    for arg in args.iter().skip(1) {
+                        spec = spec.arg(arg.clone());
+                    }
+                    specs.push(spec);
+                }
+            }
+        }
+
+        self.manager = ServiceManager::new(self.layout.clone());
+        self.manager.register_all(specs);
+        notes
+    }
+
+    /// Service kustom dari `Procfile` di tiap folder `www/<situs>`.
+    pub fn custom_services(&self) -> Vec<ServiceSpec> {
+        let mut specs = Vec::new();
+        let www = self.layout.www();
+        let entries = match std::fs::read_dir(&www) {
+            Ok(entries) => entries,
+            Err(_) => return specs,
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let procfile_path = dir.join("Procfile");
+            let text = match std::fs::read_to_string(&procfile_path) {
+                Ok(text) => text,
+                Err(_) => continue,
+            };
+            let parsed = match procfile::parse(&text) {
+                Ok(parsed) => parsed,
+                Err(_) => continue,
+            };
+            let site_name = entry.file_name().to_string_lossy().to_string();
+            for item in parsed {
+                let (program, args) = match procfile::split_command(&item.command) {
+                    Ok(parts) => parts,
+                    Err(_) => continue,
+                };
+                let mut spec = ServiceSpec::new(
+                    format!("{site_name}:{}", item.name),
+                    format!("{} ({})", item.name, site_name),
+                    program,
+                    dir.clone(),
+                );
+                for arg in args {
+                    spec = spec.arg(arg);
+                }
+                specs.push(spec);
+            }
+        }
+        specs
+    }
+
+    pub fn services(&mut self) -> Vec<ServiceStatus> {
+        self.manager.statuses()
+    }
+
+    pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        self.manager.start(id)
+    }
+
+    pub fn stop_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        self.manager.stop(id)
+    }
+
+    pub fn restart_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        self.manager.restart(id)
+    }
+
+    pub fn start_all(&mut self) -> ActionReport {
+        let notes = self.rebuild_specs();
+        let mut report = ActionReport {
+            notes,
+            ..Default::default()
+        };
+        let ids: Vec<String> = self.manager.specs().into_iter().map(|spec| spec.id).collect();
+        for id in ids {
+            match self.manager.start(&id) {
+                Ok(_) => report.started.push(id),
+                Err(err) => report.failed.push(format!("{id}: {err}")),
+            }
+        }
+        report
+    }
+
+    pub fn stop_all(&mut self) -> ActionReport {
+        let mut report = ActionReport::default();
+        for (id, result) in self.manager.stop_all() {
+            match result {
+                Ok(()) => report.started.push(id),
+                Err(err) => report.failed.push(format!("{id}: {err}")),
+            }
+        }
+        report
+    }
+
+    pub fn start_profile(&mut self, name: &str) -> Result<ActionReport> {
+        let profile = self
+            .state
+            .profiles
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error::config(format!("profil '{name}' tidak ada")))?;
+        let notes = self.rebuild_specs();
+        let mut report = ActionReport {
+            notes,
+            ..Default::default()
+        };
+        for service in profile.services {
+            if self.manager.spec(&service).is_none() {
+                report
+                    .skipped
+                    .push(format!("{service} (belum terpasang)"));
+                continue;
+            }
+            match self.manager.start(&service) {
+                Ok(_) => report.started.push(service),
+                Err(err) => report.failed.push(format!("{service}: {err}")),
+            }
+        }
+        Ok(report)
+    }
+
+    pub fn profiles(&self) -> Vec<crate::profiles::Profile> {
+        self.state.profiles.values().cloned().collect()
+    }
+
+    /// Memindai `www`, menulis virtual host, dan memperbarui file hosts.
+    pub fn sync_sites(&mut self) -> Result<SyncReport> {
+        let discovery = vhost::discover_sites(&self.layout.www())?;
+        let mut sites = Vec::new();
+        for mut site in discovery.sites {
+            let stored = self.state.site_state(&site.name);
+            site.paused = stored.paused;
+            site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
+            sites.push(site);
+        }
+
+        let written = vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
+        let entries = vhost::hosts_entries(&sites, &self.state.settings);
+        let hosts_changed = hosts::sync_file(&self.hosts_path, &entries)?;
+
+        Ok(SyncReport {
+            sites: sites
+                .iter()
+                .map(|site| SiteView::from_site(site, &self.state.settings))
+                .collect(),
+            hosts_changed,
+            files_written: written.len(),
+            skipped_folders: discovery.skipped,
+        })
+    }
+
+    pub fn sites(&self) -> Result<Vec<SiteView>> {
+        let discovery = vhost::discover_sites(&self.layout.www())?;
+        Ok(discovery
+            .sites
+            .into_iter()
+            .map(|site| {
+                let stored = self.state.site_state(&site.name);
+                let mut site = site;
+                site.paused = stored.paused;
+                site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
+                SiteView::from_site(&site, &self.state.settings)
+            })
+            .collect())
+    }
+
+    pub fn set_site_paused(&mut self, name: &str, paused: bool) -> Result<SyncReport> {
+        self.state.set_site_paused(name, paused);
+        self.save()?;
+        self.sync_sites()
+    }
+
+    pub fn set_web_server(&mut self, id: &str) -> Result<()> {
+        if id != "apache" && id != "nginx" {
+            return Err(Error::config(format!("web server tidak dikenal: {id}")));
+        }
+        self.state.settings.web_server = id.to_string();
+        self.save()
+    }
+
+    pub fn install(&mut self, component: &Component, fetcher: &dyn Fetcher) -> Result<InstallReport> {
+        let report = download::install_component(component, &self.layout, fetcher)?;
+        let entry = self.state.components.entry(component.id.clone()).or_default();
+        if !entry.versions.iter().any(|v| v == &report.version) {
+            entry.versions.push(report.version.clone());
+        }
+        version::sort_versions(&mut entry.versions);
+        if entry.active.is_none() {
+            entry.active = Some(report.version.clone());
+        }
+        self.save()?;
+        let _ = self.prepare_component_config(&component.id);
+        self.rebuild_specs();
+        Ok(report)
+    }
+
+    pub fn switch_version(&mut self, id: &str, version: &str) -> Result<()> {
+        let installed = version::installed_versions(&self.layout, id)?;
+        if !installed.iter().any(|item| item == version) {
+            return Err(Error::config(format!(
+                "versi {version} untuk {id} belum terpasang"
+            )));
+        }
+        self.state.set_active(id, version);
+        self.save()?;
+        self.rebuild_specs();
+        Ok(())
+    }
+
+    pub fn components(&self) -> Vec<ComponentView> {
+        let mut views: Vec<ComponentView> = Vec::new();
+        for template in crate::catalog::templates() {
+            let component = self.state.component(&template.id);
+            let installed = version::installed_versions(&self.layout, &template.id).unwrap_or_default();
+            let active = version::resolve_active(&installed, component.active.as_deref())
+                .map(|value| value.to_string());
+            views.push(ComponentView {
+                id: template.id.clone(),
+                display: template.display.clone(),
+                installed,
+                active,
+            });
+        }
+        views
+    }
+
+    fn prepare_component_config(&self, id: &str) -> Result<PathBuf> {
+        match id {
+            "apache" => self.ensure_apache_conf(),
+            "nginx" => self.ensure_nginx_conf(),
+            "php" => self.ensure_php_ini(),
+            "mariadb" => self.ensure_mysql_conf(),
+            other => Err(Error::config(format!("tidak ada konfigurasi untuk {other}"))),
+        }
+    }
+
+    fn ensure_apache_conf(&self) -> Result<PathBuf> {
+        let dir = self.layout.etc().join("apache");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        let target = dir.join("httpd.conf");
+        if target.exists() {
+            return Ok(target);
+        }
+        let source = self
+            .component_exe("apache", "conf/httpd.conf")
+            .ok_or_else(|| Error::process("Apache belum terpasang".to_string()))?;
+        let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
+        let patched = vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout);
+        std::fs::write(&target, patched).map_err(|e| Error::io(&target, e))?;
+        Ok(target)
+    }
+
+    fn ensure_nginx_conf(&self) -> Result<PathBuf> {
+        let dir = self.layout.etc().join("nginx");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        let target = dir.join("nginx.conf");
+        if target.exists() {
+            return Ok(target);
+        }
+        let source = self
+            .component_exe("nginx", "conf/nginx.conf")
+            .ok_or_else(|| Error::process("Nginx belum terpasang".to_string()))?;
+        let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
+        let patched = vhost::patch_nginx_conf(&text, &self.state.settings, &self.layout);
+        std::fs::write(&target, patched).map_err(|e| Error::io(&target, e))?;
+        Ok(target)
+    }
+
+    pub fn php_ini_path(&self) -> PathBuf {
+        let active = self
+            .active_dir("php")
+            .unwrap_or_else(|| self.layout.etc().join("php"));
+        active.join("php.ini")
+    }
+
+    fn ensure_php_ini(&self) -> Result<PathBuf> {
+        let target = self.php_ini_path();
+        if target.exists() {
+            return Ok(target);
+        }
+        if let Some(dir) = self.active_dir("php") {
+            let template = dir.join("php.ini-development");
+            if template.exists() {
+                std::fs::copy(&template, &target).map_err(|e| Error::io(&target, e))?;
+                return Ok(target);
+            }
+        }
+        Err(Error::process(
+            "php.ini belum ada dan template php.ini-development tidak ditemukan".to_string(),
+        ))
+    }
+
+    pub fn read_php_ini(&self) -> Result<String> {
+        let path = self.ensure_php_ini()?;
+        std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))
+    }
+
+    pub fn set_php_directive(&self, key: &str, value: &str) -> Result<()> {
+        let path = self.ensure_php_ini()?;
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let updated = phpini::set_directive(&text, key, value);
+        std::fs::write(&path, updated).map_err(|e| Error::io(&path, e))
+    }
+
+    pub fn php_extensions(&self) -> Result<Vec<Extension>> {
+        let text = self.read_php_ini()?;
+        Ok(phpini::list_extensions(&text))
+    }
+
+    pub fn set_php_extension(&self, name: &str, enabled: bool) -> Result<()> {
+        let path = self.ensure_php_ini()?;
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let updated = phpini::set_extension(&text, name, enabled)?;
+        std::fs::write(&path, updated).map_err(|e| Error::io(&path, e))
+    }
+
+    fn ensure_mysql_conf(&self) -> Result<PathBuf> {
+        let dir = self.layout.etc().join("mysql");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        let target = dir.join("my.ini");
+        if target.exists() {
+            return Ok(target);
+        }
+        let base = self
+            .active_dir("mariadb")
+            .ok_or_else(|| Error::process("MariaDB belum terpasang".to_string()))?;
+        let data = self.layout.data().join("mysql");
+        std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
+        let content = format!(
+            "# dibuat otomatis oleh Larasan\n[mysqld]\nbasedir=\"{base}\"\ndatadir=\"{data}\"\nport={port}\nbind-address=127.0.0.1\nskip-name-resolve\n\n[client]\nport={port}\nhost=127.0.0.1\n",
+            base = self.layout.config_path(&base),
+            data = self.layout.config_path(&data),
+            port = self.state.settings.mysql_port
+        );
+        std::fs::write(&target, content).map_err(|e| Error::io(&target, e))?;
+        Ok(target)
+    }
+
+    pub fn tail_log(&self, service: &str, lines: usize) -> Result<Vec<String>> {
+        let path = self.layout.logs().join(format!("{service}.log"));
+        logs::tail(&path, lines)
+    }
+
+    pub fn backup_now(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
+        let command = match engine {
+            "mysql" => {
+                let root = self
+                    .active_dir("mariadb")
+                    .ok_or_else(|| Error::process("MariaDB belum terpasang".to_string()))?;
+                backup::mysql_dump(&self.layout, &self.state.settings, &root, database)
+            }
+            "postgres" => {
+                let root = self
+                    .active_dir("postgres")
+                    .ok_or_else(|| Error::process("PostgreSQL belum terpasang".to_string()))?;
+                backup::pg_dump(&self.layout, &self.state.settings, &root, database)
+            }
+            other => return Err(Error::config(format!("mesin database tidak dikenal: {other}"))),
+        };
+        let path = backup::run(&command)?;
+        let _ = backup::prune(&self.layout.backups(), self.state.settings.backup_keep);
+        Ok(path)
+    }
+
+    pub fn quick_app(&mut self, kind: QuickAppKind, name: &str) -> Result<QuickAppPlan> {
+        let php = self
+            .component_exe("php", "php.exe")
+            .unwrap_or_else(|| PathBuf::from("php"));
+        let composer = self
+            .component_exe("composer", "composer.phar")
+            .unwrap_or_else(|| PathBuf::from("composer.phar"));
+        let plan = quicksite::plan(kind, name, &self.layout.www(), &php, &composer)?;
+        quicksite::scaffold(&plan)?;
+        for command in &plan.commands {
+            let mut parts = command.iter();
+            let program = parts
+                .next()
+                .ok_or_else(|| Error::config("perintah kosong".to_string()))?;
+            let args: Vec<&String> = parts.collect();
+            self.run_external(program, &args, &plan.dir)?;
+        }
+        self.sync_sites()?;
+        Ok(plan)
+    }
+
+    pub fn run_external(&self, program: &str, args: &[&String], cwd: &Path) -> Result<String> {
+        let mut command = Command::new(program);
+        command
+            .args(args.iter().map(|arg| arg.as_str()))
+            .current_dir(cwd)
+            .stdin(Stdio::null());
+        platform::hide_console(&mut command);
+        let output = command
+            .output()
+            .map_err(|e| Error::process(format!("{program} gagal dijalankan: {e}")))?;
+        if !output.status.success() {
+            return Err(Error::process(format!(
+                "{program} keluar dengan {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+
+    pub fn make_cert(&mut self, name: &str) -> Result<()> {
+        let mkcert = self
+            .component_exe("mkcert", platform::exe_name("mkcert").as_str())
+            .ok_or_else(|| Error::process("mkcert belum terpasang".to_string()))?;
+        let plan = ssl::plan(&self.layout, &mkcert, &self.state.settings.tld, name)?;
+        for command in &plan.commands {
+            let mut parts = command.iter();
+            let program = parts
+                .next()
+                .ok_or_else(|| Error::config("perintah kosong".to_string()))?;
+            let args: Vec<&String> = parts.collect();
+            self.run_external(program, &args, self.layout.root())?;
+        }
+        self.state.set_site_tls(name, true);
+        self.save()?;
+        self.sync_sites()?;
+        Ok(())
+    }
+
+    pub fn ngrok_start(&mut self, domain: Option<&str>) -> Result<String> {
+        let exe = self
+            .component_exe("ngrok", platform::exe_name("ngrok").as_str())
+            .ok_or_else(|| Error::process("ngrok belum terpasang".to_string()))?;
+        let args = ngrok::plan(&exe, self.state.settings.http_port, domain)?;
+        let mut spec = ServiceSpec::new("ngrok", "ngrok tunnel", &args[0], self.layout.root());
+        for arg in args.iter().skip(1) {
+            spec = spec.arg(arg.clone());
+        }
+        self.manager.register(spec);
+        self.manager.start("ngrok")?;
+        Ok(self
+            .layout
+            .logs()
+            .join("ngrok.log")
+            .to_string_lossy()
+            .to_string())
+    }
+
+    pub fn ngrok_stop(&mut self) -> Result<()> {
+        self.manager.stop("ngrok").map(|_| ())
+    }
+
+    pub fn ngrok_public_url(&self) -> Result<Option<String>> {
+        let path = self.layout.logs().join("ngrok.log");
+        let lines = logs::tail(&path, 200)?;
+        for line in lines.iter().rev() {
+            if let Some(url) = ngrok::parse_public_url(line) {
+                return Ok(Some(url));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn set_ngrok_token(&mut self, token: &str) -> Result<()> {
+        ngrok::save_token(&self.layout, token)?;
+        Ok(())
+    }
+
+    pub fn snapshot(&mut self) -> Snapshot {
+        let notes = self.rebuild_specs();
+        let sites = self.sites().unwrap_or_default();
+        Snapshot {
+            root: self.layout.root().to_path_buf(),
+            services: self.manager.statuses(),
+            sites,
+            components: self.components(),
+            settings: self.state.settings.clone(),
+            elevated: platform::is_elevated(),
+            hosts_path: self.hosts_path.clone(),
+            notes,
+        }
+    }
+
+    pub fn hosts_block_preview(&self) -> Result<String> {
+        let sites = self.sites()?;
+        let discovery = vhost::discover_sites(&self.layout.www())?;
+        let mut models = Vec::new();
+        for site in discovery.sites {
+            let stored = self.state.site_state(&site.name);
+            let mut site = site;
+            site.paused = stored.paused;
+            site.tls = stored.tls;
+            models.push(site);
+        }
+        let _ = sites;
+        let entries = vhost::hosts_entries(&models, &self.state.settings);
+        Ok(hosts::render_block(&entries))
+    }
+
+    pub fn port_report(&self) -> Vec<(u16, bool)> {
+        let settings = &self.state.settings;
+        vec![
+            (settings.http_port, crate::ports::is_free(settings.http_port)),
+            (settings.https_port, crate::ports::is_free(settings.https_port)),
+            (settings.mysql_port, crate::ports::is_free(settings.mysql_port)),
+            (
+                settings.postgres_port,
+                crate::ports::is_free(settings.postgres_port),
+            ),
+            (
+                settings.php_fastcgi_port,
+                crate::ports::is_free(settings.php_fastcgi_port),
+            ),
+        ]
+    }
+}
