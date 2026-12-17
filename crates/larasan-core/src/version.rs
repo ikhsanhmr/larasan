@@ -1,0 +1,122 @@
+//! Perbandingan dan pemilihan versi komponen.
+
+use std::cmp::Ordering;
+use std::path::Path;
+
+use crate::error::{Error, Result};
+use crate::paths::Layout;
+
+/// Mengambil kelompok angka dari sebuah versi, misalnya "8.3.14" -> [8, 3, 14].
+pub fn parse_version(text: &str) -> Vec<u64> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+/// Perbandingan numerik, bukan alfabet: 8.10 dianggap lebih baru dari 8.9.
+pub fn compare_versions(left: &str, right: &str) -> Ordering {
+    let a = parse_version(left);
+    let b = parse_version(right);
+    let len = a.len().max(b.len());
+    for index in 0..len {
+        let av = a.get(index).copied().unwrap_or(0);
+        let bv = b.get(index).copied().unwrap_or(0);
+        match av.cmp(&bv) {
+            Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    Ordering::Equal
+}
+
+pub fn sort_versions(versions: &mut [String]) {
+    versions.sort_by(|a, b| compare_versions(a, b));
+}
+
+/// Versi yang terpasang di `bin/<id>/`. Folder yang namanya bukan versi
+/// diabaikan.
+pub fn installed_versions(layout: &Layout, component: &str) -> Result<Vec<String>> {
+    let dir = layout.component_dir(component);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(Error::io(&dir, err)),
+    };
+    let mut versions = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(&dir, e))?;
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if parse_version(&name).is_empty() {
+            continue;
+        }
+        versions.push(name);
+    }
+    sort_versions(&mut versions);
+    Ok(versions)
+}
+
+/// Versi aktif: pilihan pengguna kalau masih terpasang, kalau tidak versi
+/// terbaru yang terpasang.
+pub fn resolve_active<'a>(versions: &'a [String], active: Option<&str>) -> Option<&'a str> {
+    if let Some(wanted) = active {
+        if let Some(found) = versions.iter().find(|v| v.as_str() == wanted) {
+            return Some(found.as_str());
+        }
+    }
+    versions.last().map(|v| v.as_str())
+}
+
+pub fn component_installed(layout: &Layout, component: &str) -> bool {
+    let dir = layout.component_dir(component);
+    dir.is_dir() && std::fs::read_dir(&dir).map(|mut it| it.next().is_some()).unwrap_or(false)
+}
+
+pub fn is_dir(path: &Path) -> bool {
+    path.is_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perbandingan_numerik_bukan_alfabet() {
+        assert_eq!(compare_versions("8.10.0", "8.9.0"), Ordering::Greater);
+        assert_eq!(compare_versions("8.3.14", "8.3.14"), Ordering::Equal);
+        assert_eq!(compare_versions("10.11.6", "10.11.10"), Ordering::Less);
+    }
+
+    #[test]
+    fn sort_versions_berurutan() {
+        let mut versions = vec![
+            "8.10.0".to_string(),
+            "8.2.1".to_string(),
+            "8.9.0".to_string(),
+        ];
+        sort_versions(&mut versions);
+        assert_eq!(versions, vec!["8.2.1", "8.9.0", "8.10.0"]);
+    }
+
+    #[test]
+    fn resolve_active_memilih_terbaru_kalau_pilihan_hilang() {
+        let versions = vec!["8.2.1".to_string(), "8.3.14".to_string()];
+        assert_eq!(resolve_active(&versions, Some("8.2.1")), Some("8.2.1"));
+        assert_eq!(resolve_active(&versions, Some("7.0.0")), Some("8.3.14"));
+        assert_eq!(resolve_active(&[], None), None);
+    }
+
+    #[test]
+    fn installed_versions_mengabaikan_folder_bukan_versi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        std::fs::create_dir_all(layout.component_version_dir("php", "8.3.14")).expect("mkdir");
+        std::fs::create_dir_all(layout.component_dir("php").join("catatan")).expect("mkdir");
+
+        let versions = installed_versions(&layout, "php").expect("list");
+        assert_eq!(versions, vec!["8.3.14".to_string()]);
+    }
+}
