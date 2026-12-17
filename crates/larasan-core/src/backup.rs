@@ -80,7 +80,7 @@ pub fn pg_dump(layout: &Layout, settings: &Settings, postgres_root: &Path, datab
 pub fn run(command: &BackupCommand) -> Result<PathBuf> {
     if !command.program.exists() {
         return Err(Error::process(format!(
-            "program dump tidak ditemukan: {}",
+            "program dump not found: {}",
             command.program.display()
         )));
     }
@@ -96,10 +96,10 @@ pub fn run(command: &BackupCommand) -> Result<PathBuf> {
     platform::hide_console(&mut process);
     let output = process
         .output()
-        .map_err(|e| Error::process(format!("gagal menjalankan dump: {e}")))?;
+        .map_err(|e| Error::process(format!("could not run the dump: {e}")))?;
     if !output.status.success() {
         return Err(Error::process(format!(
-            "dump database {} gagal ({}): {}",
+            "dump of database {} failed ({}): {}",
             command.database,
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
@@ -110,7 +110,7 @@ pub fn run(command: &BackupCommand) -> Result<PathBuf> {
         .len();
     if size == 0 {
         return Err(Error::process(format!(
-            "file backup {} kosong, dianggap gagal",
+            "backup file {} is empty, treated as a failure",
             command.dest.display()
         )));
     }
@@ -181,7 +181,7 @@ mod tests {
     fn dump_dengan_program_hilang_error_jelas() {
         let dir = tempfile::tempdir().expect("tempdir");
         let command = BackupCommand {
-            program: dir.path().join("tidak-ada.exe"),
+            program: dir.path().join("missing.exe"),
             args: vec![],
             dest: dir.path().join("hasil.sql"),
             database: "uji".to_string(),

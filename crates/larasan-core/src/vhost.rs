@@ -45,10 +45,10 @@ pub struct Discovery {
 pub fn validate_name(name: &str) -> Result<String> {
     let lowered = name.trim().to_lowercase();
     if lowered.is_empty() {
-        return Err(Error::config("nama proyek tidak boleh kosong"));
+        return Err(Error::config("project name must not be empty"));
     }
     if lowered.len() > 63 {
-        return Err(Error::config("nama proyek maksimal 63 karakter"));
+        return Err(Error::config("project name must be at most 63 characters"));
     }
     let valid = lowered
         .chars()
@@ -57,7 +57,7 @@ pub fn validate_name(name: &str) -> Result<String> {
         && !lowered.ends_with('-');
     if !valid {
         return Err(Error::config(format!(
-            "nama proyek '{name}' hanya boleh huruf kecil, angka, dan tanda hubung"
+            "project name '{name}' may only contain lowercase letters, digits and hyphens"
         )));
     }
     Ok(lowered)

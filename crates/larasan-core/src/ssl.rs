@@ -36,7 +36,7 @@ pub fn has_cert(layout: &Layout, name: &str) -> bool {
 pub fn plan(layout: &Layout, mkcert_exe: &Path, tld: &str, name: &str) -> Result<CertPlan> {
     if !mkcert_exe.exists() {
         return Err(Error::process(format!(
-            "mkcert belum terpasang ({} tidak ada). Pasang dulu lewat Quick Add",
+            "mkcert is not installed ({} is missing). Install it with Quick Add first",
             mkcert_exe.display()
         )));
     }
@@ -63,9 +63,9 @@ pub fn plan(layout: &Layout, mkcert_exe: &Path, tld: &str, name: &str) -> Result
         key,
         commands,
         notes: vec![
-            "mkcert -install memasang CA lokal ke trust store Windows, jadi browser akan mempercayai sertifikat ini."
+            "mkcert -install adds a local CA to the Windows trust store, so browsers will trust this certificate."
                 .to_string(),
-            "Sertifikat hanya berlaku di mesin ini.".to_string(),
+            "The certificate is only valid on this machine.".to_string(),
         ],
     })
 }

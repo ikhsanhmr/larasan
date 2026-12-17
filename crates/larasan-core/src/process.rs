@@ -176,7 +176,7 @@ impl ServiceManager {
             if !ports::is_free(*port) {
                 let owner = ports::port_owner(*port)
                     .map(|pid| pid.to_string())
-                    .unwrap_or_else(|| "tidak diketahui".to_string());
+                    .unwrap_or_else(|| "unknown".to_string());
                 return Err(Error::PortInUse {
                     port: *port,
                     pid: owner,
@@ -186,7 +186,7 @@ impl ServiceManager {
 
         if !spec.program.exists() {
             return Err(Error::process(format!(
-                "program untuk {} tidak ditemukan di {}. Pasang dulu komponennya lewat Quick Add",
+                "program for {} was not found at {}. Install the component with Quick Add first",
                 spec.display,
                 spec.program.display()
             )));
@@ -211,7 +211,7 @@ impl ServiceManager {
 
         let child = command.spawn().map_err(|e| {
             Error::process(format!(
-                "{} gagal dijalankan ({}): {e}",
+                "{} could not be started ({}): {e}",
                 spec.display,
                 spec.program.display()
             ))
@@ -227,19 +227,19 @@ impl ServiceManager {
             },
         );
 
-        let mut detail = format!("berjalan, log di {}", self.log_path(id).display());
+        let mut detail = format!("running, log at {}", self.log_path(id).display());
         if let Some(ready) = spec.ready_port {
             if ports::wait_until_listening(ready, Duration::from_secs(spec.ready_timeout_secs)) {
-                detail = format!("siap di port {ready}");
+                detail = format!("ready on port {ready}");
             } else if self.reap_one(id) {
                 return Err(Error::process(format!(
-                    "{} berhenti sendiri sebelum port {ready} siap. Cek log {}",
+                    "{} stopped sendiri sebelum port {ready} siap. Cek log {}",
                     spec.display,
                     self.log_path(id).display()
                 )));
             } else {
                 detail = format!(
-                    "proses jalan tapi port {ready} belum merespons. Cek log {}",
+                    "process is running but port {ready} is not responding yet. Check the log at {}",
                     self.log_path(id).display()
                 );
             }
@@ -299,8 +299,8 @@ impl ServiceManager {
         report
     }
 
-    /// Memeriksa proses yang sudah berhenti sendiri. Mengembalikan id yang
-    /// berhenti pada pemanggilan ini.
+    /// Memeriksa proses yang sudah stopped sendiri. Mengembalikan id yang
+    /// stopped pada pemanggilan ini.
     pub fn reap(&mut self) -> Vec<String> {
         let ids: Vec<String> = self.running.keys().cloned().collect();
         let mut stopped = Vec::new();
@@ -352,9 +352,9 @@ impl ServiceManager {
         }
         let pid = self.running.get(id).map(|r| r.child.id());
         let detail = if pid.is_some() {
-            format!("berjalan, log di {}", self.log_path(id).display())
+            format!("running, log at {}", self.log_path(id).display())
         } else {
-            "berhenti".to_string()
+            "stopped".to_string()
         };
         Ok(self.build_status(id, pid, detail))
     }
@@ -366,9 +366,9 @@ impl ServiceManager {
         for id in ids {
             let pid = self.running.get(&id).map(|r| r.child.id());
             let detail = if pid.is_some() {
-                "berjalan".to_string()
+                "running".to_string()
             } else {
-                "berhenti".to_string()
+                "stopped".to_string()
             };
             out.push(self.build_status(&id, pid, detail));
         }
@@ -482,7 +482,7 @@ mod tests {
         layout.ensure().expect("ensure");
         let mut manager = ServiceManager::new(layout);
         assert!(matches!(
-            manager.start("tidak-ada"),
+            manager.start("missing"),
             Err(Error::UnknownService(_))
         ));
     }
@@ -496,18 +496,18 @@ mod tests {
         manager.register(ServiceSpec::new(
             "hantu",
             "Hantu",
-            layout.bin().join("tidak-ada.exe"),
+            layout.bin().join("missing.exe"),
             layout.root(),
         ));
         let result = manager.start("hantu");
         match result {
-            Err(Error::Process(message)) => assert!(message.contains("tidak ditemukan")),
+            Err(Error::Process(message)) => assert!(message.contains("not found")),
             other => panic!("harusnya Process error, dapat {other:?}"),
         }
     }
 
     #[test]
-    fn proses_yang_berhenti_sendiri_terdeteksi_reap() {
+    fn proses_yang_stopped_sendiri_terdeteksi_reap() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
         layout.ensure().expect("ensure");

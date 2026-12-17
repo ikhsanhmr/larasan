@@ -26,7 +26,7 @@ pub fn hide_console(command: &mut Command) -> &mut Command {
     command
 }
 
-/// Apakah proses ini berjalan dengan hak Administrator (Windows) atau root.
+/// Apakah proses ini running dengan hak Administrator (Windows) atau root.
 pub fn is_elevated() -> bool {
     #[cfg(windows)]
     {
@@ -59,10 +59,10 @@ pub fn kill_tree(pid: u32) -> Result<()> {
         hide_console(&mut cmd);
         let status = cmd
             .status()
-            .map_err(|e| Error::process(format!("taskkill tidak bisa dijalankan: {e}")))?;
+            .map_err(|e| Error::process(format!("could not run taskkill: {e}")))?;
         if !status.success() {
             return Err(Error::process(format!(
-                "taskkill keluar dengan status {status} untuk PID {pid}"
+                "taskkill exited with status {status} for PID {pid}"
             )));
         }
         Ok(())
@@ -74,10 +74,10 @@ pub fn kill_tree(pid: u32) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map_err(|e| Error::process(format!("kill tidak bisa dijalankan: {e}")))?;
+            .map_err(|e| Error::process(format!("could not run kill: {e}")))?;
         if !status.success() {
             return Err(Error::process(format!(
-                "kill keluar dengan status {status} untuk PID {pid}"
+                "kill exited with status {status} for PID {pid}"
             )));
         }
         Ok(())
@@ -110,7 +110,7 @@ pub fn open_url(url: &str) -> Result<()> {
         cmd.args(["/C", "start", ""]).arg(url);
         hide_console(&mut cmd);
         cmd.spawn()
-            .map_err(|e| Error::process(format!("gagal membuka {url}: {e}")))?;
+            .map_err(|e| Error::process(format!("could not open {url}: {e}")))?;
     }
     #[cfg(not(windows))]
     {
@@ -119,7 +119,7 @@ pub fn open_url(url: &str) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| Error::process(format!("gagal membuka {url}: {e}")))?;
+            .map_err(|e| Error::process(format!("could not open {url}: {e}")))?;
     }
     Ok(())
 }
@@ -134,7 +134,7 @@ pub fn open_terminal(dir: &std::path::Path) -> Result<()> {
             .arg(format!("cd /d {text}"));
         hide_console(&mut cmd);
         cmd.spawn()
-            .map_err(|e| Error::process(format!("gagal membuka terminal di {text}: {e}")))?;
+            .map_err(|e| Error::process(format!("could not open a terminal in {text}: {e}")))?;
     }
     #[cfg(not(windows))]
     {
@@ -143,7 +143,7 @@ pub fn open_terminal(dir: &std::path::Path) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| Error::process(format!("gagal membuka terminal di {text}: {e}")))?;
+            .map_err(|e| Error::process(format!("could not open a terminal in {text}: {e}")))?;
     }
     Ok(())
 }
@@ -157,7 +157,7 @@ pub fn open_path(path: &std::path::Path) -> Result<()> {
         cmd.arg(&text);
         hide_console(&mut cmd);
         cmd.spawn()
-            .map_err(|e| Error::process(format!("gagal membuka folder {text}: {e}")))?;
+            .map_err(|e| Error::process(format!("could not open folder {text}: {e}")))?;
     }
     #[cfg(not(windows))]
     {
@@ -166,7 +166,7 @@ pub fn open_path(path: &std::path::Path) -> Result<()> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| Error::process(format!("gagal membuka folder {text}: {e}")))?;
+            .map_err(|e| Error::process(format!("could not open folder {text}: {e}")))?;
     }
     Ok(())
 }

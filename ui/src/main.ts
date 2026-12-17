@@ -84,7 +84,7 @@ function icon(name: string): HTMLSpanElement {
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) {
-    throw new Error(`elemen ${id} tidak ditemukan`);
+    throw new Error(`element ${id} was not found`);
   }
   return node as T;
 }
@@ -131,7 +131,7 @@ function renderServices(services: ServiceStatus[]): void {
 
     const toggle = document.createElement("button");
     toggle.className = service.running ? "toggle on" : "toggle";
-    toggle.title = service.running ? `Hentikan ${service.display}` : `Jalankan ${service.display}`;
+    toggle.title = service.running ? `Stop ${service.display}` : `Start ${service.display}`;
     toggle.addEventListener("click", async () => {
       if (service.running) {
         await call("stop_service", { id: service.id });
@@ -156,7 +156,7 @@ function renderServices(services: ServiceStatus[]): void {
       const flag = document.createElement("span");
       flag.className = "svc-flag";
       flag.innerHTML = ICONS.lock;
-      flag.title = `Berjalan sebagai Administrator, PID ${service.pid}`;
+      flag.title = `Running as Administrator, PID ${service.pid}`;
       row.appendChild(flag);
     }
     list.appendChild(row);
@@ -173,7 +173,7 @@ function renderServices(services: ServiceStatus[]): void {
       reload.textContent = "Reload";
       reload.addEventListener("click", async () => {
         const report = await call<{ files_written: number; hosts_changed: boolean }>("sync_sites");
-        banner(`vhost ditulis ${report.files_written} berkas, hosts ${report.hosts_changed ? "diperbarui" : "tidak berubah"}`);
+        banner(`${report.files_written} vhost files written, hosts ${report.hosts_changed ? "updated" : "unchanged"}`);
         await refresh();
       });
       portRow.appendChild(reload);
@@ -212,7 +212,7 @@ async function openLog(serviceId?: string): Promise<void> {
     const load = async (): Promise<void> => {
       try {
         const lines = await invoke<string[]>("tail_log", { service: select.value, lines: 200 });
-        pre.textContent = lines.length ? lines.join("\n") : "(log masih kosong)";
+        pre.textContent = lines.length ? lines.join("\n") : "the log is still empty";
       } catch (error) {
         pre.textContent = String(error);
       }
@@ -240,7 +240,7 @@ async function openPhpIni(): Promise<void> {
 
 async function openExtensions(): Promise<void> {
   const extensions = await call<Extension[]>("php_extensions");
-  openPanel("Ekstensi PHP", (body) => {
+  openPanel("PHP extensions", (body) => {
     for (const extension of extensions) {
       const row = document.createElement("label");
       row.className = "ext-row";
@@ -249,7 +249,7 @@ async function openExtensions(): Promise<void> {
       box.checked = extension.enabled;
       box.addEventListener("change", async () => {
         await call("set_php_extension", { name: extension.name, enabled: box.checked });
-        banner(`Ekstensi ${extension.name} ${box.checked ? "diaktifkan" : "dinonaktifkan"}. Restart PHP agar berlaku.`);
+        banner(`Extension ${extension.name} ${box.checked ? "enabled" : "disabled"}. Restart PHP for it to take effect.`);
       });
       row.appendChild(box);
       row.appendChild(document.createTextNode(extension.name));
@@ -306,7 +306,7 @@ function openSettings(): void {
     const actions = document.createElement("div");
     actions.className = "full";
     const save = document.createElement("button");
-    save.textContent = "Simpan";
+    save.textContent = "Save";
     save.className = "link-btn";
     save.addEventListener("click", async () => {
       const settings: Settings = {
@@ -321,7 +321,7 @@ function openSettings(): void {
         web_server: web.value,
       };
       await call("save_settings", { settings });
-      banner("Pengaturan disimpan. Restart service agar port baru dipakai.");
+      banner("Settings saved. Restart the services for the new ports to take effect.");
       await refresh();
     });
     actions.appendChild(save);
@@ -336,7 +336,7 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
   const body = el("dialog-body");
   body.innerHTML = "";
   const wrap = document.createElement("label");
-  wrap.textContent = "Nama proyek (huruf kecil, angka, tanda hubung)";
+  wrap.textContent = "Project name (lowercase letters, digits, hyphens)";
   const input = document.createElement("input");
   wrap.appendChild(input);
   body.appendChild(wrap);
@@ -348,7 +348,7 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
     return;
   }
   const plan = await call<{ name: string; dir: string }>("quick_app", { kind, name: input.value.trim() });
-  banner(`Proyek ${plan.name} dibuat di ${plan.dir}`);
+  banner(`Project ${plan.name} created at ${plan.dir}`);
   await refresh();
 }
 
@@ -398,14 +398,14 @@ function buildMenu(nodes: MenuNode[], nested = false): HTMLElement {
 function versionSubmenu(componentId: string): MenuNode[] {
   const component = snapshot?.components.find((item) => item.id === componentId);
   if (!component || component.installed.length === 0) {
-    return [{ label: "Belum ada versi terpasang" }];
+    return [{ label: "No version installed" }];
   }
   return component.installed.map((version) => ({
     label: version,
     check: version === component.active,
     action: async () => {
       await call("switch_version", { id: componentId, version });
-      banner(`Versi ${componentId} diganti ke ${version}`);
+      banner(`${componentId} switched to version ${version}`);
       await refresh();
     },
   }));
@@ -437,7 +437,7 @@ function menuNodes(): MenuNode[] {
     {
       label: "Larasan",
       submenu: [
-        { label: "Tentang Larasan", action: () => banner(`Larasan 0.1.0\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
+        { label: "About Larasan", action: () => banner(`Larasan 0.1.0\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
       ],
     },
     {
@@ -445,13 +445,13 @@ function menuNodes(): MenuNode[] {
       submenu: [
         ...sites.map<MenuNode>((site) => ({ label: site.name, action: () => void call("open_url", { url: site.url }) })),
         { separator: true, label: "" },
-        { label: "Buka folder www", action: () => void call("open_path", { kind: "www" }) },
+        { label: "Open the www folder", action: () => void call("open_path", { kind: "www" }) },
       ],
     },
     {
       label: "Quick app",
       submenu: [
-        { label: "Proyek kosong", action: () => void openQuickApp("blank", "Proyek kosong") },
+        { label: "Blank project", action: () => void openQuickApp("blank", "Blank project") },
         { label: "Laravel", action: () => void openQuickApp("laravel", "Laravel") },
         { label: "WordPress", action: () => void openQuickApp("wordpress", "WordPress") },
       ],
@@ -459,7 +459,7 @@ function menuNodes(): MenuNode[] {
     {
       label: "Tools",
       submenu: [
-        { label: "Quick add komponen", action: () => void openPanel("Quick add", (body) => { body.textContent = "Pilih komponen di panel Komponen."; }) },
+        { label: "Quick add components", action: () => void openPanel("Quick add", (body) => { body.textContent = "Install components from the Components panel."; }) },
         { label: "Log", action: () => void openLog() },
         { label: "Preferences...", action: openSettings },
       ],
@@ -476,14 +476,14 @@ function menuNodes(): MenuNode[] {
       submenu: [
         ...serviceMenu("mysql"),
         { label: "Backup database", action: () => void openPanel("Backup database", (body) => {
-            body.textContent = "Isi nama database lalu jalankan backup. Berkas disimpan di data/backups.";
+            body.textContent = "Enter a database name and run the backup. Files are written to data/backups.";
             const input = document.createElement("input");
             const run = document.createElement("button");
             run.className = "link-btn";
-            run.textContent = "Backup sekarang";
+            run.textContent = "Back up now";
             run.addEventListener("click", async () => {
               const path = await call<string>("backup_now", { engine: "mysql", database: input.value.trim() });
-              banner(`Backup dibuat: ${path}`);
+              banner(`Backup written: ${path}`);
             });
             body.appendChild(input);
             body.appendChild(run);
@@ -531,13 +531,13 @@ function hideMenu(): void {
 function reportText(report: ActionReport): string {
   const parts: string[] = [];
   if (report.started.length) {
-    parts.push(`berhasil: ${report.started.join(", ")}`);
+    parts.push(`started: ${report.started.join(", ")}`);
   }
   if (report.skipped.length) {
-    parts.push(`dilewati: ${report.skipped.join(", ")}`);
+    parts.push(`skipped: ${report.skipped.join(", ")}`);
   }
   if (report.failed.length) {
-    parts.push(`gagal: ${report.failed.join(" | ")}`);
+    parts.push(`failed: ${report.failed.join(" | ")}`);
   }
   return parts.join("\n");
 }
@@ -561,7 +561,7 @@ async function refresh(): Promise<void> {
 
   const notes = [...next.notes];
   if (!next.elevated) {
-    notes.push("Tidak berjalan sebagai Administrator: perubahan file hosts akan ditolak Windows.");
+    notes.push("Not running as Administrator: Windows will refuse changes to the hosts file.");
   }
   banner(notes.join("\n"), "error");
 }
@@ -594,13 +594,13 @@ function wire(): void {
   });
 
   el("panel-close").addEventListener("click", closePanel);
-  el("btn-help").addEventListener("click", () => banner("Larasan mengelola web server, PHP, dan database dalam satu folder portable."));
+  el("btn-help").addEventListener("click", () => banner("Larasan manages a web server, PHP and databases in a single portable folder."));
   el("btn-preferences").addEventListener("click", openSettings);
 
   el("btn-toggle").addEventListener("click", async () => {
     const running = (snapshot?.services ?? []).some((service) => service.running);
     const report = await call<ActionReport>(running ? "stop_all" : "start_all");
-    banner(reportText(report) || (running ? "Semua service dihentikan" : "Semua service dicoba dinyalakan"),
+    banner(reportText(report) || (running ? "All services stopped" : "All services were asked to start"),
       report.failed.length ? "error" : "info");
     await refresh();
   });
@@ -608,7 +608,7 @@ function wire(): void {
   el("btn-web").addEventListener("click", () => {
     const site = snapshot?.sites.find((item) => !item.paused);
     if (!site) {
-      banner("Belum ada folder di www. Buat proyek lewat menu Quick app.", "error");
+      banner("There are no folders in www yet. Create a project from the Quick app menu.", "error");
       return;
     }
     void call("open_url", { url: site.url });
@@ -619,11 +619,11 @@ function wire(): void {
     openPanel("Database", (body) => {
       const pre = document.createElement("pre");
       pre.textContent = rows
-        .map((service) => `${service.display}: ${service.running ? "berjalan" : "berhenti"}, port ${service.ports.join("/")}`)
+        .map((service) => `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`)
         .join("\n");
       body.appendChild(pre);
       const hint = document.createElement("p");
-      hint.textContent = "Backup dan folder data ada di menu MySQL dan PostgreSQL.";
+      hint.textContent = "Backup and data folders are in the MySQL and PostgreSQL menus.";
       hint.style.marginTop = "10px";
       body.appendChild(hint);
     });

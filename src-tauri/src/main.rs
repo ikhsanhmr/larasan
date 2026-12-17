@@ -2,7 +2,7 @@
 
 fn main() {
     if let Err(message) = larasan_lib::run() {
-        eprintln!("Larasan gagal dijalankan: {message}");
+        eprintln!("Larasan failed to start: {message}");
         std::process::exit(1);
     }
 }

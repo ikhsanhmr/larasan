@@ -76,6 +76,6 @@ mod tests {
     #[test]
     fn tail_file_hilang_memberi_error() {
         let dir = tempfile::tempdir().expect("tempdir");
-        assert!(tail(&dir.path().join("tidak-ada.log"), 5).is_err());
+        assert!(tail(&dir.path().join("missing.log"), 5).is_err());
     }
 }

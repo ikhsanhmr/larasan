@@ -37,7 +37,7 @@ impl AppState {
                     .lock()
                     .ok()
                     .and_then(|value| value.clone())
-                    .unwrap_or_else(|| "Larasan tidak bisa dibuka".to_string());
+                    .unwrap_or_else(|| "Larasan could not be opened".to_string());
                 Err(message)
             }
         }

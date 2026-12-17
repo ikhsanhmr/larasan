@@ -26,14 +26,14 @@ impl Layout {
         if let Some(value) = std::env::var_os(ROOT_ENV) {
             let path = PathBuf::from(value);
             if path.as_os_str().is_empty() {
-                return Err(Error::config("LARASAN_ROOT kosong"));
+                return Err(Error::config("LARASAN_ROOT is empty"));
             }
             return Ok(Self::new(path));
         }
         let exe = std::env::current_exe().map_err(|e| Error::io("<exe>", e))?;
         let dir = exe
             .parent()
-            .ok_or_else(|| Error::config("folder aplikasi tidak bisa ditentukan"))?;
+            .ok_or_else(|| Error::config("could not determine the application folder"))?;
         Ok(Self::new(dir.to_path_buf()))
     }
 

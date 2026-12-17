@@ -22,7 +22,7 @@ impl Profile {
     }
 }
 
-/// Profil bawaan. Service yang belum terpasang akan dilaporkan sebagai
+/// Profil bawaan. Service yang not installed akan dilaporkan sebagai
 /// "dilewati" saat profil dijalankan, bukan dianggap berhasil.
 pub fn default_profiles() -> Vec<Profile> {
     vec![
@@ -52,11 +52,11 @@ pub fn default_profiles() -> Vec<Profile> {
 
 pub fn validate_profile(profile: &Profile) -> Result<()> {
     if profile.name.trim().is_empty() {
-        return Err(Error::config("nama profil tidak boleh kosong"));
+        return Err(Error::config("profile name must not be empty"));
     }
     if profile.services.is_empty() {
         return Err(Error::config(format!(
-            "profil '{}' belum punya service",
+            "profile '{}' has no services",
             profile.name
         )));
     }

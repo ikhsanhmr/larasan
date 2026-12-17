@@ -10,48 +10,48 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("gagal mengakses {path}: {source}")]
+    #[error("failed to access {path}: {source}")]
     Io {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("konfigurasi tidak valid: {0}")]
+    #[error("invalid configuration: {0}")]
     Config(String),
 
-    #[error("port {port} sedang dipakai (PID: {pid})")]
+    #[error("port {port} is already in use (PID: {pid})")]
     PortInUse { port: u16, pid: String },
 
-    #[error("service tidak dikenal: {0}")]
+    #[error("unknown service: {0}")]
     UnknownService(String),
 
-    #[error("service {0} sudah berjalan")]
+    #[error("service {0} is already running")]
     AlreadyRunning(String),
 
-    #[error("service {0} belum berjalan")]
+    #[error("service {0} is not running")]
     NotRunning(String),
 
-    #[error("checksum SHA-256 tidak cocok untuk {file}: diharapkan {expected}, didapat {actual}")]
+    #[error("SHA-256 checksum mismatch for {file}: expected {expected}, got {actual}")]
     ChecksumMismatch {
         file: String,
         expected: String,
         actual: String,
     },
 
-    #[error("komponen {0} belum punya checksum resmi di katalog, jadi Larasan menolak memasangnya")]
+    #[error("component {0} has no published checksum, so Larasan refuses to install it")]
     ChecksumMissing(String),
 
-    #[error("unduhan gagal: {0}")]
+    #[error("download failed: {0}")]
     Download(String),
 
-    #[error("gagal membuka arsip {path}: {reason}")]
+    #[error("failed to open archive {path}: {reason}")]
     Archive { path: PathBuf, reason: String },
 
     #[error("butuh hak Administrator: {0}")]
     ElevationRequired(String),
 
-    #[error("proses gagal: {0}")]
+    #[error("process error: {0}")]
     Process(String),
 
     #[error("{0}")]

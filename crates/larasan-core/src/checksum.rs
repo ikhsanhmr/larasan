@@ -106,8 +106,8 @@ mod tests {
 
         // sha256 dari "halo larasan"
         let expected = sha256_file(&path).expect("hash");
-        verify_file(&path, &expected).expect("harus cocok");
-        verify_file(&path, &expected.to_uppercase()).expect("huruf besar juga cocok");
+        verify_file(&path, &expected).expect("must match");
+        verify_file(&path, &expected.to_uppercase()).expect("uppercase must match too");
     }
 
     #[test]
@@ -124,7 +124,7 @@ mod tests {
         let text = "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999  nginx-1.29.0.zip\n1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff  lain.zip\n";
         let hash = parse_manifest(text, Some("nginx-1.29.0.zip")).expect("ketemu");
         assert!(hash.starts_with("aaaabbbb"));
-        assert_eq!(parse_manifest(text, Some("tidak-ada.zip")), None);
+        assert_eq!(parse_manifest(text, Some("missing.zip")), None);
     }
 
     #[test]

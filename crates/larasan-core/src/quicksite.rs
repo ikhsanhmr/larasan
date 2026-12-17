@@ -40,7 +40,7 @@ pub fn plan(
     let dir = www.join(&name);
     if dir.exists() {
         return Err(Error::config(format!(
-            "folder {} sudah ada, pilih nama lain",
+            "folder {} already exists, choose another name",
             dir.display()
         )));
     }
@@ -53,7 +53,7 @@ pub fn plan(
     match kind {
         QuickAppKind::Blank => {
             files.push((dir.join("index.php"), BLANK_INDEX.to_string()));
-            notes.push("Proyek kosong dibuat tanpa koneksi internet.".to_string());
+            notes.push("The blank project is created without an internet connection.".to_string());
         }
         QuickAppKind::Laravel => {
             commands.push(vec![
@@ -63,12 +63,12 @@ pub fn plan(
                 "laravel/laravel".to_string(),
                 dir.to_string_lossy().to_string(),
             ]);
-            notes.push("Laravel diunduh lewat Composer, jadi butuh koneksi internet.".to_string());
+            notes.push("Laravel is downloaded through Composer, so it needs an internet connection.".to_string());
         }
         QuickAppKind::WordPress => {
             download = Some("https://wordpress.org/latest.zip".to_string());
             notes.push(
-                "WordPress diunduh dari wordpress.org. Larasan menolak memasang tanpa checksum SHA-256, jadi isi checksum dulu di dialog Quick App."
+                "WordPress is downloaded from wordpress.org. Larasan refuses to install without a SHA-256 checksum, so fill in the checksum in the Quick App dialog first."
                     .to_string(),
             );
         }

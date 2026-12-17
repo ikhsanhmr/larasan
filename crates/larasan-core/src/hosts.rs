@@ -161,7 +161,7 @@ pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == ErrorKind::PermissionDenied => Err(Error::ElevationRequired(
             format!(
-                "file hosts {} tidak bisa ditulis tanpa hak Administrator",
+                "hosts file {} cannot be written without Administrator rights",
                 path.display()
             ),
         )),

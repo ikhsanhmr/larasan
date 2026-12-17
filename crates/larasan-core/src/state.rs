@@ -2,7 +2,7 @@
 //!
 //! Penulisan bersifat atomik (tulis ke file sementara lalu rename) supaya
 //! listrik mati saat menyimpan tidak meninggalkan file setengah jadi. Kalau
-//! file rusak, Larasan berhenti dengan pesan jelas dan tidak menimpa state
+//! file rusak, Larasan stopped dengan pesan jelas dan tidak menimpa state
 //! lama dengan state kosong.
 
 use std::collections::BTreeMap;
@@ -94,7 +94,7 @@ impl State {
             Ok(text) => {
                 let state: State = serde_json::from_str(&text).map_err(|e| {
                     Error::config(format!(
-                        "state di {} rusak dan tidak ditimpa otomatis ({e}). Perbaiki atau pindahkan file itu dulu",
+                        "state at {} is corrupt and was not overwritten ({e}). Fix or move that file first",
                         path.display()
                     ))
                 })?;
@@ -110,7 +110,7 @@ impl State {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
         let text = serde_json::to_string_pretty(self)
-            .map_err(|e| Error::config(format!("state tidak bisa diserialisasi: {e}")))?;
+            .map_err(|e| Error::config(format!("state could not be serialized: {e}")))?;
         let temp = path.with_extension("json.tmp");
         std::fs::write(&temp, text.as_bytes()).map_err(|e| Error::io(&temp, e))?;
         if path.exists() {
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn file_hilang_menghasilkan_state_default() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let state = State::load(&dir.path().join("tidak-ada.json")).expect("default");
+        let state = State::load(&dir.path().join("missing.json")).expect("default");
         assert_eq!(state.schema_version, SCHEMA_VERSION);
     }
 

@@ -97,7 +97,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             Some("Apache24"),
-            "Build Windows resmi dari Apache Lounge. Vendor tidak menerbitkan berkas checksum, jadi isi checksum manual sebelum memasang.",
+            "Official Windows build from Apache Lounge. The vendor does not publish a checksum file, so enter the checksum manually before installing.",
         ),
         template(
             "nginx",
@@ -108,18 +108,18 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             Some("nginx-{version}"),
-            "Rilis resmi nginx.org. Vendor hanya menerbitkan tanda tangan PGP, bukan checksum, jadi isi checksum manual.",
+            "Official release from nginx.org. The vendor only publishes a PGP signature, not a checksum, so enter the checksum manually.",
         ),
         template(
             "php",
-            "PHP (thread safe tidak diperlukan, pakai NTS)",
+            "PHP (non thread safe build)",
             ComponentKind::Php,
             "https://windows.php.net/download/",
             "https://windows.php.net/downloads/releases/php-{version}-nts-Win32-vs17-x64.zip",
             None,
             InstallKind::Zip,
             None,
-            "Build resmi windows.php.net. Ambil nilai sha256 dari releases.json resmi, lalu tempel di kolom checksum.",
+            "Official windows.php.net build. Copy the sha256 value from the official releases.json into the checksum field.",
         ),
         template(
             "mariadb",
@@ -130,7 +130,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             None,
-            "Arsip resmi MariaDB. Checksum tersedia di halaman rilis MariaDB.",
+            "Official MariaDB archive. The checksum is published on the MariaDB release page.",
         ),
         template(
             "postgres",
@@ -141,7 +141,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             Some("pgsql"),
-            "Binaries resmi EDB. Checksum diumumkan di halaman unduh EDB.",
+            "Official EDB binaries. The checksum is published on the EDB download page.",
         ),
         template(
             "node",
@@ -152,7 +152,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             Some("https://nodejs.org/dist/v{version}/SHASUMS256.txt"),
             InstallKind::Zip,
             Some("node-v{version}-win-x64"),
-            "Unduhan resmi nodejs.org, checksum dari SHASUMS256.txt resmi.",
+            "Official nodejs.org download, checksum from the official SHASUMS256.txt.",
         ),
         template(
             "python",
@@ -174,7 +174,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             Some("https://getcomposer.org/download/{version}/composer.phar.sha256sum"),
             InstallKind::SingleFile,
             None,
-            "composer.phar resmi, checksum dari getcomposer.org.",
+            "Official composer.phar, checksum from getcomposer.org.",
         ),
         template(
             "phpmyadmin",
@@ -185,7 +185,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             Some("https://files.phpmyadmin.net/phpMyAdmin/{version}/phpMyAdmin-{version}-all-languages.zip.sha256"),
             InstallKind::Zip,
             Some("phpMyAdmin-{version}-all-languages"),
-            "Rilis resmi phpMyAdmin beserta berkas .sha256.",
+            "Official phpMyAdmin release with its .sha256 file.",
         ),
         template(
             "mkcert",
@@ -196,7 +196,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::SingleFile,
             None,
-            "Rilis resmi mkcert. Tidak ada berkas checksum resmi; isi manual kalau mau memakai.",
+            "Official mkcert release. There is no official checksum file; enter one manually if you want to use it.",
         ),
         template(
             "ngrok",
@@ -207,7 +207,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             None,
-            "ngrok v3 stabil. Butuh authtoken dari akun ngrok pengguna.",
+            "Stable ngrok v3. Requires an authtoken from the ngrok account.",
         ),
     ]
 }
@@ -225,7 +225,7 @@ pub fn resolve(template: &ComponentTemplate, version: &str, checksum: Option<&st
     let version = version.trim().trim_start_matches('v');
     if version.is_empty() {
         return Err(Error::config(format!(
-            "versi untuk {} belum diisi",
+            "no version given for {}",
             template.display
         )));
     }
@@ -234,7 +234,7 @@ pub fn resolve(template: &ComponentTemplate, version: &str, checksum: Option<&st
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
     {
         return Err(Error::config(format!(
-            "versi '{version}' mengandung karakter yang tidak diizinkan"
+            "version '{version}' contains characters that are not allowed"
         )));
     }
 
@@ -262,7 +262,7 @@ pub fn file_name_from_url(url: &str) -> Result<String> {
         .rsplit('/')
         .next()
         .filter(|part| !part.is_empty())
-        .ok_or_else(|| Error::config(format!("URL tidak menunjuk ke sebuah file: {url}")))?;
+        .ok_or_else(|| Error::config(format!("URL does not point to a file: {url}")))?;
     Ok(name.to_string())
 }
 
@@ -306,7 +306,7 @@ mod tests {
                 template.id
             );
             if let Some(url) = &template.checksum_url_template {
-                assert!(url.starts_with("https://"), "checksum {} harus https", template.id);
+                assert!(url.starts_with("https://"), "checksum {} must use https", template.id);
             }
         }
     }

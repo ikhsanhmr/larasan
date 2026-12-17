@@ -95,7 +95,7 @@ pub fn install_component(
     state: State<'_, AppState>,
 ) -> Result<InstallReport, String> {
     let template = catalog::find_template(&id)
-        .ok_or_else(|| format!("komponen '{id}' tidak ada di katalog"))?;
+        .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
     let component = catalog::resolve(&template, &version, checksum.as_deref()).map_err(error_text)?;
     state.with(|core| {
         core.install(&component, &CurlFetcher::system())
@@ -149,7 +149,7 @@ pub fn quick_app(kind: String, name: String, state: State<'_, AppState>) -> Resu
         "blank" => QuickAppKind::Blank,
         "laravel" => QuickAppKind::Laravel,
         "wordpress" => QuickAppKind::WordPress,
-        other => return Err(format!("jenis aplikasi tidak dikenal: {other}")),
+        other => return Err(format!("unknown application type: {other}")),
     };
     state.with(|core| core.quick_app(kind, &name).map_err(error_text))
 }
@@ -208,10 +208,10 @@ pub fn hosts_preview(state: State<'_, AppState>) -> Result<String, String> {
 pub fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| {
         if settings.tld.trim().is_empty() {
-            return Err("TLD tidak boleh kosong".to_string());
+            return Err("TLD must not be empty".to_string());
         }
         if settings.http_port == settings.php_fastcgi_port {
-            return Err("port HTTP dan port PHP FastCGI tidak boleh sama".to_string());
+            return Err("the HTTP port and the PHP FastCGI port must differ".to_string());
         }
         core.apply_settings(settings).map_err(error_text)
     })
@@ -235,7 +235,7 @@ pub fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), String>
                 let root = core.layout().root().to_path_buf();
                 return larasan_core::platform::open_terminal(&root).map_err(error_text);
             }
-            other => return Err(format!("folder tidak dikenal: {other}")),
+            other => return Err(format!("unknown folder: {other}")),
         };
         larasan_core::platform::open_path(&path).map_err(error_text)
     })

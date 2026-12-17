@@ -14,7 +14,7 @@ pub fn token_path(layout: &Layout) -> PathBuf {
 pub fn save_token(layout: &Layout, token: &str) -> Result<PathBuf> {
     let token = token.trim();
     if token.is_empty() {
-        return Err(Error::config("authtoken ngrok kosong"));
+        return Err(Error::config("ngrok authtoken is empty"));
     }
     let dir = layout.secrets();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
@@ -51,7 +51,7 @@ pub fn clear_token(layout: &Layout) -> Result<()> {
 pub fn plan(ngrok_exe: &Path, port: u16, domain: Option<&str>) -> Result<Vec<String>> {
     if !ngrok_exe.exists() {
         return Err(Error::process(format!(
-            "ngrok belum terpasang ({} tidak ada)",
+            "ngrok is not installed ({} is missing)",
             ngrok_exe.display()
         )));
     }

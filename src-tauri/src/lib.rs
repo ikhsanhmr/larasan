@@ -77,7 +77,7 @@ pub fn run() -> Result<(), String> {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // Menutup jendela hanya menyembunyikan ke tray; service tetap
-                // berjalan sampai pengguna memilih Keluar.
+                // running sampai pengguna memilih Keluar.
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -118,7 +118,7 @@ pub fn run() -> Result<(), String> {
             commands::open_path
         ])
         .build(tauri::generate_context!())
-        .map_err(|e| format!("gagal membangun aplikasi: {e}"))?;
+        .map_err(|e| format!("could not build the application: {e}"))?;
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::ExitRequested { .. } = event {

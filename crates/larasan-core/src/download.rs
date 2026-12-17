@@ -58,11 +58,11 @@ impl Fetcher for CurlFetcher {
         platform::hide_console(&mut command);
         let output = command
             .output()
-            .map_err(|e| Error::Download(format!("curl tidak bisa dijalankan: {e}")))?;
+            .map_err(|e| Error::Download(format!("could not run curl: {e}")))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Error::Download(format!(
-                "unduhan {url} gagal ({}): {}",
+                "download of {url} failed ({}): {}",
                 output.status,
                 stderr.trim()
             )));
@@ -79,11 +79,11 @@ impl Fetcher for CurlFetcher {
         platform::hide_console(&mut command);
         let output = command
             .output()
-            .map_err(|e| Error::Download(format!("curl tidak bisa dijalankan: {e}")))?;
+            .map_err(|e| Error::Download(format!("could not run curl: {e}")))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Error::Download(format!(
-                "gagal mengambil {url} ({}): {}",
+                "could not fetch {url} ({}): {}",
                 output.status,
                 stderr.trim()
             )));
@@ -110,7 +110,7 @@ fn safe_join(base: &Path, relative: &Path) -> Result<PathBuf> {
             _ => {
                 return Err(Error::Archive {
                     path: base.to_path_buf(),
-                    reason: format!("arsip berisi path yang tidak aman: {}", relative.display()),
+                    reason: format!("archive contains an unsafe path: {}", relative.display()),
                 })
             }
         }
@@ -146,7 +146,7 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> Result<usize> {
         let mut buffer = Vec::new();
         entry.read_to_end(&mut buffer).map_err(|e| Error::Archive {
             path: archive.to_path_buf(),
-            reason: format!("gagal membaca {name}: {e}"),
+            reason: format!("failed to read {name}: {e}"),
         })?;
         out.write_all(&buffer).map_err(|e| Error::io(&out_path, e))?;
         count += 1;
@@ -182,7 +182,7 @@ pub fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<usize> {
         }
         entry.unpack(&out_path).map_err(|e| Error::Archive {
             path: archive.to_path_buf(),
-            reason: format!("gagal mengekstrak {}: {e}", path.display()),
+            reason: format!("failed to extract {}: {e}", path.display()),
         })?;
         count += 1;
     }
@@ -235,7 +235,7 @@ pub fn install_component(
             let text = fetcher.fetch_text(url)?;
             checksum::parse_manifest(&text, Some(&file_name)).ok_or_else(|| {
                 Error::ChecksumMissing(format!(
-                    "{} {} (berkas checksum {url} tidak memuat hash untuk {file_name})",
+                    "{} {} (the checksum file {url} has no hash for {file_name})",
                     component.display, component.version
                 ))
             })?
@@ -295,7 +295,7 @@ pub fn install_component(
         return Err(Error::Archive {
             path: download_path.clone(),
             reason: format!(
-                "folder '{}' tidak ada di dalam arsip; struktur arsip mungkin berubah",
+                "folder '{}' is missing from the archive; the archive layout may have changed",
                 component
                     .strip_prefix
                     .clone()
@@ -393,7 +393,7 @@ mod tests {
     fn pasang_zip_dengan_checksum_benar() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
-        let payload = zip_bytes(&[("app/berkas.txt", "isi")]);
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
         let hash = {
             let path = dir.path().join("hash-input.bin");
             std::fs::write(&path, &payload).expect("tulis");
@@ -404,14 +404,14 @@ mod tests {
 
         let report = install_component(&comp, &layout, &fetcher).expect("pasang");
         assert_eq!(report.files, 1);
-        assert!(report.dir.join("berkas.txt").exists());
+        assert!(report.dir.join("file.txt").exists());
     }
 
     #[test]
     fn checksum_salah_membatalkan_pemasangan() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
-        let payload = zip_bytes(&[("app/berkas.txt", "isi")]);
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
         let fetcher = FakeFetcher::new(payload, "");
         let comp = component(
             "https://example.invalid/app.zip",
@@ -439,7 +439,7 @@ mod tests {
     fn checksum_dari_berkas_resmi_vendor() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
-        let payload = zip_bytes(&[("app/berkas.txt", "isi")]);
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
         let hash = {
             let path = dir.path().join("hash-input2.bin");
             std::fs::write(&path, &payload).expect("tulis");
@@ -479,13 +479,13 @@ mod tests {
             header.set_mode(0o644);
             header.set_cksum();
             builder
-                .append_data(&mut header, "folder/berkas.txt", &data[..])
+                .append_data(&mut header, "folder/file.txt", &data[..])
                 .expect("append");
             builder.finish().expect("finish");
         }
         let dest = dir.path().join("hasil");
         let count = extract_tar_gz(&archive, &dest).expect("ekstrak");
         assert_eq!(count, 1);
-        assert!(dest.join("folder").join("berkas.txt").exists());
+        assert!(dest.join("folder").join("file.txt").exists());
     }
 }

@@ -22,7 +22,7 @@ pub fn parse(text: &str) -> Result<Vec<ProcfileEntry>> {
         }
         let (name, command) = line.split_once(':').ok_or_else(|| {
             Error::config(format!(
-                "Procfile baris {} tidak berformat 'nama: perintah'",
+                "Procfile line {} is not in the form 'name: command'",
                 index + 1
             ))
         })?;
@@ -30,13 +30,13 @@ pub fn parse(text: &str) -> Result<Vec<ProcfileEntry>> {
         let command = command.trim();
         if name.is_empty() || command.is_empty() {
             return Err(Error::config(format!(
-                "Procfile baris {} punya nama atau perintah kosong",
+                "Procfile line {} has an empty name or command",
                 index + 1
             )));
         }
         if entries.iter().any(|e: &ProcfileEntry| e.name == name) {
             return Err(Error::config(format!(
-                "Procfile punya nama service ganda: {name}"
+                "Procfile has a duplicate service name: {name}"
             )));
         }
         entries.push(ProcfileEntry {
@@ -79,7 +79,7 @@ pub fn split_command(command: &str) -> Result<(String, Vec<String>)> {
     }
     if quote.is_some() {
         return Err(Error::config(format!(
-            "tanda kutip tidak ditutup di perintah: {command}"
+            "unterminated quote in command: {command}"
         )));
     }
     if has_content || !current.is_empty() {
@@ -89,7 +89,7 @@ pub fn split_command(command: &str) -> Result<(String, Vec<String>)> {
     let mut iter = parts.into_iter();
     let program = iter
         .next()
-        .ok_or_else(|| Error::config("perintah kosong".to_string()))?;
+        .ok_or_else(|| Error::config("empty command".to_string()))?;
     Ok((program, iter.collect()))
 }
 
@@ -126,6 +126,6 @@ mod tests {
 
     #[test]
     fn split_command_kutip_tidak_ditutup() {
-        assert!(split_command("php \"tidak ditutup").is_err());
+        assert!(split_command("php \"not closed").is_err());
     }
 }

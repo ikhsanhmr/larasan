@@ -194,7 +194,7 @@ impl Larasan {
         match web_spec {
             Some(spec) => specs.push(spec),
             None => notes.push(format!(
-                "{web_id} belum terpasang, jadi web server belum bisa dijalankan"
+                "{web_id} is not installed, so the web server cannot start yet"
             )),
         }
 
@@ -211,7 +211,7 @@ impl Larasan {
                         .ready_port(settings.php_fastcgi_port, 15),
                 );
             }
-            None => notes.push("PHP belum terpasang".to_string()),
+            None => notes.push("PHP is not installed".to_string()),
         }
 
         match self.component_exe("mariadb", "bin/mysqld.exe") {
@@ -225,7 +225,7 @@ impl Larasan {
                         .ready_port(settings.mysql_port, 30),
                 );
             }
-            None => notes.push("MariaDB belum terpasang".to_string()),
+            None => notes.push("MariaDB is not installed".to_string()),
         }
 
         match self.component_exe("postgres", "bin/postgres.exe") {
@@ -240,7 +240,7 @@ impl Larasan {
                         .ready_port(settings.postgres_port, 30),
                 );
             }
-            None => notes.push("PostgreSQL belum terpasang".to_string()),
+            None => notes.push("PostgreSQL is not installed".to_string()),
         }
 
         for entry in self.custom_services() {
@@ -356,7 +356,7 @@ impl Larasan {
             .profiles
             .get(name)
             .cloned()
-            .ok_or_else(|| Error::config(format!("profil '{name}' tidak ada")))?;
+            .ok_or_else(|| Error::config(format!("profile '{name}' does not exist")))?;
         let notes = self.rebuild_specs();
         let mut report = ActionReport {
             notes,
@@ -366,7 +366,7 @@ impl Larasan {
             if self.manager.spec(&service).is_none() {
                 report
                     .skipped
-                    .push(format!("{service} (belum terpasang)"));
+                    .push(format!("{service} (not installed)"));
                 continue;
             }
             match self.manager.start(&service) {
@@ -431,24 +431,24 @@ impl Larasan {
     /// Menyimpan pengaturan baru dan menyiapkan ulang service serta vhost.
     pub fn apply_settings(&mut self, settings: Settings) -> Result<()> {
         if settings.tld.trim().is_empty() {
-            return Err(Error::config("TLD tidak boleh kosong"));
+            return Err(Error::config("TLD must not be empty"));
         }
         if settings.tld.contains('.') || settings.tld.contains(' ') {
             return Err(Error::config(
-                "TLD hanya boleh satu kata tanpa titik, misalnya 'test'".to_string(),
+                "TLD must be a single word without dots, for example 'test'".to_string(),
             ));
         }
         if settings.backup_keep == 0 {
-            return Err(Error::config("jumlah backup yang disimpan minimal 1"));
+            return Err(Error::config("keep at least 1 backup"));
         }
         if settings.http_port == settings.https_port {
             return Err(Error::config(
-                "port HTTP dan HTTPS tidak boleh sama".to_string(),
+                "the HTTP and HTTPS ports must differ".to_string(),
             ));
         }
         if settings.web_server != "apache" && settings.web_server != "nginx" {
             return Err(Error::config(format!(
-                "web server tidak dikenal: {}",
+                "unknown web server: {}",
                 settings.web_server
             )));
         }
@@ -467,7 +467,7 @@ impl Larasan {
 
     pub fn set_web_server(&mut self, id: &str) -> Result<()> {
         if id != "apache" && id != "nginx" {
-            return Err(Error::config(format!("web server tidak dikenal: {id}")));
+            return Err(Error::config(format!("unknown web server: {id}")));
         }
         self.state.settings.web_server = id.to_string();
         self.save()
@@ -493,7 +493,7 @@ impl Larasan {
         let installed = version::installed_versions(&self.layout, id)?;
         if !installed.iter().any(|item| item == version) {
             return Err(Error::config(format!(
-                "versi {version} untuk {id} belum terpasang"
+                "version {version} of {id} is not installed"
             )));
         }
         self.state.set_active(id, version);
@@ -525,7 +525,7 @@ impl Larasan {
             "nginx" => self.ensure_nginx_conf(),
             "php" => self.ensure_php_ini(),
             "mariadb" => self.ensure_mysql_conf(),
-            other => Err(Error::config(format!("tidak ada konfigurasi untuk {other}"))),
+            other => Err(Error::config(format!("no configuration template for {other}"))),
         }
     }
 
@@ -538,7 +538,7 @@ impl Larasan {
         }
         let source = self
             .component_exe("apache", "conf/httpd.conf")
-            .ok_or_else(|| Error::process("Apache belum terpasang".to_string()))?;
+            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         let patched = vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout);
         std::fs::write(&target, patched).map_err(|e| Error::io(&target, e))?;
@@ -554,7 +554,7 @@ impl Larasan {
         }
         let source = self
             .component_exe("nginx", "conf/nginx.conf")
-            .ok_or_else(|| Error::process("Nginx belum terpasang".to_string()))?;
+            .ok_or_else(|| Error::process("Nginx is not installed".to_string()))?;
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         let patched = vhost::patch_nginx_conf(&text, &self.state.settings, &self.layout);
         std::fs::write(&target, patched).map_err(|e| Error::io(&target, e))?;
@@ -581,7 +581,7 @@ impl Larasan {
             }
         }
         Err(Error::process(
-            "php.ini belum ada dan template php.ini-development tidak ditemukan".to_string(),
+            "php.ini does not exist and the php.ini-development template was not found".to_string(),
         ))
     }
 
@@ -618,7 +618,7 @@ impl Larasan {
         }
         let base = self
             .active_dir("mariadb")
-            .ok_or_else(|| Error::process("MariaDB belum terpasang".to_string()))?;
+            .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
         let data = self.layout.data().join("mysql");
         std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
         let content = format!(
@@ -641,16 +641,16 @@ impl Larasan {
             "mysql" => {
                 let root = self
                     .active_dir("mariadb")
-                    .ok_or_else(|| Error::process("MariaDB belum terpasang".to_string()))?;
+                    .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
                 backup::mysql_dump(&self.layout, &self.state.settings, &root, database)
             }
             "postgres" => {
                 let root = self
                     .active_dir("postgres")
-                    .ok_or_else(|| Error::process("PostgreSQL belum terpasang".to_string()))?;
+                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
                 backup::pg_dump(&self.layout, &self.state.settings, &root, database)
             }
-            other => return Err(Error::config(format!("mesin database tidak dikenal: {other}"))),
+            other => return Err(Error::config(format!("unknown database engine: {other}"))),
         };
         let path = backup::run(&command)?;
         let _ = backup::prune(&self.layout.backups(), self.state.settings.backup_keep);
@@ -670,7 +670,7 @@ impl Larasan {
             let mut parts = command.iter();
             let program = parts
                 .next()
-                .ok_or_else(|| Error::config("perintah kosong".to_string()))?;
+                .ok_or_else(|| Error::config("empty command".to_string()))?;
             let args: Vec<&String> = parts.collect();
             self.run_external(program, &args, &plan.dir)?;
         }
@@ -687,10 +687,10 @@ impl Larasan {
         platform::hide_console(&mut command);
         let output = command
             .output()
-            .map_err(|e| Error::process(format!("{program} gagal dijalankan: {e}")))?;
+            .map_err(|e| Error::process(format!("{program} could not be started: {e}")))?;
         if !output.status.success() {
             return Err(Error::process(format!(
-                "{program} keluar dengan {}: {}",
+                "{program} exited with {}: {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
@@ -701,13 +701,13 @@ impl Larasan {
     pub fn make_cert(&mut self, name: &str) -> Result<()> {
         let mkcert = self
             .component_exe("mkcert", platform::exe_name("mkcert").as_str())
-            .ok_or_else(|| Error::process("mkcert belum terpasang".to_string()))?;
+            .ok_or_else(|| Error::process("mkcert is not installed".to_string()))?;
         let plan = ssl::plan(&self.layout, &mkcert, &self.state.settings.tld, name)?;
         for command in &plan.commands {
             let mut parts = command.iter();
             let program = parts
                 .next()
-                .ok_or_else(|| Error::config("perintah kosong".to_string()))?;
+                .ok_or_else(|| Error::config("empty command".to_string()))?;
             let args: Vec<&String> = parts.collect();
             self.run_external(program, &args, self.layout.root())?;
         }
@@ -720,7 +720,7 @@ impl Larasan {
     pub fn ngrok_start(&mut self, domain: Option<&str>) -> Result<String> {
         let exe = self
             .component_exe("ngrok", platform::exe_name("ngrok").as_str())
-            .ok_or_else(|| Error::process("ngrok belum terpasang".to_string()))?;
+            .ok_or_else(|| Error::process("ngrok is not installed".to_string()))?;
         let args = ngrok::plan(&exe, self.state.settings.http_port, domain)?;
         let mut spec = ServiceSpec::new("ngrok", "ngrok tunnel", &args[0], self.layout.root());
         for arg in args.iter().skip(1) {
@@ -830,7 +830,7 @@ mod tests {
 
         let snapshot = engine.snapshot();
         assert_eq!(snapshot.root, dir.path());
-        assert!(snapshot.notes.iter().any(|note| note.contains("belum terpasang")));
+        assert!(snapshot.notes.iter().any(|note| note.contains("not installed")));
         assert!(!snapshot.components.is_empty());
     }
 
