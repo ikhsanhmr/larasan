@@ -273,7 +273,7 @@ function openSettings(): void {
       ["Port MySQL", "mysql_port", String(current.mysql_port), "number"],
       ["Port PostgreSQL", "postgres_port", String(current.postgres_port), "number"],
       ["Port PHP FastCGI", "php_fastcgi_port", String(current.php_fastcgi_port), "number"],
-      ["Simpan backup", "backup_keep", String(current.backup_keep), "number"],
+      ["Keep backups", "backup_keep", String(current.backup_keep), "number"],
     ];
     const inputs = new Map<string, HTMLInputElement>();
     for (const [label, key, value, type] of fields) {
