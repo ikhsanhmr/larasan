@@ -483,7 +483,6 @@ function menuNodes(): MenuNode[] {
         { label: "Quick add components", action: () => void openPanel("Quick add", (body) => { body.textContent = "Install components from the Components panel."; }) },
         { label: "Log", action: () => void openLog() },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
-        { label: "Check for updates...", icon: "m_prefs", action: openUpdates },
       ],
     },
     { separator: true, label: "" },
@@ -536,7 +535,6 @@ function menuNodes(): MenuNode[] {
       ? { label: "Stop", icon: "m_stop", action: async () => { await call("stop_all"); await refresh(); } }
       : { label: "Start", icon: "m_stop", action: async () => { await call("start_all"); await refresh(); } },
     { separator: true, label: "" },
-    { label: "Check for updates...", icon: "m_prefs", action: openUpdates },
     { label: "Preferences...", icon: "m_prefs", action: openSettings },
   ];
 }
@@ -625,6 +623,7 @@ function wire(): void {
   el("btn-help").addEventListener("click", () => banner(aboutText));
   el("btn-question").addEventListener("click", () => banner(aboutText));
   el("btn-preferences").addEventListener("click", openSettings);
+  wireUpdates();
 
   el("btn-toggle").addEventListener("click", async () => {
     const running = (snapshot?.services ?? []).some((service) => service.running);
@@ -689,113 +688,128 @@ type UpdateInfo = {
 
 type UpdateProgress = { stage: string; downloaded: number; total: number | null };
 
-function actionButton(label: string): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.className = "link-btn";
-  button.textContent = label;
-  return button;
-}
+function wireUpdates(): void {
+  const button = el<HTMLButtonElement>("btn-update");
+  const popover = el<HTMLDivElement>("update-popover");
+  const status = el<HTMLParagraphElement>("update-status");
+  const bar = el<HTMLProgressElement>("update-bar");
+  const checkButton = el<HTMLButtonElement>("update-check");
+  const installButton = el<HTMLButtonElement>("update-install");
+  const restartButton = el<HTMLButtonElement>("update-restart");
+  let timer = 0;
 
-function openUpdates(): void {
-  openPanel("Updates", (body) => {
-    const box = document.createElement("div");
-    box.className = "grid full";
-    const status = document.createElement("p");
-    status.className = "full";
-    status.textContent = "Press Check for updates to ask GitHub for the newest release.";
-    const bar = document.createElement("progress");
-    bar.className = "full";
-    bar.max = 100;
-    bar.value = 0;
-    bar.hidden = true;
-    const row = document.createElement("div");
-    row.className = "full";
-    const checkButton = actionButton("Check for updates");
-    const installButton = actionButton("Update now");
-    const restartButton = actionButton("Restart now");
-    installButton.hidden = true;
-    restartButton.hidden = true;
-    row.append(checkButton, installButton, restartButton);
-    box.append(status, bar, row);
-    body.appendChild(box);
+  const stopPolling = (): void => {
+    if (timer !== 0) {
+      window.clearInterval(timer);
+      timer = 0;
+    }
+  };
 
-    let timer = 0;
-    const stopPolling = (): void => {
-      if (timer !== 0) {
-        window.clearInterval(timer);
-        timer = 0;
+  const close = (): void => {
+    stopPolling();
+    popover.classList.add("hidden");
+  };
+
+  const open = (): void => {
+    popover.classList.remove("hidden");
+    button.classList.add("active");
+  };
+
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (popover.classList.contains("hidden")) {
+      open();
+    } else {
+      close();
+      button.classList.remove("active");
+    }
+  });
+
+  el("update-close").addEventListener("click", () => {
+    close();
+    button.classList.remove("active");
+  });
+
+  document.addEventListener("click", (event) => {
+    const target = event.target as Node | null;
+    if (popover.classList.contains("hidden")) {
+      return;
+    }
+    if (target !== null && (popover.contains(target) || button.contains(target))) {
+      return;
+    }
+    close();
+    button.classList.remove("active");
+  });
+
+  checkButton.addEventListener("click", () => {
+    void (async () => {
+      stopPolling();
+      installButton.hidden = true;
+      restartButton.hidden = true;
+      bar.hidden = true;
+      status.textContent = "Checking...";
+      try {
+        const info = await invoke<UpdateInfo>("check_update");
+        if (!info.available) {
+          status.textContent = `You are on the latest version (${info.current_version}).`;
+          return;
+        }
+        const notes = info.notes ? ` ${info.notes}` : "";
+        status.textContent = `Version ${info.version ?? "?"} is available. You are on ${info.current_version}.${notes}`;
+        installButton.hidden = false;
+      } catch (error) {
+        status.textContent = `Could not check for updates: ${String(error)}`;
       }
-    };
+    })();
+  });
 
-    checkButton.addEventListener("click", () => {
-      void (async () => {
-        stopPolling();
-        installButton.hidden = true;
-        restartButton.hidden = true;
-        bar.hidden = true;
-        status.textContent = "Checking...";
-        try {
-          const info = await invoke<UpdateInfo>("check_update");
-          if (!info.available) {
-            status.textContent = `You are on the latest version (${info.current_version}).`;
-            return;
-          }
-          const notes = info.notes ? ` ${info.notes}` : "";
-          status.textContent = `Version ${info.version ?? "?"} is available. You are on ${info.current_version}.${notes}`;
-          installButton.hidden = false;
-        } catch (error) {
-          status.textContent = `Could not check for updates: ${String(error)}`;
-        }
-      })();
-    });
-
-    installButton.addEventListener("click", () => {
-      void (async () => {
-        installButton.hidden = true;
-        bar.hidden = false;
-        bar.value = 0;
-        status.textContent = "Downloading the update...";
-        timer = window.setInterval(() => {
-          void (async () => {
-            try {
-              const progress = await invoke<UpdateProgress>("update_progress");
-              if (progress.total !== null && progress.total > 0) {
-                const percent = Math.round((progress.downloaded / progress.total) * 100);
-                bar.value = percent;
-                status.textContent = `Downloading the update: ${percent}%`;
-              } else if (progress.downloaded > 0) {
-                const mb = Math.round(progress.downloaded / 1048576);
-                status.textContent = `Downloading the update: ${mb} MB`;
-              }
-            } catch {
-              stopPolling();
+  installButton.addEventListener("click", () => {
+    void (async () => {
+      installButton.hidden = true;
+      bar.hidden = false;
+      bar.value = 0;
+      status.textContent = "Downloading the update...";
+      timer = window.setInterval(() => {
+        void (async () => {
+          try {
+            const progress = await invoke<UpdateProgress>("update_progress");
+            if (progress.total !== null && progress.total > 0) {
+              const percent = Math.round((progress.downloaded / progress.total) * 100);
+              bar.value = percent;
+              status.textContent = `Downloading the update: ${percent}%`;
+            } else if (progress.downloaded > 0) {
+              const mb = Math.round(progress.downloaded / 1048576);
+              status.textContent = `Downloading the update: ${mb} MB`;
             }
-          })();
-        }, 400);
-        try {
-          await invoke("install_update");
-          stopPolling();
-          bar.value = 100;
-          status.textContent = "Update installed. Restart Larasan to finish.";
-          restartButton.hidden = false;
-        } catch (error) {
-          stopPolling();
-          bar.hidden = true;
-          status.textContent = `Update failed: ${String(error)}`;
-          installButton.hidden = false;
-        }
-      })();
-    });
+          } catch {
+            stopPolling();
+          }
+        })();
+      }, 400);
+      try {
+        await invoke("install_update");
+        stopPolling();
+        bar.value = 100;
+        status.textContent = "Update installed. Restart Larasan to finish.";
+        restartButton.hidden = false;
+      } catch (error) {
+        stopPolling();
+        bar.hidden = true;
+        status.textContent = `Update failed: ${String(error)}`;
+        installButton.hidden = false;
+      }
+    })();
+  });
 
-    restartButton.addEventListener("click", () => {
-      void (async () => {
-        status.textContent = "Restarting...";
-        try {
-          await invoke("restart_app");
-        } catch (error) {
-          status.textContent = `Could not restart: ${String(error)}`;
-        }
-      })();
-    });
+  restartButton.addEventListener("click", () => {
+    void (async () => {
+      status.textContent = "Restarting...";
+      try {
+        await invoke("restart_app");
+      } catch (error) {
+        status.textContent = `Could not restart: ${String(error)}`;
+      }
+    })();
   });
 }

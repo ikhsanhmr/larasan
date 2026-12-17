@@ -48,7 +48,7 @@ Installer dibangun otomatis oleh GitHub Actions setiap kali ada tag `v*` (workfl
 
 ## Pembaruan dari dalam aplikasi
 
-Larasan bisa memeriksa dan memasang versi baru sendiri. Buka menu **Tools > Check for updates...** atau panel **Updates**: aplikasi menanyakan versi terbaru ke GitHub, menampilkan nomor versi baru, mengunduh dengan progres, memasang, lalu meminta restart. Kalau sudah versi terbaru, muncul satu baris singkat.
+Larasan bisa memeriksa dan memasang versi baru sendiri. Tombolnya ikon kecil di pojok kanan atas jendela, di deretan `[default]`, `h`, `?`, dan gear. Klik, dan popover kecil muncul di bawahnya: aplikasi menanyakan versi terbaru ke GitHub, menampilkan nomor versi baru, mengunduh dengan progres, memasang, lalu meminta restart. Kalau sudah versi terbaru, muncul satu baris singkat.
 
 Ada satu syarat penting: **updater tidak bisa membaca rilis dari repo privat**. GitHub hanya mengizinkan unduhan aset rilis privat dengan kredensial, jadi aplikasi akan menerima 404. Selama repo ini privat, tombol Update akan melaporkan galat dan tidak memasang apa pun. Pilihannya: jadikan repo publik (lisensinya MIT, tidak ada rahasia di dalamnya), atau pakai repo rilis terpisah yang publik. Rincian dan langkahnya ada di `docs/UPDATE.md`.
 

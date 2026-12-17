@@ -1,6 +1,6 @@
 # Pembaruan dari dalam aplikasi
 
-Larasan punya tombol **Check for updates** di menu **Tools** dan di panel **Updates**. Alurnya: periksa versi, tampilkan versi baru kalau ada, unduh dengan progres, pasang, lalu minta restart. Semua teks di aplikasi berbahasa Inggris; dokumen ini berbahasa Indonesia.
+Larasan punya tombol ikon kecil (tanda panah melingkar) di pojok kanan atas jendela, di deretan `[default]`, `h`, `?`, dan gear. Klik tombol itu dan muncul popover kecil di bawahnya: periksa versi, tampilkan versi baru kalau ada, unduh dengan progres, pasang, lalu minta restart. Popover ditutup dengan tombol silang, klik di luar, atau klik tombolnya lagi. Semua teks di aplikasi berbahasa Inggris; dokumen ini berbahasa Indonesia.
 
 ## Bagian yang terlibat
 
@@ -10,7 +10,7 @@ Larasan punya tombol **Check for updates** di menu **Tools** dan di panel **Upda
 | Endpoint dan kunci publik | `src-tauri/tauri.conf.json` bagian `plugins.updater` |
 | Artefak bertanda tangan | `bundle.createUpdaterArtifacts: true` |
 | Manifest rilis | `.github/workflows/build-windows.yml`, langkah "Siapkan aset dengan nama tetap" |
-| Antarmuka | `ui/src/main.ts`, fungsi `openUpdates` |
+| Antarmuka | `ui/index.html` (tombol `btn-update` dan popover `update-popover`), `ui/src/main.ts`, fungsi `wireUpdates` |
 
 Perintah Rust yang dipanggil UI: `check_update`, `install_update`, `update_progress`, `restart_app`. Progres dibaca dengan polling 400 ms ke `update_progress`, jadi UI tidak butuh modul event.
 
