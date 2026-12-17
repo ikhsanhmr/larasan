@@ -2,6 +2,7 @@
 
 mod commands;
 mod state;
+mod update;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -11,7 +12,10 @@ use state::AppState;
 
 pub fn run() -> Result<(), String> {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::open())
+        .manage(update::UpdateState::default())
         .setup(|app| {
             let start = MenuItem::with_id(app, "start_all", "Start All", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop_all", "Stop All", true, None::<&str>)?;
@@ -115,7 +119,11 @@ pub fn run() -> Result<(), String> {
             commands::hosts_preview,
             commands::save_settings,
             commands::open_url,
-            commands::open_path
+            commands::open_path,
+            update::check_update,
+            update::install_update,
+            update::update_progress,
+            update::restart_app
         ])
         .build(tauri::generate_context!())
         .map_err(|e| format!("could not build the application: {e}"))?;

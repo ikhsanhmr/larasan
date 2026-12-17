@@ -25,16 +25,35 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
     "shortDescription": "Local development environment portable",
     "longDescription": "Larasan mengelola Apache/Nginx, PHP, MySQL/MariaDB, PostgreSQL, Node.js, Python, dan Composer dalam satu folder portable, dengan virtual host otomatis berakhiran .test.",
     "copyright": "MIT, Muhammad Ikhsan",
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["English", "Indonesian"]
+        "languages": [
+          "English",
+          "Indonesian"
+        ]
       }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/ikhsanhmr/larasan/releases/latest/download/latest.json"
+      ],
+      "pubkey": "GANTI_DENGAN_PUBLIC_KEY_DARI_tauri_signer_generate"
     }
   }
 }

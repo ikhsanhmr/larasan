@@ -46,6 +46,14 @@ Catatan jujur: langkah di atas menghilangkan dialog di komputer yang mengunduhny
 
 Installer dibangun otomatis oleh GitHub Actions setiap kali ada tag `v*` (workflow `.github/workflows/build-windows.yml`). Kalau rilis gagal, hasil build tetap tersimpan sebagai artifact di tab Actions. Cara membangun sendiri ada di bagian Mulai cepat di bawah.
 
+## Pembaruan dari dalam aplikasi
+
+Larasan bisa memeriksa dan memasang versi baru sendiri. Buka menu **Tools > Check for updates...** atau panel **Updates**: aplikasi menanyakan versi terbaru ke GitHub, menampilkan nomor versi baru, mengunduh dengan progres, memasang, lalu meminta restart. Kalau sudah versi terbaru, muncul satu baris singkat.
+
+Ada satu syarat penting: **updater tidak bisa membaca rilis dari repo privat**. GitHub hanya mengizinkan unduhan aset rilis privat dengan kredensial, jadi aplikasi akan menerima 404. Selama repo ini privat, tombol Update akan melaporkan galat dan tidak memasang apa pun. Pilihannya: jadikan repo publik (lisensinya MIT, tidak ada rahasia di dalamnya), atau pakai repo rilis terpisah yang publik. Rincian dan langkahnya ada di `docs/UPDATE.md`.
+
+Kunci penandatangan updater dibuat oleh pemilik repo, bukan disimpan di repo ini. Cara membuatnya, menaruhnya di secret CI, dan menempel public key ke `tauri.conf.json` juga ada di `docs/UPDATE.md`.
+
 ## Yang sudah jalan dan yang belum
 
 Baca `docs/STATUS.md` sebelum memakai. Di situ ada daftar fitur yang sudah teruji, yang baru ditulis dan belum diuji di Windows, dan yang belum ada sama sekali. Proyek ini tidak punya tombol dekoratif: setiap tombol di UI memanggil fungsi yang benar-benar ada, dan fitur yang butuh komponen belum terpasang akan menolak dengan pesan yang jelas.

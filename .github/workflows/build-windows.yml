@@ -17,6 +17,9 @@ jobs:
   build:
     name: Installer Windows x64 (NSIS)
     runs-on: windows-latest
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -66,6 +69,14 @@ jobs:
       - name: Pasang Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
+      - name: Pastikan kunci penandatangan updater tersedia
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Secret TAURI_SIGNING_PRIVATE_KEY belum diisi. Jalankan 'npx @tauri-apps/cli signer generate' di mesinmu, simpan isi berkas .key ke secret itu dan kata sandinya ke TAURI_SIGNING_PRIVATE_KEY_PASSWORD, lalu tempel public key-nya ke plugins.updater.pubkey di src-tauri/tauri.conf.json."
+          }
+          Write-Host "Kunci penandatangan updater tersedia."
+
       - name: Build aplikasi dan installer NSIS
         run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis
 
@@ -75,17 +86,51 @@ jobs:
         run: |
           $v = "${{ steps.versi.outputs.version }}"
           $dir = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
-          $src = Get-ChildItem -Path $dir -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $src) { throw "Installer NSIS tidak ditemukan di $dir" }
           New-Item -ItemType Directory -Force -Path dist-aset | Out-Null
+
+          $exe = Get-ChildItem -Path $dir -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "Installer NSIS tidak ditemukan di $dir" }
           $nama = "Larasan_${v}_x64-setup.exe"
-          Copy-Item $src.FullName "dist-aset/$nama"
+          Copy-Item $exe.FullName "dist-aset/$nama"
+
+          $sig = Get-ChildItem -Path $dir -Filter *.exe.sig -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sig) {
+            Copy-Item $sig.FullName "dist-aset/$nama.sig"
+            $sigText = (Get-Content $sig.FullName -Raw).Trim()
+            $urlName = $nama
+          } else {
+            $zip = Get-ChildItem -Path $dir -Filter *.zip -ErrorAction SilentlyContinue | Select-Object -First 1
+            $zipSig = Get-ChildItem -Path $dir -Filter *.zip.sig -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $zip -or -not $zipSig) { throw "Artefak updater (.sig) tidak ditemukan. Pastikan createUpdaterArtifacts aktif dan kunci penandatangan benar." }
+            $namaZip = "Larasan_${v}_x64.nsis.zip"
+            Copy-Item $zip.FullName "dist-aset/$namaZip"
+            Copy-Item $zipSig.FullName "dist-aset/$namaZip.sig"
+            $sigText = (Get-Content $zipSig.FullName -Raw).Trim()
+            $urlName = $namaZip
+          }
+
           $hash = (Get-FileHash "dist-aset/$nama" -Algorithm SHA256).Hash.ToLower()
           "$hash  $nama" | Out-File -Encoding ascii "dist-aset/$nama.sha256"
+
+          $tag = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "v$v" }
+          $manifest = [ordered]@{
+            version = $v
+            notes = "Larasan $v"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $sigText
+                url = "https://github.com/ikhsanhmr/larasan/releases/download/$tag/$urlName"
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 "dist-aset/latest.json"
+
           $file = Get-Item "dist-aset/$nama"
           "exe=dist-aset/$nama" >> $env:GITHUB_OUTPUT
           "sha=dist-aset/$nama.sha256" >> $env:GITHUB_OUTPUT
           Write-Host ("{0} | {1} byte | sha256 {2}" -f $nama, $file.Length, $hash)
+          Write-Host "latest.json ditulis untuk platform windows-x86_64"
 
       - name: Simpan artifact
         uses: actions/upload-artifact@v4
@@ -108,6 +153,7 @@ jobs:
           files: |
             dist-aset/Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe
             dist-aset/Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe.sha256
+            dist-aset/latest.json
 
       - name: Ringkasan
         shell: pwsh

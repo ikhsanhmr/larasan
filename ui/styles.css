@@ -237,3 +237,10 @@ dialog h2 { margin: 0 0 12px; font-size: 14px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 dialog button { font: inherit; padding: 5px 12px; border: 1px solid #d0d0d0; border-radius: 4px; background: #fdfdfd; cursor: pointer; }
 dialog button.primary { background: #0000ff; border-color: #0000ff; color: #ffffff; }
+
+/* Panel pembaruan: bilah progres dan tombol aksi. */
+progress {
+  width: 100%;
+  height: 10px;
+  accent-color: #0f766e;
+}

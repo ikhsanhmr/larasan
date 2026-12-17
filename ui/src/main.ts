@@ -1,7 +1,7 @@
 // UI Larasan. Tata letak mengikuti acuan Laragon: daftar service di kiri,
 // port di kanan, baris tombol di bawah, dan menu popup dari tombol Menu.
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./bridge.js";
 
 type ServiceStatus = {
   id: string;
@@ -483,6 +483,7 @@ function menuNodes(): MenuNode[] {
         { label: "Quick add components", action: () => void openPanel("Quick add", (body) => { body.textContent = "Install components from the Components panel."; }) },
         { label: "Log", action: () => void openLog() },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
+        { label: "Check for updates...", icon: "m_prefs", action: openUpdates },
       ],
     },
     { separator: true, label: "" },
@@ -535,6 +536,7 @@ function menuNodes(): MenuNode[] {
       ? { label: "Stop", icon: "m_stop", action: async () => { await call("stop_all"); await refresh(); } }
       : { label: "Start", icon: "m_stop", action: async () => { await call("start_all"); await refresh(); } },
     { separator: true, label: "" },
+    { label: "Check for updates...", icon: "m_prefs", action: openUpdates },
     { label: "Preferences...", icon: "m_prefs", action: openSettings },
   ];
 }
@@ -677,3 +679,123 @@ window.addEventListener("DOMContentLoaded", () => {
   wire();
   void refresh();
 });
+
+type UpdateInfo = {
+  available: boolean;
+  current_version: string;
+  version: string | null;
+  notes: string | null;
+};
+
+type UpdateProgress = { stage: string; downloaded: number; total: number | null };
+
+function actionButton(label: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "link-btn";
+  button.textContent = label;
+  return button;
+}
+
+function openUpdates(): void {
+  openPanel("Updates", (body) => {
+    const box = document.createElement("div");
+    box.className = "grid full";
+    const status = document.createElement("p");
+    status.className = "full";
+    status.textContent = "Press Check for updates to ask GitHub for the newest release.";
+    const bar = document.createElement("progress");
+    bar.className = "full";
+    bar.max = 100;
+    bar.value = 0;
+    bar.hidden = true;
+    const row = document.createElement("div");
+    row.className = "full";
+    const checkButton = actionButton("Check for updates");
+    const installButton = actionButton("Update now");
+    const restartButton = actionButton("Restart now");
+    installButton.hidden = true;
+    restartButton.hidden = true;
+    row.append(checkButton, installButton, restartButton);
+    box.append(status, bar, row);
+    body.appendChild(box);
+
+    let timer = 0;
+    const stopPolling = (): void => {
+      if (timer !== 0) {
+        window.clearInterval(timer);
+        timer = 0;
+      }
+    };
+
+    checkButton.addEventListener("click", () => {
+      void (async () => {
+        stopPolling();
+        installButton.hidden = true;
+        restartButton.hidden = true;
+        bar.hidden = true;
+        status.textContent = "Checking...";
+        try {
+          const info = await invoke<UpdateInfo>("check_update");
+          if (!info.available) {
+            status.textContent = `You are on the latest version (${info.current_version}).`;
+            return;
+          }
+          const notes = info.notes ? ` ${info.notes}` : "";
+          status.textContent = `Version ${info.version ?? "?"} is available. You are on ${info.current_version}.${notes}`;
+          installButton.hidden = false;
+        } catch (error) {
+          status.textContent = `Could not check for updates: ${String(error)}`;
+        }
+      })();
+    });
+
+    installButton.addEventListener("click", () => {
+      void (async () => {
+        installButton.hidden = true;
+        bar.hidden = false;
+        bar.value = 0;
+        status.textContent = "Downloading the update...";
+        timer = window.setInterval(() => {
+          void (async () => {
+            try {
+              const progress = await invoke<UpdateProgress>("update_progress");
+              if (progress.total !== null && progress.total > 0) {
+                const percent = Math.round((progress.downloaded / progress.total) * 100);
+                bar.value = percent;
+                status.textContent = `Downloading the update: ${percent}%`;
+              } else if (progress.downloaded > 0) {
+                const mb = Math.round(progress.downloaded / 1048576);
+                status.textContent = `Downloading the update: ${mb} MB`;
+              }
+            } catch {
+              stopPolling();
+            }
+          })();
+        }, 400);
+        try {
+          await invoke("install_update");
+          stopPolling();
+          bar.value = 100;
+          status.textContent = "Update installed. Restart Larasan to finish.";
+          restartButton.hidden = false;
+        } catch (error) {
+          stopPolling();
+          bar.hidden = true;
+          status.textContent = `Update failed: ${String(error)}`;
+          installButton.hidden = false;
+        }
+      })();
+    });
+
+    restartButton.addEventListener("click", () => {
+      void (async () => {
+        status.textContent = "Restarting...";
+        try {
+          await invoke("restart_app");
+        } catch (error) {
+          status.textContent = `Could not restart: ${String(error)}`;
+        }
+      })();
+    });
+  });
+}
