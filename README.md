@@ -27,6 +27,23 @@ Get-FileHash .\Larasan_0.1.0_x64-setup.exe -Algorithm SHA256
 
 Bandingkan hasilnya dengan isi berkas `.sha256` dari halaman rilis yang sama.
 
+### Kalau ingin memasang tanpa dialog SmartScreen
+
+Sertifikat code signing tidak dibeli untuk proyek ini, dan sertifikat self-signed tidak menolong: Microsoft menggolongkan installer bertanda tangan sendiri sama seperti installer tanpa tanda tangan, jadi dialognya tetap muncul.
+
+Yang benar-benar bekerja adalah menghapus Mark of the Web pada berkas installer. Setelah diunduh, lakukan salah satu:
+
+- Klik kanan berkas installer, pilih **Properties**, centang **Unblock** di bagian bawah, lalu **OK**.
+- Atau di PowerShell: `Unblock-File .\Larasan_0.1.0_x64-setup.exe`
+
+Cara lain: jalankan installer dari PowerShell (`Start-Process .\Larasan_0.1.0_x64-setup.exe`), pemeriksaan SmartScreen tidak berjalan di jalur ini.
+
+Setelah terpasang, pembaruan lewat updater aplikasi tidak membawa Mark of the Web, jadi peringatan hanya muncul sekali pada instalasi pertama.
+
+Satu pengecualian yang tidak bisa diakali: kalau **Smart App Control** di Windows 11 berstatus **On**, aplikasi tanpa sertifikat diblokir total dan cara di atas tidak menolong. Cek di **Settings > Windows Security > App & browser control > Smart App Control**.
+
+Catatan jujur: langkah di atas menghilangkan dialog di komputer yang mengunduhnya sendiri. Untuk orang lain yang mengunduh berkas yang sama, dialog SmartScreen tetap bisa muncul, dan itu tidak bisa dijanjikan hilang tanpa sertifikat berbayar.
+
 Installer dibangun otomatis oleh GitHub Actions setiap kali ada tag `v*` (workflow `.github/workflows/build-windows.yml`). Kalau rilis gagal, hasil build tetap tersimpan sebagai artifact di tab Actions. Cara membangun sendiri ada di bagian Mulai cepat di bawah.
 
 ## Yang sudah jalan dan yang belum
