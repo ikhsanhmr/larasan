@@ -1,0 +1,532 @@
+//! Manajemen proses service (Apache, Nginx, PHP, MySQL, dan service kustom).
+//!
+//! Prinsip:
+//! - Port dicek dulu. Kalau bentrok, Larasan tidak menyalakan apa pun dan
+//!   melaporkan PID pemakainya.
+//! - Setiap service menulis log ke `logs/<id>.log`, jadi kegagalan start bisa
+//!   dibaca, bukan ditebak.
+//! - Saat aplikasi ditutup, semua proses dimatikan termasuk anak-anaknya.
+//! - PID dicatat di `data/run/<id>.pid` supaya sisa proses dari sesi yang
+//!   crash bisa dibersihkan saat aplikasi dibuka lagi.
+
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::paths::Layout;
+use crate::platform;
+use crate::ports;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceSpec {
+    pub id: String,
+    pub display: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    /// Port yang harus bebas sebelum service dinyalakan.
+    pub ports: Vec<u16>,
+    /// Port yang dipakai untuk menandai service siap menerima koneksi.
+    pub ready_port: Option<u16>,
+    pub ready_timeout_secs: u64,
+}
+
+impl ServiceSpec {
+    pub fn new(
+        id: impl Into<String>,
+        display: impl Into<String>,
+        program: impl Into<PathBuf>,
+        cwd: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            display: display.into(),
+            program: program.into(),
+            args: Vec::new(),
+            cwd: cwd.into(),
+            env: Vec::new(),
+            ports: Vec::new(),
+            ready_port: None,
+            ready_timeout_secs: 20,
+        }
+    }
+
+    pub fn arg(mut self, value: impl Into<String>) -> Self {
+        self.args.push(value.into());
+        self
+    }
+
+    pub fn port(mut self, value: u16) -> Self {
+        self.ports.push(value);
+        self
+    }
+
+    pub fn ready_port(mut self, value: u16, timeout_secs: u64) -> Self {
+        self.ready_port = Some(value);
+        self.ready_timeout_secs = timeout_secs;
+        self
+    }
+
+    pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub id: String,
+    pub display: String,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub ports: Vec<u16>,
+    pub uptime_secs: Option<u64>,
+    pub detail: String,
+}
+
+struct Running {
+    child: Child,
+    started: Instant,
+}
+
+pub struct ServiceManager {
+    layout: Layout,
+    specs: BTreeMap<String, ServiceSpec>,
+    running: BTreeMap<String, Running>,
+}
+
+impl ServiceManager {
+    pub fn new(layout: Layout) -> Self {
+        Self {
+            layout,
+            specs: BTreeMap::new(),
+            running: BTreeMap::new(),
+        }
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn register(&mut self, spec: ServiceSpec) {
+        self.specs.insert(spec.id.clone(), spec);
+    }
+
+    pub fn register_all(&mut self, specs: Vec<ServiceSpec>) {
+        for spec in specs {
+            self.register(spec);
+        }
+    }
+
+    pub fn spec(&self, id: &str) -> Option<&ServiceSpec> {
+        self.specs.get(id)
+    }
+
+    pub fn specs(&self) -> Vec<ServiceSpec> {
+        self.specs.values().cloned().collect()
+    }
+
+    pub fn is_running(&mut self, id: &str) -> bool {
+        self.reap();
+        self.running.contains_key(id)
+    }
+
+    fn log_path(&self, id: &str) -> PathBuf {
+        self.layout.logs().join(format!("{id}.log"))
+    }
+
+    pub fn log_path_of(&self, id: &str) -> PathBuf {
+        self.log_path(id)
+    }
+
+    fn pid_path(&self, id: &str) -> PathBuf {
+        self.layout.run_dir().join(format!("{id}.pid"))
+    }
+
+    fn open_log(&self, id: &str) -> Result<File> {
+        let dir = self.layout.logs();
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        let path = self.log_path(id);
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| Error::io(&path, e))
+    }
+
+    pub fn start(&mut self, id: &str) -> Result<ServiceStatus> {
+        self.reap();
+        if self.running.contains_key(id) {
+            return Err(Error::AlreadyRunning(id.to_string()));
+        }
+
+        let spec = self
+            .specs
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::UnknownService(id.to_string()))?;
+
+        for port in &spec.ports {
+            if !ports::is_free(*port) {
+                let owner = ports::port_owner(*port)
+                    .map(|pid| pid.to_string())
+                    .unwrap_or_else(|| "tidak diketahui".to_string());
+                return Err(Error::PortInUse {
+                    port: *port,
+                    pid: owner,
+                });
+            }
+        }
+
+        if !spec.program.exists() {
+            return Err(Error::process(format!(
+                "program untuk {} tidak ditemukan di {}. Pasang dulu komponennya lewat Quick Add",
+                spec.display,
+                spec.program.display()
+            )));
+        }
+
+        std::fs::create_dir_all(&spec.cwd).map_err(|e| Error::io(&spec.cwd, e))?;
+
+        let log = self.open_log(id)?;
+        let log_err = log.try_clone().map_err(|e| Error::io(self.log_path(id), e))?;
+
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.args)
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err));
+        for (key, value) in &spec.env {
+            command.env(key, value);
+        }
+        platform::hide_console(&mut command);
+
+        let child = command.spawn().map_err(|e| {
+            Error::process(format!(
+                "{} gagal dijalankan ({}): {e}",
+                spec.display,
+                spec.program.display()
+            ))
+        })?;
+
+        let pid = child.id();
+        let _ = std::fs::write(self.pid_path(id), pid.to_string());
+        self.running.insert(
+            id.to_string(),
+            Running {
+                child,
+                started: Instant::now(),
+            },
+        );
+
+        let mut detail = format!("berjalan, log di {}", self.log_path(id).display());
+        if let Some(ready) = spec.ready_port {
+            if ports::wait_until_listening(ready, Duration::from_secs(spec.ready_timeout_secs)) {
+                detail = format!("siap di port {ready}");
+            } else if self.reap_one(id) {
+                return Err(Error::process(format!(
+                    "{} berhenti sendiri sebelum port {ready} siap. Cek log {}",
+                    spec.display,
+                    self.log_path(id).display()
+                )));
+            } else {
+                detail = format!(
+                    "proses jalan tapi port {ready} belum merespons. Cek log {}",
+                    self.log_path(id).display()
+                );
+            }
+        }
+
+        Ok(self.build_status(id, Some(pid), detail))
+    }
+
+    pub fn stop(&mut self, id: &str) -> Result<ServiceStatus> {
+        self.reap();
+        let mut running = self
+            .running
+            .remove(id)
+            .ok_or_else(|| Error::NotRunning(id.to_string()))?;
+
+        let pid = running.child.id();
+        let kill_result = platform::kill_tree(pid);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match running.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if Instant::now() > deadline {
+                        let _ = running.child.kill();
+                        let _ = running.child.wait();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => break,
+            }
+        }
+
+        let _ = std::fs::remove_file(self.pid_path(id));
+
+        match kill_result {
+            Ok(()) => Ok(self.build_status(id, None, "dihentikan".to_string())),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub fn restart(&mut self, id: &str) -> Result<ServiceStatus> {
+        if self.is_running(id) {
+            self.stop(id)?;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        self.start(id)
+    }
+
+    pub fn stop_all(&mut self) -> Vec<(String, Result<()>)> {
+        let ids: Vec<String> = self.running.keys().cloned().collect();
+        let mut report = Vec::new();
+        for id in ids {
+            let result = self.stop(&id).map(|_| ());
+            report.push((id, result));
+        }
+        report
+    }
+
+    /// Memeriksa proses yang sudah berhenti sendiri. Mengembalikan id yang
+    /// berhenti pada pemanggilan ini.
+    pub fn reap(&mut self) -> Vec<String> {
+        let ids: Vec<String> = self.running.keys().cloned().collect();
+        let mut stopped = Vec::new();
+        for id in ids {
+            if self.reap_one(&id) {
+                stopped.push(id);
+            }
+        }
+        stopped
+    }
+
+    fn reap_one(&mut self, id: &str) -> bool {
+        let exited = match self.running.get_mut(id) {
+            Some(running) => match running.child.try_wait() {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(_) => true,
+            },
+            None => false,
+        };
+        if exited {
+            self.running.remove(id);
+            let _ = std::fs::remove_file(self.pid_path(id));
+        }
+        exited
+    }
+
+    fn build_status(&mut self, id: &str, pid: Option<u32>, detail: String) -> ServiceStatus {
+        let spec = self.specs.get(id).cloned();
+        let uptime = self.running.get(id).map(|r| r.started.elapsed().as_secs());
+        ServiceStatus {
+            id: id.to_string(),
+            display: spec
+                .as_ref()
+                .map(|s| s.display.clone())
+                .unwrap_or_else(|| id.to_string()),
+            running: self.running.contains_key(id),
+            pid,
+            ports: spec.map(|s| s.ports).unwrap_or_default(),
+            uptime_secs: uptime,
+            detail,
+        }
+    }
+
+    pub fn status(&mut self, id: &str) -> Result<ServiceStatus> {
+        self.reap();
+        if self.specs.get(id).is_none() {
+            return Err(Error::UnknownService(id.to_string()));
+        }
+        let pid = self.running.get(id).map(|r| r.child.id());
+        let detail = if pid.is_some() {
+            format!("berjalan, log di {}", self.log_path(id).display())
+        } else {
+            "berhenti".to_string()
+        };
+        Ok(self.build_status(id, pid, detail))
+    }
+
+    pub fn statuses(&mut self) -> Vec<ServiceStatus> {
+        self.reap();
+        let ids: Vec<String> = self.specs.keys().cloned().collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let pid = self.running.get(&id).map(|r| r.child.id());
+            let detail = if pid.is_some() {
+                "berjalan".to_string()
+            } else {
+                "berhenti".to_string()
+            };
+            out.push(self.build_status(&id, pid, detail));
+        }
+        out
+    }
+
+    /// Membersihkan proses sisa dari sesi sebelumnya yang mungkin masih
+    /// hidup (misalnya aplikasi ditutup paksa). Hanya PID yang tercatat dan
+    /// masih memegang port service yang dihentikan.
+    pub fn cleanup_orphans(&mut self) -> Vec<String> {
+        let mut cleaned = Vec::new();
+        let ids: Vec<String> = self.specs.keys().cloned().collect();
+        for id in ids {
+            let pid_path = self.pid_path(&id);
+            let text = match std::fs::read_to_string(&pid_path) {
+                Ok(text) => text,
+                Err(_) => continue,
+            };
+            let pid = match text.trim().parse::<u32>() {
+                Ok(pid) => pid,
+                Err(_) => {
+                    let _ = std::fs::remove_file(&pid_path);
+                    continue;
+                }
+            };
+            let spec = match self.specs.get(&id) {
+                Some(spec) => spec.clone(),
+                None => continue,
+            };
+            let still_holds_port = spec.ports.iter().any(|port| !ports::is_free(*port));
+            if still_holds_port {
+                if platform::kill_tree(pid).is_ok() {
+                    cleaned.push(format!("{id} (PID {pid})"));
+                }
+            }
+            let _ = std::fs::remove_file(&pid_path);
+        }
+        cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn sleeper(id: &str, layout: &Layout) -> ServiceSpec {
+        ServiceSpec::new(id, id, "/bin/sh", layout.root()).arg("-c").arg("exec sleep 30")
+    }
+
+    #[cfg(windows)]
+    fn sleeper(id: &str, layout: &Layout) -> ServiceSpec {
+        ServiceSpec::new(id, id, "cmd", layout.root())
+            .arg("/c")
+            .arg("ping -n 30 127.0.0.1 > NUL")
+    }
+
+    #[test]
+    fn start_dan_stop_mengubah_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+
+        let started = manager.start("uji").expect("start");
+        assert!(started.running);
+        assert!(started.pid.is_some());
+
+        let stopped = manager.stop("uji").expect("stop");
+        assert!(!stopped.running);
+        assert!(!manager.is_running("uji"));
+    }
+
+    #[test]
+    fn start_dua_kali_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+
+        manager.start("uji").expect("start pertama");
+        let second = manager.start("uji");
+        assert!(matches!(second, Err(Error::AlreadyRunning(_))));
+        manager.stop_all();
+    }
+
+    #[test]
+    fn port_bentrok_ditolak_dengan_pid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout).port(port));
+        let result = manager.start("uji");
+        match result {
+            Err(Error::PortInUse { port: p, .. }) => assert_eq!(p, port),
+            other => panic!("harusnya PortInUse, dapat {other:?}"),
+        }
+        drop(listener);
+    }
+
+    #[test]
+    fn service_tidak_dikenal_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout);
+        assert!(matches!(
+            manager.start("tidak-ada"),
+            Err(Error::UnknownService(_))
+        ));
+    }
+
+    #[test]
+    fn program_hilang_memberi_pesan_jelas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(ServiceSpec::new(
+            "hantu",
+            "Hantu",
+            layout.bin().join("tidak-ada.exe"),
+            layout.root(),
+        ));
+        let result = manager.start("hantu");
+        match result {
+            Err(Error::Process(message)) => assert!(message.contains("tidak ditemukan")),
+            other => panic!("harusnya Process error, dapat {other:?}"),
+        }
+    }
+
+    #[test]
+    fn proses_yang_berhenti_sendiri_terdeteksi_reap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+
+        #[cfg(unix)]
+        let spec = ServiceSpec::new("cepat", "Cepat", "/bin/sh", layout.root())
+            .arg("-c")
+            .arg("exit 0");
+        #[cfg(windows)]
+        let spec = ServiceSpec::new("cepat", "Cepat", "cmd", layout.root())
+            .arg("/c")
+            .arg("exit 0");
+        manager.register(spec);
+
+        manager.start("cepat").expect("start");
+        std::thread::sleep(Duration::from_millis(400));
+        let stopped = manager.reap();
+        assert!(stopped.contains(&"cepat".to_string()));
+        assert!(!manager.is_running("cepat"));
+    }
+}
