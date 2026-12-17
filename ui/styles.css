@@ -6,8 +6,8 @@
 html, body {
   margin: 0;
   height: 100%;
-  background: #ffffff;
-  color: #1f2328;
+  background: #f9f9f9;
+  color: #000000;
   font-family: "Segoe UI", "Segoe UI Variable", system-ui, sans-serif;
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
@@ -29,8 +29,8 @@ html, body {
   gap: 8px;
   height: 34px;
   padding: 0 6px 0 10px;
-  background: #f7f8fa;
-  border-bottom: 1px solid #e6e8eb;
+  background: #f3f3f3;
+  border-bottom: 1px solid #e5e5e5;
   user-select: none;
 }
 .title-icon {
@@ -41,7 +41,7 @@ html, body {
 .title-text {
   flex: 1;
   font-size: 12px;
-  color: #3b4148;
+  color: #000000;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -49,7 +49,7 @@ html, body {
 .win-buttons { display: flex; gap: 2px; }
 .win-btn {
   width: 34px; height: 26px;
-  border: 0; background: transparent; color: #4b5563;
+  border: 0; background: transparent; color: #000000;
   font-size: 11px; border-radius: 4px; cursor: default;
 }
 .win-btn.close:hover { background: #e81123; color: #fff; }
@@ -70,7 +70,7 @@ html, body {
   background: transparent;
   cursor: pointer;
   padding: 0;
-  color: #1f2328;
+  color: #000000;
 }
 .mark {
   width: 46px; height: 46px; border-radius: 10px;
@@ -91,13 +91,13 @@ html, body {
 
 .top-right { display: flex; align-items: center; gap: 8px; padding-top: 2px; }
 .chip {
-  font-size: 11px; color: #4b5563;
-  border: 1px solid #d7dbe0; border-radius: 3px;
-  padding: 1px 6px; background: #fff;
+  font-size: 11px; color: #000000;
+  border: 1px solid #d0d0d0; border-radius: 3px;
+  padding: 1px 6px; background: #ffffff;
 }
 .icon-btn {
   width: 22px; height: 22px; border: 0; background: transparent;
-  color: #6b7280; font-size: 13px; cursor: pointer; border-radius: 4px;
+  color: #000000; font-size: 13px; cursor: pointer; border-radius: 4px;
 }
 .icon-btn:hover { background: #eef1f4; }
 .icon-btn.help { color: #e11d48; font-weight: 700; }
@@ -118,26 +118,26 @@ html, body {
 }
 .toggle {
   width: 26px; height: 13px; border-radius: 999px;
-  border: 1.5px solid #b9c0c7; background: #fff; position: relative;
+  border: 1.5px solid #d0d0d0; background: #ffffff; position: relative;
   flex: none; cursor: pointer;
 }
 .toggle::after {
   content: ""; position: absolute; top: 1.5px; left: 2px;
-  width: 8px; height: 8px; border-radius: 50%; background: #c3cad1;
+  width: 8px; height: 8px; border-radius: 50%; background: #d0d0d0;
   transition: left 0.12s ease;
 }
-.toggle.on { border-color: #12b76a; }
-.toggle.on::after { left: 14px; background: #12b76a; }
+.toggle.on { border-color: #8aeee7; background: #ffffff; }
+.toggle.on::after { left: 14px; background: #8aeee7; }
 .svc-name { font-size: 13px; }
-.svc-version { font-size: 12px; color: #4b5563; }
-.svc-flag { font-size: 12px; color: #12b76a; }
-.svc-idle .svc-name { color: #4b5563; }
+.svc-version { font-size: 12px; color: #000000; }
+.svc-flag { font-size: 12px; color: #8aeee7; }
+.svc-idle .svc-name { color: #000000; }
 
 .port-column { display: flex; flex-direction: column; gap: 0; padding-top: 0; }
 .port-row { display: flex; align-items: center; gap: 22px; height: 28px; }
-.port-value { font-size: 13.5px; color: #1f2328; min-width: 96px; }
+.port-value { font-size: 13.5px; color: #000000; min-width: 96px; }
 .link-btn {
-  border: 0; background: transparent; color: #1a73e8;
+  border: 0; background: transparent; color: #0000ff;
   font-size: 13px; cursor: pointer; padding: 0;
 }
 .link-btn:hover { text-decoration: underline; }
@@ -145,25 +145,25 @@ html, body {
 /* ---------- panel ---------- */
 .panel {
   position: absolute; left: 44px; right: 44px; top: 116px; bottom: 76px;
-  background: #fff; border: 1px solid #dfe3e8; border-radius: 6px;
+  background: #ffffff; border: 1px solid #e5e5e5; border-radius: 6px;
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
   display: flex; flex-direction: column; z-index: 5;
 }
 .panel.hidden { display: none; }
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 14px; border-bottom: 1px solid #eef1f4;
+  padding: 10px 14px; border-bottom: 1px solid #e5e5e5;
 }
 .panel-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .panel-body { padding: 12px 14px; overflow: auto; flex: 1; }
 .panel-body pre {
   margin: 0; font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 12px; line-height: 1.5; color: #24303f; white-space: pre-wrap;
+  font-size: 12px; line-height: 1.5; color: #000000; white-space: pre-wrap;
 }
 .panel-body .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
 .panel-body label { display: grid; gap: 4px; font-size: 12px; color: #4b5563; }
 .panel-body input, .panel-body select {
-  font: inherit; padding: 5px 8px; border: 1px solid #d7dbe0; border-radius: 4px;
+  font: inherit; padding: 5px 8px; border: 1px solid #d0d0d0; border-radius: 4px;
 }
 .panel-body .full { grid-column: 1 / -1; }
 .ext-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
@@ -184,17 +184,17 @@ html, body {
 .bar-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   flex: 1 1 0; max-width: 190px; height: 34px;
-  background: #fff; border: 1px solid #cfd5db; border-radius: 4px;
-  font-size: 13px; color: #1f2328; cursor: pointer;
+  background: #fdfdfd; border: 1px solid #d0d0d0; border-radius: 4px;
+  font-size: 13px; color: #000000; cursor: pointer;
 }
-.bar-btn:hover { background: #f5f7f9; }
-.bar-btn .ico { font-size: 12px; color: #4b5563; }
+.bar-btn:hover { background: #f2f2f2; }
+.bar-btn .ico { font-size: 12px; color: #000000; }
 
 /* ---------- menu ---------- */
 .menu {
   position: absolute;
-  background: #fff;
-  border: 1px solid #d9dde2;
+  background: #f9f9f9;
+  border: 1px solid #d0d0d0;
   border-radius: 4px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
   padding: 5px 0;
@@ -211,17 +211,17 @@ html, body {
   cursor: default;
   white-space: nowrap;
 }
-.menu-item:hover, .menu-item.active { background: #cfe4fb; }
+.menu-item:hover, .menu-item.active { background: #95cdfb; }
 .menu-item .label { flex: 1; }
 .menu-item .mico { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; }
-.menu-item .arrow { color: #6b7280; font-size: 11px; }
-.menu-item .check { width: 12px; color: #12b76a; font-size: 11px; }
-.menu-sep { height: 1px; background: #eceff2; margin: 4px 0; }
+.menu-item .arrow { color: #000000; font-size: 11px; }
+.menu-item .check { width: 12px; color: #000000; font-size: 11px; }
+.menu-sep { height: 1px; background: #e5e5e5; margin: 4px 0; }
 .menu .submenu {
   display: none;
   position: absolute;
   left: 100%; top: -5px;
-  background: #fff; border: 1px solid #d9dde2; border-radius: 4px;
+  background: #f9f9f9; border: 1px solid #d0d0d0; border-radius: 4px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
   padding: 5px 0; min-width: 220px;
 }
@@ -235,5 +235,5 @@ dialog h2 { margin: 0 0 12px; font-size: 14px; }
 .dialog-body label { display: grid; gap: 4px; font-size: 12px; color: #4b5563; }
 .dialog-body input, .dialog-body select { font: inherit; padding: 5px 8px; border: 1px solid #d7dbe0; border-radius: 4px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-dialog button { font: inherit; padding: 5px 12px; border: 1px solid #cfd5db; border-radius: 4px; background: #fff; cursor: pointer; }
-dialog button.primary { background: #12b76a; border-color: #12b76a; color: #fff; }
+dialog button { font: inherit; padding: 5px 12px; border: 1px solid #d0d0d0; border-radius: 4px; background: #fdfdfd; cursor: pointer; }
+dialog button.primary { background: #0000ff; border-color: #0000ff; color: #ffffff; }
