@@ -395,13 +395,13 @@ function buildMenu(nodes: MenuNode[], nested = false): HTMLElement {
   return box;
 }
 
-function versionSubmenu(componentId: string, label: string): MenuNode[] {
+function versionSubmenu(componentId: string): MenuNode[] {
   const component = snapshot?.components.find((item) => item.id === componentId);
   if (!component || component.installed.length === 0) {
     return [{ label: "Belum ada versi terpasang" }];
   }
   return component.installed.map((version) => ({
-    label,
+    label: version,
     check: version === component.active,
     action: async () => {
       await call("switch_version", { id: componentId, version });
@@ -499,7 +499,7 @@ function menuNodes(): MenuNode[] {
     {
       label: "PHP",
       submenu: [
-        { label: "Version", submenu: versionSubmenu("php", "") },
+        { label: "Version", submenu: versionSubmenu("php") },
         { label: "Extensions", action: () => void openExtensions() },
         { label: "php.ini", action: () => void openPhpIni() },
         { label: "dir: etc", action: () => void call("open_path", { kind: "etc" }) },
