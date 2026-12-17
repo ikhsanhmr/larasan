@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Larasan</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand">
+        <span class="dot"></span>
+        <h1>Larasan</h1>
+        <span id="root-path" class="muted"></span>
+      </div>
+      <div class="actions">
+        <button id="btn-start" class="primary">Start All</button>
+        <button id="btn-stop">Stop All</button>
+        <button id="btn-sync">Sync vhost</button>
+      </div>
+    </header>
+
+    <p id="banner" class="banner" hidden></p>
+
+    <main>
+      <section class="card">
+        <div class="card-head">
+          <h2>Service</h2>
+          <span id="service-summary" class="muted"></span>
+        </div>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>Status</th>
+              <th>PID</th>
+              <th>Port</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="service-rows"></tbody>
+        </table>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Situs</h2>
+          <span id="site-summary" class="muted"></span>
+        </div>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Nama</th>
+              <th>URL</th>
+              <th>Folder</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="site-rows"></tbody>
+        </table>
+        <div class="row-actions">
+          <button id="btn-new-app">Quick App</button>
+          <button id="btn-open-www">Buka folder www</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Komponen</h2>
+          <span class="muted">Unduhan resmi vendor, checksum diperiksa</span>
+        </div>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Komponen</th>
+              <th>Terpasang</th>
+              <th>Aktif</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="component-rows"></tbody>
+        </table>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Log</h2>
+          <select id="log-select"></select>
+        </div>
+        <pre id="log-view" class="log"></pre>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Pengaturan</h2>
+        </div>
+        <form id="settings-form" class="grid">
+          <label>TLD <input id="set-tld" name="tld" /></label>
+          <label>Port HTTP <input id="set-http" name="http_port" type="number" /></label>
+          <label>Port HTTPS <input id="set-https" name="https_port" type="number" /></label>
+          <label>Port MySQL <input id="set-mysql" name="mysql_port" type="number" /></label>
+          <label>Port PostgreSQL <input id="set-pg" name="postgres_port" type="number" /></label>
+          <label>Port PHP FastCGI <input id="set-php" name="php_fastcgi_port" type="number" /></label>
+          <label>Web server
+            <select id="set-web">
+              <option value="apache">Apache</option>
+              <option value="nginx">Nginx</option>
+            </select>
+          </label>
+          <label>Simpan backup <input id="set-keep" name="backup_keep" type="number" min="1" /></label>
+          <div class="full">
+            <button type="submit" class="primary">Simpan pengaturan</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <dialog id="dialog">
+      <form method="dialog" id="dialog-form">
+        <h2 id="dialog-title">Judul</h2>
+        <div id="dialog-body" class="grid"></div>
+        <div class="dialog-actions">
+          <button value="cancel" id="dialog-cancel">Batal</button>
+          <button value="ok" class="primary" id="dialog-ok">Jalankan</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
