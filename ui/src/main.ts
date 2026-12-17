@@ -582,6 +582,17 @@ function wire(): void {
     }
   });
 
+  // Laragon membuka menu dengan klik kanan di mana saja di jendela.
+  document.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    const menu = el<HTMLDivElement>("menu");
+    menu.innerHTML = "";
+    menu.appendChild(buildMenu(menuNodes()));
+    menu.style.left = `${event.clientX}px`;
+    menu.style.top = `${event.clientY}px`;
+    menu.classList.remove("hidden");
+  });
+
   el("panel-close").addEventListener("click", closePanel);
   el("btn-help").addEventListener("click", () => banner("Larasan mengelola web server, PHP, dan database dalam satu folder portable."));
   el("btn-preferences").addEventListener("click", openSettings);

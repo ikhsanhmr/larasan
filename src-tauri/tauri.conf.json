@@ -12,10 +12,10 @@
       {
         "label": "main",
         "title": "Larasan",
-        "width": 1000,
-        "height": 700,
-        "minWidth": 780,
-        "minHeight": 540,
+        "width": 1072,
+        "height": 660,
+        "minWidth": 860,
+        "minHeight": 560,
         "resizable": true
       }
     ],
