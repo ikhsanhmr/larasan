@@ -1,0 +1,524 @@
+//! Pembuatan virtual host untuk Apache dan Nginx, plus penyesuaian file
+//! konfigurasi bawaan dari paket resmi.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::paths::Layout;
+use crate::state::Settings;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Site {
+    pub name: String,
+    pub root: PathBuf,
+    pub php: bool,
+    pub tls: bool,
+    pub paused: bool,
+}
+
+impl Site {
+    pub fn new(name: impl Into<String>, root: impl Into<PathBuf>) -> Self {
+        Self {
+            name: name.into(),
+            root: root.into(),
+            php: true,
+            tls: false,
+            paused: false,
+        }
+    }
+
+    pub fn hostname(&self, tld: &str) -> String {
+        format!("{}.{}", self.name, tld)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Discovery {
+    pub sites: Vec<Site>,
+    pub skipped: Vec<String>,
+}
+
+/// Nama folder hanya boleh huruf kecil, angka, dan tanda hubung, karena
+/// dipakai langsung sebagai nama host.
+pub fn validate_name(name: &str) -> Result<String> {
+    let lowered = name.trim().to_lowercase();
+    if lowered.is_empty() {
+        return Err(Error::config("nama proyek tidak boleh kosong"));
+    }
+    if lowered.len() > 63 {
+        return Err(Error::config("nama proyek maksimal 63 karakter"));
+    }
+    let valid = lowered
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !lowered.starts_with('-')
+        && !lowered.ends_with('-');
+    if !valid {
+        return Err(Error::config(format!(
+            "nama proyek '{name}' hanya boleh huruf kecil, angka, dan tanda hubung"
+        )));
+    }
+    Ok(lowered)
+}
+
+pub fn site_url(name: &str, tld: &str, tls: bool) -> String {
+    let scheme = if tls { "https" } else { "http" };
+    format!("{scheme}://{name}.{tld}")
+}
+
+/// Memindai folder www: setiap subfolder menjadi satu situs.
+pub fn discover_sites(www: &Path) -> Result<Discovery> {
+    let mut discovery = Discovery::default();
+    let entries = match std::fs::read_dir(www) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(discovery),
+        Err(err) => return Err(Error::io(www, err)),
+    };
+
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(www, e))?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let raw = entry.file_name().to_string_lossy().to_string();
+        if raw.starts_with('.') || raw.starts_with('_') {
+            continue;
+        }
+        match validate_name(&raw) {
+            Ok(name) => names.push(name),
+            Err(_) => discovery.skipped.push(raw),
+        }
+    }
+
+    names.sort();
+    discovery.sites = names
+        .into_iter()
+        .map(|name| {
+            let root = www.join(&name);
+            let php = root.join("index.php").exists();
+            Site {
+                name,
+                root,
+                php,
+                tls: false,
+                paused: false,
+            }
+        })
+        .collect();
+    Ok(discovery)
+}
+
+fn apache_php_block(settings: &Settings, indent: &str) -> String {
+    format!(
+        "{indent}<FilesMatch \"\\.php$\">\n{indent}    SetHandler \"proxy:fcgi://127.0.0.1:{port}\"\n{indent}</FilesMatch>\n",
+        port = settings.php_fastcgi_port
+    )
+}
+
+pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String {
+    if site.paused {
+        return format!(
+            "# {} dijeda lewat Larasan, virtual host tidak aktif\n",
+            site.name
+        );
+    }
+    let root = layout.config_path(&site.root);
+    let logs = layout.config_path(&layout.logs());
+    let mut out = String::new();
+    out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
+    out.push_str(&format!("<VirtualHost *:{}>\n", settings.http_port));
+    out.push_str(&format!("    ServerName {}\n", site.hostname(&settings.tld)));
+    out.push_str(&format!(
+        "    ServerAlias www.{}\n",
+        site.hostname(&settings.tld)
+    ));
+    out.push_str(&format!("    DocumentRoot \"{root}\"\n"));
+    out.push_str(&format!("    <Directory \"{root}\">\n"));
+    out.push_str("        Options Indexes FollowSymLinks\n");
+    out.push_str("        AllowOverride All\n");
+    out.push_str("        Require all granted\n");
+    out.push_str("    </Directory>\n");
+    if site.php {
+        out.push_str(&apache_php_block(settings, "    "));
+        out.push_str("    DirectoryIndex index.php index.html\n");
+    } else {
+        out.push_str("    DirectoryIndex index.html index.htm\n");
+    }
+    out.push_str(&format!(
+        "    ErrorLog \"{logs}/{}-error.log\"\n",
+        site.name
+    ));
+    out.push_str(&format!(
+        "    CustomLog \"{logs}/{}-access.log\" combined\n",
+        site.name
+    ));
+    out.push_str("</VirtualHost>\n");
+
+    if site.tls {
+        let cert = layout.config_path(&layout.cert_dir().join(format!("{}.pem", site.name)));
+        let key = layout.config_path(&layout.cert_dir().join(format!("{}-key.pem", site.name)));
+        out.push_str(&format!("\n<VirtualHost *:{}>\n", settings.https_port));
+        out.push_str(&format!("    ServerName {}\n", site.hostname(&settings.tld)));
+        out.push_str(&format!("    DocumentRoot \"{root}\"\n"));
+        out.push_str("    SSLEngine on\n");
+        out.push_str(&format!("    SSLCertificateFile \"{cert}\"\n"));
+        out.push_str(&format!("    SSLCertificateKeyFile \"{key}\"\n"));
+        if site.php {
+            out.push_str(&apache_php_block(settings, "    "));
+        }
+        out.push_str("</VirtualHost>\n");
+    }
+    out
+}
+
+pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String {
+    if site.paused {
+        return format!(
+            "# {} dijeda lewat Larasan, server block tidak aktif\n",
+            site.name
+        );
+    }
+    let root = layout.config_path(&site.root);
+    let logs = layout.config_path(&layout.logs());
+    let mut out = String::new();
+    out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
+    out.push_str("server {\n");
+    out.push_str(&format!("    listen {};\n", settings.http_port));
+    out.push_str(&format!(
+        "    server_name {} www.{};\n",
+        site.hostname(&settings.tld),
+        site.hostname(&settings.tld)
+    ));
+    out.push_str(&format!("    root \"{root}\";\n"));
+    out.push_str("    index index.php index.html index.htm;\n");
+    out.push_str(&format!(
+        "    access_log \"{logs}/{}-access.log\";\n",
+        site.name
+    ));
+    out.push_str(&format!(
+        "    error_log \"{logs}/{}-error.log\";\n",
+        site.name
+    ));
+    out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
+    if site.php {
+        out.push_str("    location ~ \\.php$ {\n");
+        out.push_str(&format!(
+            "        fastcgi_pass 127.0.0.1:{};\n",
+            settings.php_fastcgi_port
+        ));
+        out.push_str("        fastcgi_index index.php;\n");
+        out.push_str("        include fastcgi_params;\n");
+        out.push_str(
+            "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
+        );
+        out.push_str("    }\n");
+    }
+    out.push_str("}\n");
+
+    if site.tls {
+        let cert = layout.config_path(&layout.cert_dir().join(format!("{}.pem", site.name)));
+        let key = layout.config_path(&layout.cert_dir().join(format!("{}-key.pem", site.name)));
+        out.push_str("\nserver {\n");
+        out.push_str(&format!("    listen {} ssl;\n", settings.https_port));
+        out.push_str(&format!(
+            "    server_name {};\n",
+            site.hostname(&settings.tld)
+        ));
+        out.push_str(&format!("    root \"{root}\";\n"));
+        out.push_str(&format!("    ssl_certificate \"{cert}\";\n"));
+        out.push_str(&format!("    ssl_certificate_key \"{key}\";\n"));
+        out.push_str("    index index.php index.html index.htm;\n");
+        if site.php {
+            out.push_str("    location ~ \\.php$ {\n");
+            out.push_str(&format!(
+                "        fastcgi_pass 127.0.0.1:{};\n",
+                settings.php_fastcgi_port
+            ));
+            out.push_str("        include fastcgi_params;\n");
+            out.push_str(
+                "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
+            );
+            out.push_str("    }\n");
+        }
+        out.push_str("}\n");
+    }
+    out
+}
+
+pub fn hosts_entries(sites: &[Site], settings: &Settings) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for site in sites {
+        if site.paused {
+            continue;
+        }
+        entries.push(("127.0.0.1".to_string(), site.hostname(&settings.tld)));
+        entries.push((
+            "127.0.0.1".to_string(),
+            format!("www.{}", site.hostname(&settings.tld)),
+        ));
+    }
+    entries
+}
+
+/// Menulis semua virtual host ke `etc/vhosts/`.
+pub fn write_vhosts(sites: &[Site], settings: &Settings, layout: &Layout) -> Result<Vec<PathBuf>> {
+    let dir = layout.vhost_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+
+    // Bersihkan file yang dibuat Larasan sebelumnya supaya situs yang dihapus
+    // tidak meninggalkan konfigurasi yatim.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("apache-") || name.starts_with("nginx-") {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    let mut written = Vec::new();
+    for site in sites {
+        let apache_path = dir.join(format!("apache-{}.conf", site.name));
+        std::fs::write(&apache_path, apache_vhost(site, settings, layout))
+            .map_err(|e| Error::io(&apache_path, e))?;
+        written.push(apache_path);
+
+        let nginx_path = dir.join(format!("nginx-{}.conf", site.name));
+        std::fs::write(&nginx_path, nginx_server(site, settings, layout))
+            .map_err(|e| Error::io(&nginx_path, e))?;
+        written.push(nginx_path);
+    }
+    Ok(written)
+}
+
+/// Menyesuaikan httpd.conf bawaan paket Apache agar memakai folder portable
+/// Larasan. Hanya baris yang relevan yang diubah.
+pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> String {
+    let server_root = layout.config_path(&layout.root());
+    let www = layout.config_path(&layout.www());
+    let vhosts = layout.config_path(&layout.vhost_dir().join("apache-*.conf"));
+    let logs = layout.config_path(&layout.logs());
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut listen_written = false;
+    let mut has_include = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Listen ") || trimmed.starts_with("Listen\t") {
+            if !listen_written {
+                lines.push(format!("Listen {}", settings.http_port));
+                listen_written = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("ServerRoot ") {
+            lines.push(format!("ServerRoot \"{server_root}\""));
+            continue;
+        }
+        if trimmed.starts_with("DocumentRoot ") {
+            lines.push(format!("DocumentRoot \"{www}\""));
+            continue;
+        }
+        if trimmed.starts_with("ErrorLog ") {
+            lines.push(format!("ErrorLog \"{logs}/apache-error.log\""));
+            continue;
+        }
+        if trimmed.starts_with("Include") && trimmed.contains("apache-*.conf") {
+            has_include = true;
+        }
+        let uncomment = [
+            "#LoadModule rewrite_module",
+            "#LoadModule proxy_module",
+            "#LoadModule proxy_fcgi_module",
+            "#LoadModule headers_module",
+        ];
+        let mut handled = false;
+        for pattern in uncomment {
+            if trimmed.starts_with(pattern) {
+                lines.push(trimmed.replacen('#', "", 1));
+                handled = true;
+                break;
+            }
+        }
+        if handled {
+            continue;
+        }
+        lines.push(line.to_string());
+    }
+
+    if !listen_written {
+        lines.insert(0, format!("Listen {}", settings.http_port));
+    }
+    if !has_include {
+        lines.push(format!("IncludeOptional \"{vhosts}\""));
+    }
+
+    let mut joined = lines.join("\n");
+    joined.push('\n');
+    joined
+}
+
+/// Menyesuaikan nginx.conf bawaan paket Nginx.
+pub fn patch_nginx_conf(text: &str, settings: &Settings, layout: &Layout) -> String {
+    let www = layout.config_path(&layout.www());
+    let vhosts = layout.config_path(&layout.vhost_dir().join("nginx-*.conf"));
+    let logs = layout.config_path(&layout.logs());
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut listen_written = false;
+    let mut has_include = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("listen ") && !listen_written {
+            lines.push(format!("        listen {};", settings.http_port));
+            listen_written = true;
+            continue;
+        }
+        if trimmed.starts_with("root ") && !trimmed.starts_with("root\t") {
+            lines.push(format!("        root \"{www}\";"));
+            continue;
+        }
+        if trimmed.starts_with("access_log ") {
+            lines.push(format!("    access_log \"{logs}/nginx-access.log\";"));
+            continue;
+        }
+        if trimmed.starts_with("error_log ") {
+            lines.push(format!("error_log \"{logs}/nginx-error.log\";"));
+            continue;
+        }
+        if trimmed.starts_with("include") && trimmed.contains("nginx-*.conf") {
+            has_include = true;
+        }
+        lines.push(line.to_string());
+    }
+
+    if !has_include {
+        if let Some(last_close) = lines.iter().rposition(|l| l.trim() == "}") {
+            lines.insert(last_close, format!("    include \"{vhosts}\";"));
+        } else {
+            lines.push(format!("include \"{vhosts}\";"));
+        }
+    }
+
+    let mut joined = lines.join("\n");
+    joined.push('\n');
+    joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout_for(dir: &Path) -> Layout {
+        Layout::new(dir)
+    }
+
+    #[test]
+    fn nama_proyek_divalidasi() {
+        assert_eq!(validate_name("Blog").expect("valid"), "blog");
+        assert!(validate_name("toko-online").is_ok());
+        assert!(validate_name("toko online").is_err());
+        assert!(validate_name("").is_err());
+        assert!(validate_name("-awal").is_err());
+    }
+
+    #[test]
+    fn apache_vhost_berisi_document_root_dan_php() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let site = Site::new("blog", dir.path().join("www").join("blog"));
+        let conf = apache_vhost(&site, &settings, &layout);
+
+        assert!(conf.contains("ServerName blog.test"));
+        assert!(conf.contains("DocumentRoot"));
+        assert!(conf.contains("proxy:fcgi://127.0.0.1:9000"));
+        assert!(conf.contains("AllowOverride All"));
+    }
+
+    #[test]
+    fn nginx_server_berisi_fastcgi_dan_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let site = Site::new("blog", dir.path().join("www").join("blog"));
+        let conf = nginx_server(&site, &settings, &layout);
+
+        assert!(conf.contains("server_name blog.test www.blog.test;"));
+        assert!(conf.contains("fastcgi_pass 127.0.0.1:9000;"));
+        assert!(conf.contains("$document_root$fastcgi_script_name"));
+    }
+
+    #[test]
+    fn situs_dijeda_tidak_membuat_vhost_aktif() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = Site::new("blog", dir.path().join("www").join("blog"));
+        site.paused = true;
+        let conf = apache_vhost(&site, &settings, &layout);
+        assert!(!conf.contains("<VirtualHost"));
+    }
+
+    #[test]
+    fn discover_sites_memindai_folder_www() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let www = dir.path().join("www");
+        std::fs::create_dir_all(www.join("blog")).expect("mkdir");
+        std::fs::create_dir_all(www.join("Toko Besar")).expect("mkdir");
+        std::fs::write(www.join("blog").join("index.php"), "<?php echo 1;").expect("tulis");
+
+        let discovery = discover_sites(&www).expect("discover");
+        assert_eq!(discovery.sites.len(), 1);
+        assert_eq!(discovery.sites[0].name, "blog");
+        assert!(discovery.sites[0].php);
+        assert_eq!(discovery.skipped, vec!["Toko Besar".to_string()]);
+    }
+
+    #[test]
+    fn hosts_entries_berisi_domain_dan_www() {
+        let settings = Settings::default();
+        let sites = vec![Site::new("blog", "/tmp/blog")];
+        let entries = hosts_entries(&sites, &settings);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].1, "blog.test");
+        assert_eq!(entries[1].1, "www.blog.test");
+    }
+
+    #[test]
+    fn patch_httpd_mengubah_port_dan_menambah_include() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let sample = "ServerRoot \"C:/Apache24\"\nListen 80\n#LoadModule rewrite_module modules/mod_rewrite.so\nDocumentRoot \"C:/Apache24/htdocs\"\n";
+        let patched = patch_httpd_conf(sample, &settings, &layout);
+
+        assert!(patched.contains("Listen 80"));
+        assert!(!patched.contains("Listen 80\nListen"));
+        assert!(patched.contains("LoadModule rewrite_module modules/mod_rewrite.so"));
+        assert!(patched.contains("IncludeOptional"));
+        assert!(patched.contains("apache-*.conf"));
+    }
+
+    #[test]
+    fn patch_nginx_menambah_include_di_dalam_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let sample = "events {}\nhttp {\n    server {\n        listen       80;\n        root   html;\n    }\n}\n";
+        let patched = patch_nginx_conf(sample, &settings, &layout);
+
+        assert!(patched.contains("include"));
+        assert!(patched.contains("nginx-*.conf"));
+        let include_pos = patched.find("nginx-*.conf").expect("include ada");
+        let last_close = patched.rfind('}').expect("kurung tutup");
+        assert!(include_pos < last_close);
+    }
+}
