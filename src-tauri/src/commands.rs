@@ -1,0 +1,244 @@
+//! Command yang dipanggil dari UI.
+
+use larasan_core::catalog::{self, ComponentTemplate};
+use larasan_core::download::{CurlFetcher, InstallReport};
+use larasan_core::engine::{ActionReport, ComponentView, SiteView, Snapshot, SyncReport};
+use larasan_core::phpini::Extension;
+use larasan_core::profiles::Profile;
+use larasan_core::quicksite::{QuickAppKind, QuickAppPlan};
+use larasan_core::state::Settings;
+use tauri::State;
+
+use crate::state::AppState;
+
+fn error_text(err: larasan_core::Error) -> String {
+    err.to_string()
+}
+
+#[tauri::command]
+pub fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    state.with(|core| Ok(core.snapshot()))
+}
+
+#[tauri::command]
+pub fn start_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
+    state.with(|core| Ok(core.start_all()))
+}
+
+#[tauri::command]
+pub fn stop_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
+    state.with(|core| Ok(core.stop_all()))
+}
+
+#[tauri::command]
+pub fn start_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| {
+        core.start_service(&id)
+            .map(|status| status.detail)
+            .map_err(error_text)
+    })
+}
+
+#[tauri::command]
+pub fn stop_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| {
+        core.stop_service(&id)
+            .map(|status| status.detail)
+            .map_err(error_text)
+    })
+}
+
+#[tauri::command]
+pub fn restart_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| {
+        core.restart_service(&id)
+            .map(|status| status.detail)
+            .map_err(error_text)
+    })
+}
+
+#[tauri::command]
+pub fn sync_sites(state: State<'_, AppState>) -> Result<SyncReport, String> {
+    state.with(|core| core.sync_sites().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn set_site_paused(name: String, paused: bool, state: State<'_, AppState>) -> Result<SyncReport, String> {
+    state.with(|core| core.set_site_paused(&name, paused).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn set_web_server(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.set_web_server(&id).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn sites(state: State<'_, AppState>) -> Result<Vec<SiteView>, String> {
+    state.with(|core| core.sites().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn components(state: State<'_, AppState>) -> Result<Vec<ComponentView>, String> {
+    state.with(|core| Ok(core.components()))
+}
+
+#[tauri::command]
+pub fn catalog_templates() -> Result<Vec<ComponentTemplate>, String> {
+    Ok(catalog::templates())
+}
+
+#[tauri::command]
+pub fn install_component(
+    id: String,
+    version: String,
+    checksum: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<InstallReport, String> {
+    let template = catalog::find_template(&id)
+        .ok_or_else(|| format!("komponen '{id}' tidak ada di katalog"))?;
+    let component = catalog::resolve(&template, &version, checksum.as_deref()).map_err(error_text)?;
+    state.with(|core| {
+        core.install(&component, &CurlFetcher::system())
+            .map_err(error_text)
+    })
+}
+
+#[tauri::command]
+pub fn switch_version(id: String, version: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.switch_version(&id, &version).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, String> {
+    state.with(|core| Ok(core.profiles()))
+}
+
+#[tauri::command]
+pub fn start_profile(name: String, state: State<'_, AppState>) -> Result<ActionReport, String> {
+    state.with(|core| core.start_profile(&name).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn tail_log(service: String, lines: usize, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.with(|core| core.tail_log(&service, lines).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn read_php_ini(state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.read_php_ini().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn set_php_directive(key: String, value: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.set_php_directive(&key, &value).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn php_extensions(state: State<'_, AppState>) -> Result<Vec<Extension>, String> {
+    state.with(|core| core.php_extensions().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn set_php_extension(name: String, enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.set_php_extension(&name, enabled).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn quick_app(kind: String, name: String, state: State<'_, AppState>) -> Result<QuickAppPlan, String> {
+    let kind = match kind.as_str() {
+        "blank" => QuickAppKind::Blank,
+        "laravel" => QuickAppKind::Laravel,
+        "wordpress" => QuickAppKind::WordPress,
+        other => return Err(format!("jenis aplikasi tidak dikenal: {other}")),
+    };
+    state.with(|core| core.quick_app(kind, &name).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn make_cert(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.make_cert(&name).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn backup_now(engine: String, database: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| {
+        core.backup_now(&engine, &database)
+            .map(|path| path.to_string_lossy().to_string())
+            .map_err(error_text)
+    })
+}
+
+#[tauri::command]
+pub fn ngrok_set_token(token: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.set_ngrok_token(&token).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn ngrok_start(domain: Option<String>, state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.ngrok_start(domain.as_deref()).map_err(error_text))
+}
+
+#[tauri::command]
+pub fn ngrok_stop(state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.ngrok_stop().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn ngrok_url(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.with(|core| core.ngrok_public_url().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn port_report(state: State<'_, AppState>) -> Result<Vec<PortInfo>, String> {
+    state.with(|core| {
+        Ok(core
+            .port_report()
+            .into_iter()
+            .map(|(port, free)| PortInfo { port, free })
+            .collect())
+    })
+}
+
+#[tauri::command]
+pub fn hosts_preview(state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.hosts_block_preview().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| {
+        if settings.tld.trim().is_empty() {
+            return Err("TLD tidak boleh kosong".to_string());
+        }
+        if settings.http_port == settings.php_fastcgi_port {
+            return Err("port HTTP dan port PHP FastCGI tidak boleh sama".to_string());
+        }
+        core.apply_settings(settings).map_err(error_text)
+    })
+}
+
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    larasan_core::platform::open_url(&url).map_err(error_text)
+}
+
+#[tauri::command]
+pub fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| {
+        let path = match kind.as_str() {
+            "root" => core.layout().root().to_path_buf(),
+            "www" => core.layout().www(),
+            "logs" => core.layout().logs(),
+            "data" => core.layout().data(),
+            "etc" => core.layout().etc(),
+            other => return Err(format!("folder tidak dikenal: {other}")),
+        };
+        larasan_core::platform::open_path(&path).map_err(error_text)
+    })
+}
+
+#[derive(serde::Serialize)]
+pub struct PortInfo {
+    pub port: u16,
+    pub free: bool,
+}
