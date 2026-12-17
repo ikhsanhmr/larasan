@@ -46,6 +46,7 @@ type Extension = { name: string; enabled: boolean };
 
 type MenuNode = {
   label: string;
+  icon?: string;
   action?: () => void;
   submenu?: MenuNode[];
   check?: boolean;
@@ -71,6 +72,15 @@ const ICONS: Record<string, string> = {
   database: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
   terminal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>',
   root: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  m_app: '<svg width="14" height="14" viewBox="0 0 24 24" fill="#12b76a"><rect x="3" y="3" width="18" height="18" rx="4"/></svg>',
+  m_www: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.2 2.6 2.2 13.4 0 16M12 4c-2.2 2.6-2.2 13.4 0 16"/></svg>',
+  m_quick: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/></svg>',
+  m_tools: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><path d="M14 6a4 4 0 1 0 4 4l-9 9-4-4z"/></svg>',
+  m_server: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><rect x="3" y="5" width="18" height="6" rx="2"/><rect x="3" y="13" width="18" height="6" rx="2"/></svg>',
+  m_db: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6"/></svg>',
+  m_code: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg>',
+  m_stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#1a73e8" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+  m_prefs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
 };
 
 function icon(name: string): HTMLSpanElement {
@@ -372,6 +382,13 @@ function buildMenu(nodes: MenuNode[], nested = false): HTMLElement {
     check.textContent = node.check ? "✓" : "";
     item.appendChild(check);
 
+    if (node.icon) {
+      const ico = document.createElement("span");
+      ico.className = "mico";
+      ico.innerHTML = ICONS[node.icon] ?? "";
+      item.appendChild(ico);
+    }
+
     const label = document.createElement("span");
     label.className = "label";
     label.textContent = node.label;
@@ -436,12 +453,14 @@ function menuNodes(): MenuNode[] {
   return [
     {
       label: "Larasan",
+      icon: "m_app",
       submenu: [
         { label: "About Larasan", action: () => banner(`Larasan 0.1.0\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
       ],
     },
     {
       label: "www",
+      icon: "m_www",
       submenu: [
         ...sites.map<MenuNode>((site) => ({ label: site.name, action: () => void call("open_url", { url: site.url }) })),
         { separator: true, label: "" },
@@ -450,6 +469,7 @@ function menuNodes(): MenuNode[] {
     },
     {
       label: "Quick app",
+      icon: "m_quick",
       submenu: [
         { label: "Blank project", action: () => void openQuickApp("blank", "Blank project") },
         { label: "Laravel", action: () => void openQuickApp("laravel", "Laravel") },
@@ -458,20 +478,23 @@ function menuNodes(): MenuNode[] {
     },
     {
       label: "Tools",
+      icon: "m_tools",
       submenu: [
         { label: "Quick add components", action: () => void openPanel("Quick add", (body) => { body.textContent = "Install components from the Components panel."; }) },
         { label: "Log", action: () => void openLog() },
-        { label: "Preferences...", action: openSettings },
+        { label: "Preferences...", icon: "m_prefs", action: openSettings },
       ],
     },
     { separator: true, label: "" },
     {
       label: webLabel,
+      icon: "m_server",
       check: (snapshot?.services ?? []).some((service) => service.id === webServer && service.running),
       submenu: serviceMenu(webServer),
     },
     {
       label: "MySQL",
+      icon: "m_db",
       check: (snapshot?.services ?? []).some((service) => service.id === "mysql" && service.running),
       submenu: [
         ...serviceMenu("mysql"),
@@ -493,11 +516,13 @@ function menuNodes(): MenuNode[] {
     },
     {
       label: "PostgreSQL",
+      icon: "m_db",
       check: (snapshot?.services ?? []).some((service) => service.id === "postgres" && service.running),
       submenu: serviceMenu("postgres"),
     },
     {
       label: "PHP",
+      icon: "m_code",
       submenu: [
         { label: "Version", submenu: versionSubmenu("php") },
         { label: "Extensions", action: () => void openExtensions() },
@@ -507,10 +532,10 @@ function menuNodes(): MenuNode[] {
     },
     { separator: true, label: "" },
     anyRunning
-      ? { label: "Stop", action: async () => { await call("stop_all"); await refresh(); } }
-      : { label: "Start", action: async () => { await call("start_all"); await refresh(); } },
+      ? { label: "Stop", icon: "m_stop", action: async () => { await call("stop_all"); await refresh(); } }
+      : { label: "Start", icon: "m_stop", action: async () => { await call("start_all"); await refresh(); } },
     { separator: true, label: "" },
-    { label: "Preferences...", action: openSettings },
+    { label: "Preferences...", icon: "m_prefs", action: openSettings },
   ];
 }
 
@@ -594,7 +619,9 @@ function wire(): void {
   });
 
   el("panel-close").addEventListener("click", closePanel);
-  el("btn-help").addEventListener("click", () => banner("Larasan manages a web server, PHP and databases in a single portable folder."));
+  const aboutText = "Larasan manages a web server, PHP and databases in a single portable folder.";
+  el("btn-help").addEventListener("click", () => banner(aboutText));
+  el("btn-question").addEventListener("click", () => banner(aboutText));
   el("btn-preferences").addEventListener("click", openSettings);
 
   el("btn-toggle").addEventListener("click", async () => {
