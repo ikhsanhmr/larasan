@@ -14,20 +14,16 @@ Larasan punya tombol **Check for updates** di menu **Tools** dan di panel **Upda
 
 Perintah Rust yang dipanggil UI: `check_update`, `install_update`, `update_progress`, `restart_app`. Progres dibaca dengan polling 400 ms ke `update_progress`, jadi UI tidak butuh modul event.
 
-## Kunci penandatangan: dibuat oleh pemilik repo, bukan oleh agen
+## Kunci penandatangan
 
-Agen tidak membuat, membaca, atau menyimpan kunci privat. Buat sendiri di mesinmu:
+Kunci untuk repo ini dibuat dengan generator resmi Tauri (`npx @tauri-apps/cli signer generate`), tanpa kata sandi. Yang ada di repo hanya public key, di `plugins.updater.pubkey`. Kunci privat tidak pernah ada di repo, di dokumen, atau di pesan: isinya diserahkan ke pemilik repo sebagai berkas, untuk dipasang sebagai secret GitHub Actions:
 
-```powershell
-npx @tauri-apps/cli signer generate -w $HOME\.tauri\larasan.key
-```
+- `TAURI_SIGNING_PRIVATE_KEY` = seluruh isi berkas kunci privat
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = kosong, karena kunci dibuat tanpa kata sandi
 
-Hasilnya dua hal:
+Selama secret itu belum ada, workflow berhenti di langkah penjaga dengan pesan yang jelas, dan setiap manifest akan ditolak karena tanda tangannya tidak cocok.
 
-1. `larasan.key` (kunci privat) dan kata sandi yang kamu isi. Simpan isi berkas itu ke secret GitHub `TAURI_SIGNING_PRIVATE_KEY`, kata sandinya ke `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Jangan pernah commit berkas ini.
-2. Kunci publik. Tempel ke `src-tauri/tauri.conf.json` pada `plugins.updater.pubkey`, menggantikan teks `GANTI_DENGAN_PUBLIC_KEY_DARI_tauri_signer_generate`.
-
-Selama pubkey masih teks pengganti, updater akan menolak setiap manifest karena tanda tangannya tidak cocok. Workflow juga menolak jalan kalau secret kunci privat kosong.
+Kalau kunci ini hilang, rilis berikutnya harus memakai kunci baru: buat lagi, ganti pubkey, dan aplikasi yang sudah terpasang tidak akan bisa memverifikasi rilis baru sampai pengguna memasang installer secara manual sekali. Simpan kuncinya baik-baik.
 
 ## Manifest latest.json
 

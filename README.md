@@ -52,7 +52,7 @@ Larasan bisa memeriksa dan memasang versi baru sendiri. Buka menu **Tools > Chec
 
 Ada satu syarat penting: **updater tidak bisa membaca rilis dari repo privat**. GitHub hanya mengizinkan unduhan aset rilis privat dengan kredensial, jadi aplikasi akan menerima 404. Selama repo ini privat, tombol Update akan melaporkan galat dan tidak memasang apa pun. Pilihannya: jadikan repo publik (lisensinya MIT, tidak ada rahasia di dalamnya), atau pakai repo rilis terpisah yang publik. Rincian dan langkahnya ada di `docs/UPDATE.md`.
 
-Kunci penandatangan updater dibuat oleh pemilik repo, bukan disimpan di repo ini. Cara membuatnya, menaruhnya di secret CI, dan menempel public key ke `tauri.conf.json` juga ada di `docs/UPDATE.md`.
+Kunci penandatangan updater sudah dibuat untuk repo ini dengan generator resmi Tauri, tanpa kata sandi. Yang ada di repo hanya public key di `tauri.conf.json`; kunci privatnya disimpan sebagai secret GitHub `TAURI_SIGNING_PRIVATE_KEY`, tidak pernah di repo. Rinciannya di `docs/UPDATE.md`.
 
 ## Yang sudah jalan dan yang belum
 
