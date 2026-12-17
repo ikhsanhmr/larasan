@@ -1,0 +1,128 @@
+//! Pemeriksaan port dan pencarian pemilik port.
+
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// True kalau port bisa di-bind di 127.0.0.1 (artinya belum dipakai).
+pub fn is_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// True kalau ada yang menerima koneksi di port tersebut.
+pub fn is_listening(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+pub fn wait_until_listening(port: u16, timeout: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if is_listening(port) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    false
+}
+
+pub fn wait_until_free(port: u16, timeout: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if is_free(port) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    false
+}
+
+/// PID pemilik port, kalau bisa diketahui. Dipakai untuk pesan error yang
+/// berguna ("port 3306 dipakai PID 1234"), bukan untuk menghentikan proses
+/// orang lain tanpa izin.
+pub fn port_owner(port: u16) -> Option<u32> {
+    let text = listen_table()?;
+    parse_owner(&text, port)
+}
+
+fn listen_table() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("netstat");
+        cmd.args(["-ano", "-p", "tcp"]);
+        crate::platform::hide_console(&mut cmd);
+        let out = cmd.output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("ss");
+        cmd.args(["-ltnp"]);
+        let out = cmd.output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    }
+}
+
+/// Membaca tabel socket dari `netstat -ano` (Windows) atau `ss -ltnp` (Linux).
+pub fn parse_owner(text: &str, port: u16) -> Option<u32> {
+    let suffix = format!(":{port}");
+    let wildcard = format!(":{port}*");
+    for line in text.lines() {
+        let has_port = line
+            .split_whitespace()
+            .any(|token| token.ends_with(&suffix) || token.ends_with(&wildcard));
+        if !has_port {
+            continue;
+        }
+        if let Some(idx) = line.find("pid=") {
+            let digits: String = line[idx + 4..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(pid) = digits.parse::<u32>() {
+                return Some(pid);
+            }
+        }
+        if let Some(last) = line.split_whitespace().last() {
+            if let Ok(pid) = last.parse::<u32>() {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_yang_dipakai_tidak_dianggap_bebas() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        assert!(!is_free(port));
+        assert!(is_listening(port));
+    }
+
+    #[test]
+    fn port_yang_baru_dilepas_jadi_bebas() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        assert!(wait_until_free(port, Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn parse_owner_netstat_windows() {
+        let text = "Active Connections\n\n  Proto  Local Address          Foreign Address        State           PID\n  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       4321\n  TCP    127.0.0.1:5432         0.0.0.0:0              LISTENING       998\n";
+        assert_eq!(parse_owner(text, 8080), Some(4321));
+        assert_eq!(parse_owner(text, 5432), Some(998));
+        assert_eq!(parse_owner(text, 9999), None);
+    }
+
+    #[test]
+    fn parse_owner_ss_linux() {
+        let text = "State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0      511          0.0.0.0:8080      0.0.0.0:*     users:((\"nginx\",pid=1234,fd=6))\n";
+        assert_eq!(parse_owner(text, 8080), Some(1234));
+    }
+}
