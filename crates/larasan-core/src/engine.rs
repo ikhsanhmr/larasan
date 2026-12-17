@@ -428,6 +428,43 @@ impl Larasan {
         self.sync_sites()
     }
 
+    /// Menyimpan pengaturan baru dan menyiapkan ulang service serta vhost.
+    pub fn apply_settings(&mut self, settings: Settings) -> Result<()> {
+        if settings.tld.trim().is_empty() {
+            return Err(Error::config("TLD tidak boleh kosong"));
+        }
+        if settings.tld.contains('.') || settings.tld.contains(' ') {
+            return Err(Error::config(
+                "TLD hanya boleh satu kata tanpa titik, misalnya 'test'".to_string(),
+            ));
+        }
+        if settings.backup_keep == 0 {
+            return Err(Error::config("jumlah backup yang disimpan minimal 1"));
+        }
+        if settings.http_port == settings.https_port {
+            return Err(Error::config(
+                "port HTTP dan HTTPS tidak boleh sama".to_string(),
+            ));
+        }
+        if settings.web_server != "apache" && settings.web_server != "nginx" {
+            return Err(Error::config(format!(
+                "web server tidak dikenal: {}",
+                settings.web_server
+            )));
+        }
+        self.state.settings = settings;
+        self.hosts_path = self
+            .state
+            .settings
+            .hosts_path
+            .clone()
+            .unwrap_or_else(platform::default_hosts_path);
+        self.save()?;
+        self.rebuild_specs();
+        self.sync_sites()?;
+        Ok(())
+    }
+
     pub fn set_web_server(&mut self, id: &str) -> Result<()> {
         if id != "apache" && id != "nginx" {
             return Err(Error::config(format!("web server tidak dikenal: {id}")));

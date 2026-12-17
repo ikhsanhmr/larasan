@@ -33,7 +33,7 @@ pub fn run() -> Result<(), String> {
                 tray = tray.icon(icon.clone());
             }
 
-            tray.on_menu_event(|app_handle, event| match event.id().as_ref() {
+            tray.on_menu_event(|app_handle, event| match event.id.as_ref() {
                 "start_all" => {
                     let state = app_handle.state::<AppState>();
                     let _ = state.with(|core| Ok(core.start_all()));
