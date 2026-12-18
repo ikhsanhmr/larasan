@@ -3744,6 +3744,51 @@ function openProfiles(): void {
         const stop = actionButton("Stop profile", () => {
           stop.disabled = true;
           void (async () => {
+            // Tidak ada yang dihentikan tanpa konfirmasi: stop_profile hanya
+            // menyentuh layanan yang tercantum di profil ini, jadi nama profil
+            // dan daftar layanannya disebut lebih dulu, termasuk layanan yang
+            // juga dipakai profil lain yang sedang berjalan.
+            const shared = profile.services.filter((id) =>
+              profiles.some(
+                (other) =>
+                  other.name !== profile.name &&
+                  profileRunning(other) &&
+                  other.services.includes(id),
+              ),
+            );
+            const others = profiles
+              .filter(
+                (other) =>
+                  other.name !== profile.name &&
+                  profileRunning(other) &&
+                  other.services.some((id) => profile.services.includes(id)),
+              )
+              .map((other) => other.name);
+            const lines = [`Stopping ${profile.name} stops: ${profile.services.join(", ")}.`];
+            if (shared.length > 0) {
+              lines.push(
+                `${shared.join(", ")} ${shared.length === 1 ? "is" : "are"} also used by ${others.join(", ")}, so ${shared.length === 1 ? "it" : "they"} will stop too.`,
+              );
+            }
+            const answer = await askForm(
+              `Stop profile ${profile.name}`,
+              [
+                {
+                  key: "name",
+                  label: `Type ${profile.name} to confirm`,
+                  hint: lines.join(" "),
+                  validate: (raw) =>
+                    raw.trim() === profile.name
+                      ? null
+                      : `Type ${profile.name} exactly to confirm.`,
+                },
+              ],
+              "Stop profile",
+            );
+            if (answer === null) {
+              stop.disabled = false;
+              return;
+            }
             try {
               const report = await call<ActionReport>("stop_profile", { name: profile.name });
               const text = reportText(report);

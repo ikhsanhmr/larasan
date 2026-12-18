@@ -631,13 +631,51 @@ const openPath = async (doc, labels) => {
     !!spStop, spRow ? [...spRow.querySelectorAll(".link-btn")].map((b) => b.textContent).join(",") : "baris tidak ada");
   if (spStop) {
     spStop.click();
+    await wait(400);
+  }
+  const spDialog = spDoc.getElementById("dialog");
+  const spTitle = spDoc.getElementById("dialog-title").textContent;
+  const spHint = spDoc.querySelector("#dialog-body .panel-note")?.textContent ?? "";
+  const spCallsBefore = stopProfileFrame.contentWindow.__CALLS__
+    .filter((call) => call.cmd === "stop_profile").length;
+  ok("profil: Stop profile minta konfirmasi dulu, menyebut profil dan layanannya",
+    spDialog.open === true && spTitle === "Stop profile Web klasik" &&
+      spHint.includes("Stopping Web klasik stops: apache, php, mysql") &&
+      spCallsBefore === 0,
+    spTitle + " / " + spHint.slice(0, 80) + " / panggilan=" + spCallsBefore);
+  const spInput = spDoc.querySelector("#dialog-body input");
+  if (spInput) {
+    spInput.value = "Web klasik";
+    spInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(150);
+    spDoc.getElementById("dialog-form").requestSubmit();
     await wait(500);
   }
   const stopProfileCall = stopProfileFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "stop_profile").pop();
-  ok("profil: Stop profile memanggil stop_profile dengan nama profilnya",
+  ok("profil: sesudah dikonfirmasi, stop_profile dipanggil dengan nama profilnya",
     !!stopProfileCall && stopProfileCall.args.name === "Web klasik",
     JSON.stringify(stopProfileCall && stopProfileCall.args));
   stopProfileFrame.remove();
+
+  // Layanan yang dipakai bersama profil lain yang sedang berjalan disebut di
+  // konfirmasi, karena stop_profile akan menghentikannya juga.
+  const shareFrame = await frame("mysql=1");
+  const shDoc = shareFrame.contentWindow.document;
+  await openPath(shDoc, ["Tools", "Profiles", "Profile details..."]);
+  const shRow = [...shDoc.querySelectorAll("#panel-body .setup-row")]
+    .find((row) => row.textContent.includes("Minimal"));
+  const shStop = [...(shRow?.querySelectorAll(".link-btn") ?? [])]
+    .find((b) => b.textContent === "Stop profile");
+  if (shStop) {
+    shStop.click();
+    await wait(400);
+  }
+  const shHint = shDoc.querySelector("#dialog-body .panel-note")?.textContent ?? "";
+  ok("profil: konfirmasi menyebut layanan yang dipakai profil lain yang berjalan",
+    shHint.includes("Stopping Minimal stops: mysql") &&
+      shHint.includes("also used by Web klasik") && shHint.includes("will stop too"),
+    shHint.slice(0, 140));
+  shareFrame.remove();
 
   const noStopFrame = await frame("norun=1");
   const nsDoc = noStopFrame.contentWindow.document;
@@ -1363,8 +1401,12 @@ const openPath = async (doc, labels) => {
     "lencana=" + nullFrame.contentWindow.document.querySelectorAll("#site-list .site-badge-warn").length);
   nullFrame.remove();
 
-  const masalahFrame = await frame("phpproblem=1");
-  const phpDoc = masalahFrame.contentWindow.document;
+  // Frame dengan batas waktu: kalau halamannya tidak siap, pemeriksaan di
+  // bawah melaporkan kegagalan, bukan diam-diam dilewati.
+  const masalahFrame = await Promise.race([frame("phpproblem=1"), wait(6000).then(() => null)]);
+  ok("php_masalah: halaman dengan situs bermasalah siap diperiksa",
+    !!masalahFrame, masalahFrame ? "siap" : "frame tidak siap dalam 6 detik");
+  const phpDoc = masalahFrame ? masalahFrame.contentWindow.document : document.createElement("div");
   await wait(700);
   const warnRows = [...phpDoc.querySelectorAll("#site-list .site-row")].filter((row) =>
     row.querySelector(".site-badge-warn"));
@@ -1406,7 +1448,7 @@ const openPath = async (doc, labels) => {
   ok("php_masalah: situs sehat di daftar yang sama tetap tanpa lencana",
     !!healthyRow && !healthyRow.querySelector(".site-badge-warn"),
     healthyRow ? "blog tanpa lencana" : "baris blog tidak ada");
-  masalahFrame.remove();
+  if (masalahFrame) { masalahFrame.remove(); }
 
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {
@@ -1459,7 +1501,11 @@ server.listen(port, "127.0.0.1", () => {
     "--disable-gpu",
     "--hide-scrollbars",
     "--window-size=1024,700",
-    "--virtual-time-budget=90000",
+    // Anggaran waktu maya harus cukup untuk seluruh pemeriksaan. Nilai lama
+    // 90000 habis sebelum bagian terakhir, dan bagian yang belum sempat jalan
+    // hilang tanpa galat: hasilnya tampak lulus padahal beberapa pemeriksaan
+    // tidak pernah dijalankan.
+    "--virtual-time-budget=240000",
     "--dump-dom",
     `http://127.0.0.1:${port}/index.html`,
   ]);
