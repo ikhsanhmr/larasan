@@ -198,6 +198,12 @@
       }
       if (cmd === "stop_service") return null;
       if (cmd === "open_url") return null;
+      if (cmd === "autostart") return PARAMS.get("autostart") !== "off";
+      if (cmd === "set_autostart") return args.enabled === true;
+      if (cmd === "open_sqlsan") {
+        if (PARAMS.get("sqlsanfail") === "1") throw "SQLsan is not installed. Install it from sqlsan.example, then try again.";
+        return null;
+      }
       if (cmd === "port_report") return [
         { port: 80, free: false, state: "in-use" },
         { port: 443, free: true, state: "free" },
