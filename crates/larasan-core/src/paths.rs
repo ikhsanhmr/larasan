@@ -22,22 +22,55 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| Error::config(format!("{} has no parent folder", path.display())))?;
-    let mut name = path
+    let name = path
         .file_name()
         .map(|n| n.to_os_string())
         .unwrap_or_default();
-    let urut = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    name.push(format!(".larasan-{}-{urut}.tmp", std::process::id()));
-    let temp = dir.join(name);
-
-    let hasil = (|| -> Result<()> {
+    // N-23: nama sementara bisa bentrok dengan sisa proses yang dibunuh
+    // sebelum rename, terutama karena PID bisa dipakai ulang. Coba beberapa
+    // nama, dan laporkan galat atas nama berkas sementara yang benar-benar
+    // bentrok, bukan nama tujuan.
+    let mut berkas = None;
+    let mut last_error = None;
+    for _ in 0..3 {
+        let urut = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut nama = name.clone();
+        nama.push(format!(".larasan-{}-{urut}.tmp", std::process::id()));
+        let calon = dir.join(nama);
         // create_new, bukan create: symlink yang ditanam di nama berkas
         // sementara tidak boleh diikuti dan ditulisi.
-        let mut file = std::fs::OpenOptions::new()
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temp)
-            .map_err(|e| Error::io(path, e))?;
+            .open(&calon)
+        {
+            Ok(file) => {
+                berkas = Some((file, calon));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Sisa berkas sementara milik kita sendiri: buang lalu coba
+                // nama berikutnya.
+                let _ = std::fs::remove_file(&calon);
+                last_error = Some(Error::io(&calon, err));
+            }
+            Err(err) => {
+                last_error = Some(Error::io(&calon, err));
+                break;
+            }
+        }
+    }
+    let Some((file, temp)) = berkas else {
+        return Err(last_error.unwrap_or_else(|| {
+            Error::config(format!(
+                "could not create a temporary file next to {}",
+                path.display()
+            ))
+        }));
+    };
+
+    let hasil = (|| -> Result<()> {
+        let mut file = file;
         file.write_all(contents).map_err(|e| Error::io(path, e))?;
         file.sync_all().map_err(|e| Error::io(path, e))?;
         drop(file);

@@ -728,4 +728,27 @@ mod tests {
             "berkas vhost situs yang hilang harus dihapus"
         );
     }
+
+    #[test]
+    fn port_berubah_menandai_berubah_dan_isi_berkas_diperbarui() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let sites = vec![site_uji("blog")];
+
+        let mut settings = Settings::default();
+        settings.http_port = 80;
+        let (_, pertama) = write_vhosts(&sites, &settings, &layout).expect("awal");
+        assert!(pertama);
+
+        settings.http_port = 8080;
+        let (_, kedua) = write_vhosts(&sites, &settings, &layout).expect("port baru");
+        assert!(kedua, "port berubah berarti konfigurasi berubah");
+        let isi =
+            std::fs::read_to_string(layout.vhost_dir().join("apache-blog.conf")).expect("baca");
+        assert!(
+            isi.contains("8080"),
+            "berkas harus memuat port baru, isinya: {isi}"
+        );
+    }
 }
