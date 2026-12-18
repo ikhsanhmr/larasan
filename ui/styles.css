@@ -55,7 +55,7 @@
   --help-accent: #c81e4a;
   /* Lebar isi halaman dan panel: keduanya memakai batas yang sama supaya
      daftar situs dan panel yang dibuka di atasnya sejajar. */
-  --page-max: 1240px;
+  --page-max: 1800px;
   --focus: #1a73e8;
 
   --banner-info-bg: #eef4fb;
@@ -1215,4 +1215,34 @@ select:focus-visible,
 @media (max-width: 900px) {
   .dashboard { padding: 8px 16px 16px; }
   .site-search input { width: 150px; }
+}
+
+
+/* --------------------------------------------------- tata letak lebar
+   Dulu isi dibatasi 1240 px, jadi jendela 1440 menyisakan pita 100 px di
+   kiri dan kanan dan jendela 1920 menyisakan 340 px (35 persen). Batas
+   dinaikkan ke 1800 px, dan pada jendela lebar daftar situs serta Services
+   ditaruh berdampingan supaya keduanya terlihat tanpa menggulir. */
+@media (min-width: 1200px) {
+  .dashboard {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(340px, 460px);
+    grid-template-areas:
+      "head head"
+      "sites services";
+    align-content: start;
+    column-gap: 28px;
+  }
+  .page-head { grid-area: head; }
+  .sites-block { grid-area: sites; }
+  .services-block { grid-area: services; }
+}
+
+/* Di jendela sempit (di bawah 1200 px) daftar situs yang panjang menenggelamkan
+   blok Services ke bawah lipatan. Ringkasan layanan ditaruh di atas daftar
+   supaya tetap terlihat tanpa menggulir; judul halaman tetap paling atas. */
+@media (max-width: 1199px) {
+  .page-head { order: -2; }
+  .services-block { order: -1; }
+  .sites-block { order: 0; }
 }
