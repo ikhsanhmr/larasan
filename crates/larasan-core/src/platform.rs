@@ -392,7 +392,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         for name in ["a&calc.exe", "a|b", "a>b", "a<b", "a^b", "a%PATH%"] {
             let sub = dir.path().join(name);
-            std::fs::create_dir_all(&sub).expect("mkdir");
+            // Di Windows nama seperti ini sudah ditolak sistem berkas
+            // (ERROR_INVALID_NAME), jadi folder tidak bisa dibuat. Itu juga
+            // hasil yang diharapkan: nama yang tidak bisa dipakai tidak boleh
+            // diteruskan ke shell.
+            if std::fs::create_dir_all(&sub).is_err() {
+                continue;
+            }
             assert!(
                 validate_terminal_dir(&sub).is_err(),
                 "{name:?} harus ditolak"

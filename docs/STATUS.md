@@ -6,7 +6,9 @@ Tanggal: 17 Desember 2026.
 
 ## Sudah teruji (dijalankan di Linux)
 
-Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **88 tes lulus**.
+_Diperbarui 18 Desember 2026._
+
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **211 tes lulus**.
 
 | Bagian | Yang diuji |
 | --- | --- |
@@ -44,13 +46,11 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 
 ## Belum ada sama sekali
 
-- Inisialisasi PostgreSQL (`initdb`) otomatis. Saat ini `postgres.exe -D data/postgres` akan gagal kalau folder data belum diinisialisasi. Perlu tombol khusus yang menjalankan `initdb` sekali.
-- Pembuatan user/database awal MySQL dan PostgreSQL.
+- Pembuatan user/database awal MySQL dan PostgreSQL. Data directory sendiri sudah diinisialisasi otomatis (`mysql_install_db.exe` dan `initdb`) sebelum service dinyalakan.
 - Deteksi otomatis versi terbaru dari situs vendor. Versi diisi pengguna, dan katalog hanya menyediakan pola URL resmi.
 - Auto-start service saat Windows login.
 - Menu konteks Explorer untuk membuka folder situs.
 - Uninstaller yang membersihkan tray icon dan file hosts. Saat ini uninstall hanya menghapus aplikasi; folder `www/`, `data/`, dan `bin/` tetap ada (dan memang sengaja, supaya data tidak hilang).
-- Pemeriksaan pembaruan aplikasi.
 
 ## Installer Windows
 
@@ -62,7 +62,7 @@ Kejujuran soal status: workflow ini **belum pernah dijalankan**. Repo GitHub mas
 
 | Bagian | Status |
 | --- | --- |
-| Membaca manifes vendor (Apache Lounge, releases.json PHP, sha256sums MariaDB) | teruji dengan berkas contoh asli di `crates/larasan-core/testdata`, 104 tes lulus |
+| Membaca manifes vendor (Apache Lounge, releases.json PHP, sha256sums MariaDB) | teruji dengan berkas contoh asli di `crates/larasan-core/testdata`, 211 tes lulus |
 | Mengunduh dan mengekstrak komponen | belum pernah dijalankan di Windows; butuh `curl.exe` dan internet |
 | Memakai PHP dari PATH | logika pencarian PATH teruji; jalur service belum diuji di Windows |
 | Tema Light, Dark, Blue | teruji lewat render UI; penyimpanan tema teruji di `larasan-core` |

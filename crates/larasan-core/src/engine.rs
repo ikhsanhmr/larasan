@@ -220,6 +220,9 @@ impl Larasan {
                         .arg("-f")
                         .arg(conf.to_string_lossy().to_string())
                         .port(settings.http_port)
+                        // B-11: httpd.conf selalu menulis Listen di port HTTPS,
+                        // jadi port itu juga diikat dan harus diperiksa bebas.
+                        .port(settings.https_port)
                         .ready_port(settings.http_port, 15),
                 ),
                 _ => None,
@@ -238,8 +241,11 @@ impl Larasan {
         let system_php = settings.system_php_dir.as_ref().and_then(|dir| {
             match crate::bootstrap::validate_system_php_dir(dir, self.layout.root()) {
                 Ok(path) => Some(path.join("php-cgi.exe")),
-                Err(_) => {
-                    notes.push("system PHP folder is not usable".to_string());
+                Err(err) => {
+                    notes.push(format!(
+                        "system PHP folder {} is not usable: {err}",
+                        dir.display()
+                    ));
                     None
                 }
             }
@@ -842,6 +848,14 @@ impl Larasan {
         // tidak berbeda pendapat. Huruf kecil, angka, tanda hubung, tanpa
         // titik, tidak diakhiri tanda hubung.
         settings.tld = validate_tld(&settings.tld)?;
+        // Folder PHP sistem yang tidak bisa dipakai ditolak di sini, bukan
+        // disimpan lalu gagal saat PHP dinyalakan.
+        if let Some(dir) = settings.system_php_dir.clone() {
+            settings.system_php_dir = Some(crate::bootstrap::validate_system_php_dir(
+                &dir,
+                self.layout.root(),
+            )?);
+        }
         if settings.backup_keep == 0 {
             return Err(Error::config("keep at least 1 backup"));
         }
@@ -1224,6 +1238,11 @@ impl Larasan {
     fn ensure_nginx_conf(&self) -> Result<PathBuf> {
         let dir = self.layout.etc().join("nginx");
         std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+        // B-08: nginx.conf dan vhost meng-include berkas lain (mime.types,
+        // fastcgi_params). Berkas itu harus ada di etc/nginx sebelum nginx
+        // dijalankan, kalau tidak nginx menolak start saat parse konfigurasi.
+        self.copy_nginx_support_files(&dir)?;
+
         let target = dir.join("nginx.conf");
         if target.exists() {
             return Ok(target);
@@ -1235,6 +1254,28 @@ impl Larasan {
         let patched = vhost::patch_nginx_conf(&text, &self.state.settings, &self.layout);
         std::fs::write(&target, patched).map_err(|e| Error::io(&target, e))?;
         Ok(target)
+    }
+
+    /// Menyalin berkas pendukung nginx dari paket ke etc/nginx. Berkas yang
+    /// sudah ada tidak ditimpa, supaya suntingan pengguna bertahan.
+    fn copy_nginx_support_files(&self, dir: &std::path::Path) -> Result<()> {
+        for name in [
+            "mime.types",
+            "fastcgi_params",
+            "fastcgi.conf",
+            "scgi_params",
+            "uwsgi_params",
+        ] {
+            let target = dir.join(name);
+            if target.exists() {
+                continue;
+            }
+            let Some(source) = self.component_exe("nginx", &format!("conf/{name}")) else {
+                continue;
+            };
+            std::fs::copy(&source, &target).map_err(|e| Error::io(&target, e))?;
+        }
+        Ok(())
     }
 
     pub fn php_ini_path(&self) -> PathBuf {
@@ -1745,17 +1786,32 @@ mod tests {
     fn tema_dan_php_sistem_tersimpan_setelah_dibuka_ulang() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut engine = engine_di(dir.path());
+        // Folder PHP sistem harus benar-benar berisi php.exe dan php-cgi.exe,
+        // dan harus di luar folder Larasan; nilai yang tidak bisa dipakai
+        // sekarang ditolak saat menyimpan.
+        let luar = tempfile::tempdir().expect("tempdir php");
+        let php_dir = luar.path().join("php83");
+        std::fs::create_dir_all(&php_dir).expect("folder php");
+        for program in ["php", "php-cgi"] {
+            std::fs::write(php_dir.join(crate::platform::exe_name(program)), "stub").expect("exe");
+        }
+
         let mut settings = engine.settings();
         settings.theme = "dark".to_string();
-        settings.system_php_dir = Some(std::path::PathBuf::from("C:\\php83"));
+        settings.system_php_dir = Some(php_dir.clone());
         engine.apply_settings(settings).expect("apply");
 
         let reopened = Larasan::open(Layout::new(dir.path())).expect("reopen");
         assert_eq!(reopened.settings().theme, "dark");
-        assert_eq!(
-            reopened.settings().system_php_dir,
-            Some(std::path::PathBuf::from("C:\\php83"))
-        );
+        assert_eq!(reopened.settings().system_php_dir, Some(php_dir.clone()));
+
+        // Folder yang tidak berisi php-cgi.exe ditolak, bukan disimpan.
+        let mut buruk = reopened.settings();
+        let kosong = luar.path().join("bukan-php");
+        std::fs::create_dir_all(&kosong).expect("folder");
+        buruk.system_php_dir = Some(kosong);
+        let mut engine = Larasan::open(Layout::new(dir.path())).expect("buka lagi");
+        assert!(engine.apply_settings(buruk).is_err());
     }
 
     #[test]

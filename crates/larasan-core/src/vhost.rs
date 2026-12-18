@@ -238,8 +238,6 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
     }
     let root = layout.config_path(&site.root);
     let logs = layout.config_path(&layout.logs());
-    // Berkas fastcgi_params dikirim bersama nginx, di folder conf.
-    let fastcgi_params = layout.etc().join("nginx").join("fastcgi_params");
     let mut out = String::new();
     out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
     out.push_str("server {\n");
@@ -268,12 +266,9 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             settings.php_fastcgi_port
         ));
         out.push_str("        fastcgi_index index.php;\n");
-        // B-08: include relatif dicari dari prefix nginx, bukan dari folder
-        // conf, sehingga nginx menolak start. Pakai path absolut.
-        out.push_str(&format!(
-            "        include \"{}\";\n",
-            layout.config_path(&fastcgi_params)
-        ));
+        // B-08: fastcgi_params disalin ke etc/nginx oleh engine, dan include
+        // relatif diselesaikan terhadap folder nginx.conf.
+        out.push_str("        include fastcgi_params;\n");
         out.push_str("        try_files $fastcgi_script_name =404;\n");
         out.push_str("        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n");
         out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
@@ -306,10 +301,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             ));
             // B-08: include relatif dicari dari prefix nginx, bukan dari folder
             // conf, sehingga nginx menolak start. Pakai path absolut.
-            out.push_str(&format!(
-                "        include \"{}\";\n",
-                layout.config_path(&fastcgi_params)
-            ));
+            out.push_str("        include fastcgi_params;\n");
             out.push_str(
                 "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
             );
