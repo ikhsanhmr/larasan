@@ -1271,6 +1271,13 @@ impl Larasan {
                 continue;
             }
             let Some(source) = self.component_exe("nginx", &format!("conf/{name}")) else {
+                // N-26: mime.types dan fastcgi_params wajib ada; tanpa itu
+                // nginx gagal start dengan pesan yang jauh dari penyebabnya.
+                if name == "mime.types" || name == "fastcgi_params" {
+                    return Err(Error::process(format!(
+                        "the nginx package does not contain conf/{name}; reinstall the Nginx component"
+                    )));
+                }
                 continue;
             };
             std::fs::copy(&source, &target).map_err(|e| Error::io(&target, e))?;
