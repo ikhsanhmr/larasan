@@ -171,8 +171,6 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     }
     let root = layout.config_path(&site.root);
     let logs = layout.config_path(&layout.logs());
-    // Berkas fastcgi_params dikirim bersama nginx, di folder conf.
-    let fastcgi_params = layout.etc().join("nginx").join("fastcgi_params");
     let mut out = String::new();
     out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
     out.push_str(&format!("<VirtualHost *:{}>\n", settings.http_port));

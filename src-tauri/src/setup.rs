@@ -4,7 +4,7 @@
 //! Semua perintah di sini mengembalikan `Result<_, String>` seperti perintah
 //! lain, karena `larasan_core::Error` bukan tipe respons IPC Tauri.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -147,13 +147,18 @@ impl Fetcher for ProgressFetcher {
     }
 }
 
-fn system_php_dir() -> Option<String> {
+fn system_php_dir(app_root: &Path) -> Option<String> {
     std::env::var("PATH").ok().and_then(|path| {
-        bootstrap::find_in_path("php-cgi.exe", &path).map(|file| {
-            Path::new(&file)
+        bootstrap::find_in_path("php-cgi.exe", &path).and_then(|file| {
+            let dir = Path::new(&file)
                 .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(file));
+            // Tawaran hanya ditampilkan kalau foldernya benar-benar bisa
+            // dipakai sebagai PHP sistem.
+            bootstrap::validate_system_php_dir(&dir, app_root)
+                .ok()
                 .map(|dir| dir.to_string_lossy().to_string())
-                .unwrap_or(file)
         })
     })
 }
@@ -166,6 +171,7 @@ pub async fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
         progress: setup.0.clone(),
     };
 
+    let app_root = app_state.with(|core| Ok(core.layout().root().to_path_buf()))?;
     let missing = app_state.with(|core| Ok(core.missing_components()))?;
     let items = app_state.with(|core| {
         core.bootstrap_items(&fetcher)
@@ -175,13 +181,13 @@ pub async fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
         Ok(items) => PlanView {
             missing,
             items,
-            system_php: system_php_dir(),
+            system_php: system_php_dir(&app_root),
             error: None,
         },
         Err(err) => PlanView {
             missing,
             items: Vec::new(),
-            system_php: system_php_dir(),
+            system_php: system_php_dir(&app_root),
             error: Some(err),
         },
     })
@@ -283,8 +289,15 @@ pub async fn setup_progress(state: State<'_, SetupState>) -> Result<SetupView, S
 pub async fn setup_use_system_php(app: AppHandle, path: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.with(|core| {
+        // Path datang dari webview: validasi dulu di sisi Rust supaya folder
+        // yang tidak berisi php-cgi.exe tidak pernah tersimpan.
+        let validated = larasan_core::bootstrap::validate_system_php_dir(
+            std::path::Path::new(&path),
+            core.layout().root(),
+        )
+        .map_err(|err| err.to_string())?;
         let mut settings = core.settings();
-        settings.system_php_dir = Some(std::path::PathBuf::from(path));
+        settings.system_php_dir = Some(validated);
         core.apply_settings(settings).map_err(|err| err.to_string())
     })
 }

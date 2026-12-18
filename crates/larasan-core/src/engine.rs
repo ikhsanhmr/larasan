@@ -232,13 +232,19 @@ impl Larasan {
             )),
         }
 
-        let php_exe = self.component_exe("php", "php-cgi.exe").or_else(|| {
-            settings
-                .system_php_dir
-                .as_ref()
-                .map(|dir| dir.join("php-cgi.exe"))
-                .filter(|path| path.exists())
+        // Folder PHP sistem dari state.json lama ikut divalidasi: nilai yang
+        // tersimpan dari versi sebelumnya bisa saja menunjuk folder yang tidak
+        // berisi php-cgi.exe.
+        let system_php = settings.system_php_dir.as_ref().and_then(|dir| {
+            match crate::bootstrap::validate_system_php_dir(dir, self.layout.root()) {
+                Ok(path) => Some(path.join("php-cgi.exe")),
+                Err(_) => {
+                    notes.push("system PHP folder is not usable".to_string());
+                    None
+                }
+            }
         });
+        let php_exe = self.component_exe("php", "php-cgi.exe").or(system_php);
         match php_exe {
             Some(exe) => {
                 let ini = self
