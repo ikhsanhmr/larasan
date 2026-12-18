@@ -105,9 +105,9 @@ Semua yang dibutuhkan Larasan berada dalam satu folder. Pindahkan foldernya, dan
 ```
 larasan/
   larasan.exe
-  bin/        apache/ nginx/ php/ mariadb/ postgres/ node/ python/ composer/ mkcert/ ngrok/
+  bin/        apache/ nginx/ php/ mariadb/ node/ python/ composer/ mkcert/ ngrok/
   www/        satu subfolder = satu situs
-  data/       state.json, mysql/, postgres/, backups/, run/, secrets/
+  data/       state.json, mysql/, backups/, run/, secrets/
   etc/        vhosts/, apache/, nginx/, mysql/, certs/
   logs/       satu berkas per service
   tmp/
@@ -151,7 +151,7 @@ Menutup jendela hanya menyembunyikan aplikasi ke tray. Service tetap jalan sampa
 
 **Tahap 3**
 
-- PostgreSQL, Node.js, Python, Composer
+- Node.js, Python, Composer
 - Profil multi-stack, dengan menu Profil di UI
 - Backup database dengan rotasi berkas, dan Restore dari panel Database
 
@@ -163,6 +163,7 @@ Yang **belum** ada di UI walaupun kodenya ada di inti: ngrok (perintahnya ada, t
 - Checksum SHA-256 selalu diperiksa terhadap berkas checksum resmi vendor. Kalau vendor tidak menerbitkan checksum, Larasan menolak memasang dan meminta kamu mengisi checksum-nya. Larasan tidak menanam angka checksum karangan di dalam kode.
 - Tidak ada token atau sandi di repo. Kata sandi database dan token yang dibuat Larasan disimpan di `data/secrets/` di mesin kamu, bukan di repo.
 - Data database tidak pernah dihapus saat update, ganti versi, atau uninstall. Yang dihapus hanya berkas backup lama, sesuai jumlah simpan yang kamu atur.
+- Satu pengecualian: PostgreSQL tidak lagi dipakai Larasan, jadi sisa PostgreSQL dari versi lama dihapus. Folder `data/postgres` dan berkas `data/secrets/postgres-*.txt` dibersihkan **sekali** saat aplikasi dibuka, hasilnya dicatat di `logs/larasan.log` sebagai `sisa PostgreSQL dihapus: <jumlah berkas>, <ukuran>`. Tombol **Bersihkan sisa PostgreSQL** di Preferences menjalankannya lagi kapan saja. Kalau masih ada database PostgreSQL yang kamu butuhkan, salin dulu folder `data/postgres` sebelum membuka versi ini.
 
 ## Tes
 

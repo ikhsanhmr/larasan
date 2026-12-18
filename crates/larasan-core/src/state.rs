@@ -25,7 +25,6 @@ pub struct Settings {
     pub http_port: u16,
     pub https_port: u16,
     pub mysql_port: u16,
-    pub postgres_port: u16,
     pub php_fastcgi_port: u16,
     pub web_server: String,
     pub hosts_path: Option<PathBuf>,
@@ -50,7 +49,6 @@ impl Default for Settings {
             http_port: 80,
             https_port: 443,
             mysql_port: 3306,
-            postgres_port: 5432,
             php_fastcgi_port: 9000,
             web_server: "apache".to_string(),
             hosts_path: None,
@@ -590,6 +588,58 @@ mod tests {
         assert!(
             State::load(&path).is_err(),
             "state dari versi lebih baru tidak boleh dimuat sebagai state sekarang"
+        );
+    }
+
+    #[test]
+    fn state_lama_dengan_postgres_port_tetap_terbuka() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        // Bentuk berkas dari versi yang masih mengelola PostgreSQL: field
+        // postgres_port ada di dalam settings. Field yang tidak dikenal harus
+        // diabaikan, bukan membuat seluruh state ditolak.
+        let lama = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "settings": {
+                "tld": "test",
+                "http_port": 8080,
+                "https_port": 8443,
+                "mysql_port": 3307,
+                "postgres_port": 5433,
+                "php_fastcgi_port": 9001,
+                "web_server": "nginx",
+                "hosts_path": null,
+                "backup_keep": 5,
+                "autostart_on_launch": false,
+                "system_php_dir": null,
+                "theme": "dark"
+            },
+            "components": {},
+            "sites": {},
+            "profiles": {},
+            "desired_running": { "mysql": true, "postgres": true }
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&lama).unwrap()).expect("tulis");
+
+        let loaded = State::load(&path).expect("berkas pengaturan lama harus tetap terbuka");
+        assert_eq!(loaded.settings.http_port, 8080);
+        assert_eq!(loaded.settings.mysql_port, 3307);
+        assert_eq!(loaded.settings.php_fastcgi_port, 9001);
+        assert_eq!(loaded.settings.web_server, "nginx");
+        assert_eq!(loaded.settings.backup_keep, 5);
+        assert_eq!(loaded.settings.theme, "dark");
+        assert!(
+            loaded.load_notes.is_empty(),
+            "field yang tidak dikenal tidak boleh menjadi catatan galat: {:?}",
+            loaded.load_notes
+        );
+
+        // Saat disimpan ulang, field yang sudah tidak ada tidak ditulis lagi.
+        loaded.save(&path).expect("simpan ulang");
+        let isi = std::fs::read_to_string(&path).expect("baca");
+        assert!(
+            !isi.contains("postgres_port"),
+            "state baru tidak boleh lagi memuat postgres_port: {isi}"
         );
     }
 

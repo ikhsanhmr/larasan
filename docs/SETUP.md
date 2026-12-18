@@ -41,5 +41,5 @@ Tekan **Start**. Larasan menulis konfigurasi Apache, `php.ini`, dan `my.ini` ke 
 
 - Penyiapan butuh internet dan `curl.exe` (sudah ada di Windows 10/11 sejak 1803).
 - Di balik proxy perusahaan, `curl.exe` mungkin perlu variabel `HTTPS_PROXY`.
-- MariaDB dan PostgreSQL yang diunduh belum punya database selain bawaan. Larasan membuat database `larasan` dan user `larasan` saat service database pertama kali dinyalakan; kata sandinya ada di `data/secrets/` (lihat `docs/STATUS.md`).
+- MariaDB yang diunduh belum punya database selain bawaan. Larasan membuat database `larasan` dan user `larasan` saat service database pertama kali dinyalakan; kata sandinya ada di `data/secrets/` (lihat `docs/STATUS.md`).
 - Versi komponen diambil dari manifes saat panel dibuka, jadi bisa berubah kalau vendor merilis versi baru.

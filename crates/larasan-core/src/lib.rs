@@ -8,6 +8,7 @@ pub mod backup;
 pub mod bootstrap;
 pub mod catalog;
 pub mod checksum;
+pub mod cleanup;
 pub mod dbinit;
 pub mod download;
 pub mod engine;

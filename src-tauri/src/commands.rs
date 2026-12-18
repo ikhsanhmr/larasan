@@ -333,6 +333,16 @@ pub async fn hosts_preview(state: State<'_, AppState>) -> Result<String, String>
     state.with(|core| core.hosts_block_preview().map_err(error_text))
 }
 
+/// Membersihkan sisa PostgreSQL dari versi sebelumnya: folder `data/postgres`
+/// dan berkas `data/secrets/postgres-*.txt`. Pembersihan yang sama berjalan
+/// sekali saat aplikasi dibuka; perintah ini untuk tombol di Preferences.
+#[tauri::command]
+pub async fn clean_postgres_remnants(
+    state: State<'_, AppState>,
+) -> Result<larasan_core::cleanup::CleanupReport, String> {
+    state.with(|core| Ok(larasan_core::cleanup::bersihkan(core.layout())))
+}
+
 #[tauri::command]
 pub async fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| {

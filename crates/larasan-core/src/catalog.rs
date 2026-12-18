@@ -136,17 +136,6 @@ pub fn templates() -> Vec<ComponentTemplate> {
             "Official MariaDB archive. The checksum is published on the MariaDB release page.",
         ),
         template(
-            "postgres",
-            "PostgreSQL (binaries EDB)",
-            ComponentKind::Database,
-            "https://www.enterprisedb.com/download-postgresql-binaries",
-            "https://get.enterprisedb.com/postgresql/postgresql-{version}-1-windows-x64-binaries.zip",
-            None,
-            InstallKind::Zip,
-            Some("pgsql"),
-            "Official EDB binaries. The checksum is published on the EDB download page.",
-        ),
-        template(
             "node",
             "Node.js",
             ComponentKind::Runtime,

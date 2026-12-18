@@ -29,7 +29,6 @@ type Settings = {
   http_port: number;
   https_port: number;
   mysql_port: number;
-  postgres_port: number;
   php_fastcgi_port: number;
   web_server: string;
   hosts_path: string | null;
@@ -64,6 +63,17 @@ type DatabaseAccess = {
 };
 
 type ActionReport = { started: string[]; failed: string[]; skipped: string[]; notes: string[] };
+
+// Hasil perintah clean_postgres_remnants: apa yang dihapus, berapa banyak, dan
+// catatan apa pun yang membuat sebagian pembersihan tidak dikerjakan.
+type CleanupReport = {
+  removed: boolean;
+  files: number;
+  bytes: number;
+  paths: string[];
+  notes: string[];
+  message: string;
+};
 
 // Bentuk SyncReport dari engine. reload_skipped baru dikirim engine versi
 // berikutnya; kalau tidak ada, diperlakukan null (tidak ditebak dari snapshot).
@@ -119,7 +129,6 @@ const SERVICE_COMPONENT: Record<string, string> = {
   nginx: "nginx",
   php: "php",
   mysql: "mariadb",
-  postgres: "postgres",
   ngrok: "ngrok",
 };
 
@@ -622,7 +631,6 @@ type FieldKey =
   | "http_port"
   | "https_port"
   | "mysql_port"
-  | "postgres_port"
   | "php_fastcgi_port"
   | "backup_keep";
 
@@ -687,7 +695,6 @@ const SETTINGS_FIELDS: FieldSpec[] = [
   { key: "http_port", label: "Port HTTP", type: "number", validate: portError },
   { key: "https_port", label: "Port HTTPS", type: "number", validate: portError },
   { key: "mysql_port", label: "Port MySQL", type: "number", validate: portError },
-  { key: "postgres_port", label: "Port PostgreSQL", type: "number", validate: portError },
   { key: "php_fastcgi_port", label: "Port PHP FastCGI", type: "number", validate: portError },
   { key: "backup_keep", label: "Keep backups", type: "number", validate: countError },
 ];
@@ -756,6 +763,41 @@ function openSettings(): void {
     themeSelect.value = snapshot?.settings.theme ?? "light";
     themeWrap.appendChild(themeSelect);
     grid.appendChild(themeWrap);
+
+    // Sisa PostgreSQL dari versi sebelumnya. Pembersihan yang sama berjalan
+    // sekali saat aplikasi dibuka; tombol ini untuk menjalankannya lagi dan
+    // melihat hasilnya sendiri.
+    const sisaHeading = document.createElement("h3");
+    sisaHeading.className = "help-heading";
+    sisaHeading.textContent = "Sisa PostgreSQL";
+    const sisaNote = document.createElement("p");
+    sisaNote.className = "panel-note";
+    sisaNote.textContent =
+      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
+    const sisaRow = document.createElement("div");
+    sisaRow.className = "setup-row";
+    const sisaStatus = document.createElement("span");
+    sisaStatus.className = "setup-state";
+    sisaStatus.setAttribute("role", "status");
+    const sisaButton = actionButton("Bersihkan sisa PostgreSQL", () => {
+      void (async () => {
+        sisaButton.disabled = true;
+        sisaStatus.textContent = "Membersihkan...";
+        try {
+          const report = await call<CleanupReport>("clean_postgres_remnants");
+          const catatan = report.notes.length > 0 ? ` ${report.notes.join(" ")}` : "";
+          sisaStatus.textContent = `${report.message}${catatan}`;
+          banner(report.message, report.removed ? "success" : "info");
+        } catch {
+          // call() sudah menampilkan galatnya di banner.
+          sisaStatus.textContent = "Gagal membersihkan sisa PostgreSQL.";
+        } finally {
+          sisaButton.disabled = false;
+        }
+      })();
+    });
+    sisaRow.append(sisaButton, sisaStatus);
+    body.append(sisaHeading, sisaNote, sisaRow);
 
     const actions = panelActions(grid);
     const status = document.createElement("span");
@@ -857,7 +899,6 @@ function openSettings(): void {
         http_port: Number(inputs.get("http_port")?.value ?? base.http_port),
         https_port: Number(inputs.get("https_port")?.value ?? base.https_port),
         mysql_port: Number(inputs.get("mysql_port")?.value ?? base.mysql_port),
-        postgres_port: Number(inputs.get("postgres_port")?.value ?? base.postgres_port),
         php_fastcgi_port: Number(inputs.get("php_fastcgi_port")?.value ?? base.php_fastcgi_port),
         backup_keep: Number(inputs.get("backup_keep")?.value ?? base.backup_keep),
         web_server: web.value,
@@ -867,7 +908,6 @@ function openSettings(): void {
         payload.http_port !== base.http_port ||
         payload.https_port !== base.https_port ||
         payload.mysql_port !== base.mysql_port ||
-        payload.postgres_port !== base.postgres_port ||
         payload.php_fastcgi_port !== base.php_fastcgi_port ||
         payload.web_server !== base.web_server;
       save.disabled = true;
@@ -1544,12 +1584,6 @@ function menuNodes(): MenuNode[] {
       ],
     },
     {
-      label: "PostgreSQL",
-      icon: "m_db",
-      check: (snapshot?.services ?? []).some((service) => service.id === "postgres" && service.running),
-      submenu: serviceMenu("postgres"),
-    },
-    {
       label: "PHP",
       icon: "m_code",
       submenu: [
@@ -1702,9 +1736,6 @@ function engineLabel(engine: string): string {
   if (engine === "mysql") {
     return "MariaDB";
   }
-  if (engine === "postgres") {
-    return "PostgreSQL";
-  }
   return engine;
 }
 
@@ -1727,9 +1758,7 @@ function fileName(path: string): string {
 // itu tidak ada, panel mengatakannya dan tidak menawarkan kolom berkas yang
 // harus diketik sendiri.
 function openDatabase(): void {
-  const rows = (snapshot?.services ?? []).filter(
-    (service) => service.id === "mysql" || service.id === "postgres",
-  );
+  const rows = (snapshot?.services ?? []).filter((service) => service.id === "mysql");
   const databases = snapshot?.databases ?? [];
   openPanel("Database", (body) => {
     const pre = document.createElement("pre");

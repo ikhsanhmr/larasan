@@ -1,6 +1,6 @@
 // Jembatan Tauri tiruan untuk menjalankan UI Larasan tanpa aplikasi Tauri.
 //
-// Menyediakan window.__TAURI_INTERNALS__.invoke dengan snapshot tetap (6 service,
+// Menyediakan window.__TAURI_INTERNALS__.invoke dengan snapshot tetap (5 service,
 // 2 situs, komponen, log, ekstensi, katalog, setup, pembaruan) dan mencatat
 // setiap panggilan di window.__CALLS__ supaya bisa diperiksa.
 //
@@ -18,6 +18,8 @@
 //   nobackups=1             manifest backup kosong
 //   nolist=1                list_backups tidak ada (menguji panel tanpa daftar)
 //   restorefail=1           restore_database gagal karena cadangan pengaman gagal
+//   cleanfail=1             clean_postgres_remnants gagal
+//   cleannone=1             clean_postgres_remnants tidak menemukan sisa
 //   profilefail=1           start_profile melaporkan service yang gagal
 
 (function () {
@@ -28,7 +30,7 @@
     notes: [],
     settings: {
       tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
-      postgres_port: 5432, php_fastcgi_port: 9000, web_server: "apache",
+      php_fastcgi_port: 9000, web_server: "apache",
       hosts_path: null, backup_keep: 7, autostart_on_launch: false,
       system_php_dir: null, theme: "light"
     },
@@ -37,7 +39,6 @@
       { id: "nginx", display: "Nginx", running: false, pid: null, ports: [8080], uptime_secs: null, detail: "not installed" },
       { id: "php", display: "PHP", running: true, pid: 4480, ports: [9000], uptime_secs: 930, detail: "running" },
       { id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306], uptime_secs: null, detail: "stopped" },
-      { id: "postgres", display: "PostgreSQL", running: false, pid: null, ports: [5432], uptime_secs: null, detail: "not installed" },
       { id: "ngrok", display: "ngrok", running: false, pid: null, ports: [], uptime_secs: null, detail: "not installed" }
     ],
     sites: [
@@ -45,15 +46,13 @@
       { name: "blog", url: "http://blog.test", root: "C:\\laragon\\www\\blog", paused: true, tls: false, php: true }
     ],
     databases: [
-      { engine: "mysql", host: "127.0.0.1", port: 3306, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\mysql-app-password.txt", ready: true },
-      { engine: "postgres", host: "127.0.0.1", port: 5432, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\postgres-app-password.txt", ready: false }
+      { engine: "mysql", host: "127.0.0.1", port: 3306, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\mysql-app-password.txt", ready: true }
     ],
     components: [
       { id: "apache", display: "Apache", installed: ["2.4.62"], active: "2.4.62" },
       { id: "nginx", display: "Nginx", installed: [], active: null },
       { id: "php", display: "PHP", installed: ["8.3.14"], active: "8.3.14" },
       { id: "mariadb", display: "MariaDB", installed: ["11.4.4"], active: "11.4.4" },
-      { id: "postgres", display: "PostgreSQL", installed: [], active: null },
       { id: "ngrok", display: "ngrok", installed: [], active: null }
     ]
   };
@@ -62,16 +61,15 @@
   // mengubah definisi ini, hanya menampilkannya.
   const PROFILES = [
     { name: "Web klasik", description: "Apache, PHP, MySQL", services: ["apache", "php", "mysql"], web_server: "apache", php_version: "8.3.14" },
-    { name: "Web modern", description: "Nginx, PHP, PostgreSQL", services: ["nginx", "php", "postgres"], web_server: "nginx", php_version: "8.3.14" },
-    { name: "Node", description: "Nginx sebagai proxy, Node.js, PostgreSQL", services: ["nginx", "node", "postgres"], web_server: "nginx", php_version: null },
-    { name: "Python", description: "Nginx sebagai proxy, Python, PostgreSQL", services: ["nginx", "python", "postgres"], web_server: "nginx", php_version: null },
+    { name: "Web modern", description: "Nginx, PHP", services: ["nginx", "php"], web_server: "nginx", php_version: "8.3.14" },
+    { name: "Node", description: "Nginx sebagai proxy, Node.js", services: ["nginx", "node"], web_server: "nginx", php_version: null },
+    { name: "Python", description: "Nginx sebagai proxy, Python", services: ["nginx", "python"], web_server: "nginx", php_version: null },
     { name: "Minimal", description: "MySQL saja", services: ["mysql"], web_server: null, php_version: null }
   ];
 
   // Isi manifest backup Larasan (file, engine, database, created_at).
   const BACKUPS = [
-    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100 },
-    { file: "postgres-app-1700000000.sql", path: "C:\\larasan\\data\\backups\\postgres-app-1700000000.sql", engine: "postgres", database: "app", created_at: 1700000000 }
+    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100 }
   ];
 
   const PARAMS = new URLSearchParams(location.search);
@@ -183,6 +181,21 @@
       if (cmd === "set_php_extension") {
         if (PARAMS.get("extfail") === "1") throw "could not write C:\\laragon\\etc\\php\\php.ini: access is denied";
         return null;
+      }
+      if (cmd === "clean_postgres_remnants") {
+        if (PARAMS.get("cleanfail") === "1") throw "could not remove C:\\larasan\\data\\postgres\\PG_VERSION: access is denied";
+        if (PARAMS.get("cleannone") === "1") {
+          return {
+            removed: false, files: 0, bytes: 0, paths: [],
+            notes: [],
+            message: "Tidak ada sisa PostgreSQL: data/postgres dan data/secrets/postgres-*.txt tidak ditemukan."
+          };
+        }
+        return {
+          removed: true, files: 3, bytes: 5120, paths: ["data/postgres", "data/secrets/postgres-password.txt"],
+          notes: [],
+          message: "sisa PostgreSQL dihapus: 3 berkas, 5120 byte"
+        };
       }
       if (cmd === "save_settings") {
         if (SAVEAPPLY) SAVED = JSON.parse(JSON.stringify(args.settings));
