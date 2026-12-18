@@ -13,8 +13,6 @@ pub enum QuickAppKind {
     Blank,
     /// Laravel lewat Composer. Butuh Composer dan koneksi internet.
     Laravel,
-    /// WordPress dari paket resmi. Butuh koneksi internet dan checksum.
-    WordPress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,7 +46,7 @@ pub fn plan(
     let mut files = Vec::new();
     let mut commands = Vec::new();
     let mut notes = Vec::new();
-    let mut download = None;
+    let download = None;
 
     match kind {
         QuickAppKind::Blank => {
@@ -65,13 +63,6 @@ pub fn plan(
             ]);
             notes.push(
                 "Laravel is downloaded through Composer, so it needs an internet connection."
-                    .to_string(),
-            );
-        }
-        QuickAppKind::WordPress => {
-            download = Some("https://wordpress.org/latest.zip".to_string());
-            notes.push(
-                "WordPress is downloaded from wordpress.org. Larasan refuses to install without a SHA-256 checksum, so fill in the checksum in the Quick App dialog first."
                     .to_string(),
             );
         }
@@ -157,23 +148,5 @@ mod tests {
         assert_eq!(plan.commands.len(), 1);
         assert!(plan.commands[0].contains(&"create-project".to_string()));
         assert!(plan.commands[0].contains(&"laravel/laravel".to_string()));
-    }
-
-    #[test]
-    fn wordpress_menandai_butuh_checksum() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let plan = plan(
-            QuickAppKind::WordPress,
-            "wp-baru",
-            dir.path(),
-            Path::new("php.exe"),
-            Path::new("composer.phar"),
-        )
-        .expect("plan");
-        assert_eq!(
-            plan.download.as_deref(),
-            Some("https://wordpress.org/latest.zip")
-        );
-        assert!(plan.notes.iter().any(|note| note.contains("checksum")));
     }
 }

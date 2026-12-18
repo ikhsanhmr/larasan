@@ -190,7 +190,6 @@ pub async fn quick_app(
     let kind = match kind.as_str() {
         "blank" => QuickAppKind::Blank,
         "laravel" => QuickAppKind::Laravel,
-        "wordpress" => QuickAppKind::WordPress,
         other => return Err(format!("unknown application type: {other}")),
     };
     state.with(|core| {

@@ -678,50 +678,6 @@ impl Larasan {
         })
     }
 
-    /// Versi dan URL arsip WordPress terbaru dari API resmi.
-    ///
-    /// `offers[0]` adalah rilis stabil terbaru untuk locale en_US. URL yang
-    /// dipakai hanya diterima kalau https dan host-nya resmi WordPress, supaya
-    /// jawaban API yang disadap tidak bisa mengarahkan unduhan ke tempat lain.
-    fn wordpress_download_url(&self, fetcher: &dyn Fetcher) -> Result<String> {
-        const API: &str = "https://api.wordpress.org/core/version-check/1.7/";
-        let text = fetcher.fetch_text(API)?;
-        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-            Error::config(format!(
-                "the WordPress version API answered with invalid JSON: {e}"
-            ))
-        })?;
-        let offer = value
-            .get("offers")
-            .and_then(|offers| offers.as_array())
-            .and_then(|offers| offers.first())
-            .ok_or_else(|| {
-                Error::config("the WordPress version API returned no offers".to_string())
-            })?;
-        let download = offer
-            .get("download")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| {
-                Error::config("the WordPress version API returned no download URL".to_string())
-            })?;
-        if !download.starts_with("https://") {
-            return Err(Error::config(format!(
-                "the WordPress version API offered a non-https download URL: {download}"
-            )));
-        }
-        let host = download
-            .trim_start_matches("https://")
-            .split('/')
-            .next()
-            .unwrap_or("");
-        if host != "downloads.wordpress.org" && host != "downloads.w.org" {
-            return Err(Error::config(format!(
-                "the WordPress version API offered a download from an unexpected host: {host}"
-            )));
-        }
-        Ok(download.to_string())
-    }
-
     /// Isi httpd.conf yang seharusnya, dibuat di memori.
     fn apache_conf_contents(&self) -> Result<String> {
         let source = self
@@ -1486,43 +1442,20 @@ impl Larasan {
                 std::fs::create_dir_all(self.layout.tmp())
                     .map_err(|err| Error::io(self.layout.tmp(), err))?;
 
-                // N-01: kalau pengguna tidak mengisi checksum (dan UI sekarang
-                // menyebutnya opsional), versi dan URL diambil dari API resmi
-                // WordPress, lalu arsip berversi itu yang diunduh. Arsip
-                // latest.zip tidak pernah dipakai karena berubah setiap rilis.
-                let url = if user_checksum.is_none() && url.contains("wordpress") {
-                    self.wordpress_download_url(fetcher)?
-                } else {
-                    url.to_string()
-                };
-
-                let file_name = crate::catalog::file_name_from_url(&url)?;
+                // Checksum wajib untuk setiap Quick App yang mengunduh
+                // arsip: tanpa itu instalasi tidak bisa diverifikasi.
+                let expected = user_checksum.ok_or_else(|| {
+                    Error::config(
+                        "this Quick App downloads an archive, so a SHA-256 checksum is required"
+                            .to_string(),
+                    )
+                })?;
+                let file_name = crate::catalog::file_name_from_url(url)?;
                 let archive = self.layout.tmp().join(&file_name);
-                fetcher.fetch(&url, &archive)?;
-
-                if let Some(expected) = user_checksum {
-                    crate::checksum::verify_file(&archive, &expected).inspect_err(|_| {
-                        let _ = std::fs::remove_file(&archive);
-                    })?;
-                } else if url.contains("wordpress") {
-                    // API resmi WordPress tidak menerbitkan SHA-256 untuk
-                    // arsipnya, jadi yang bisa dilakukan adalah mencatat hash
-                    // hasil hitung sendiri dan membandingkannya kalau arsip
-                    // yang sama diunduh lagi.
-                    let actual = crate::checksum::sha256_file(&archive)?;
-                    let record = self.layout.data().join("wordpress-sha256.txt");
-                    if let Ok(previous) = std::fs::read_to_string(&record) {
-                        if let Some((old_url, old_sha)) = previous.trim().split_once(' ') {
-                            if old_url == url && old_sha != actual {
-                                let _ = std::fs::remove_file(&archive);
-                                return Err(Error::config(format!(
-                                    "the archive downloaded from {url} does not match the copy recorded earlier (recorded {old_sha}, downloaded {actual})"
-                                )));
-                            }
-                        }
-                    }
-                    let _ = std::fs::write(&record, format!("{url} {actual}\n"));
-                }
+                fetcher.fetch(url, &archive)?;
+                crate::checksum::verify_file(&archive, &expected).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&archive);
+                })?;
                 let extracted = download::extract_zip(&archive, &plan.dir)?;
                 let _ = std::fs::remove_file(&archive);
                 if extracted == 0 {
@@ -1848,49 +1781,6 @@ mod tests {
             "my.ini harus memakai port baru, isinya: {text}"
         );
         assert!(!text.contains("port=3306"));
-    }
-
-    struct FetcherGagal;
-
-    impl Fetcher for FetcherGagal {
-        fn fetch(&self, _url: &str, _dest: &Path) -> Result<()> {
-            Err(Error::config("no network in this test".to_string()))
-        }
-
-        fn fetch_text(&self, _url: &str) -> Result<String> {
-            Err(Error::config("no network in this test".to_string()))
-        }
-    }
-
-    #[test]
-    fn quick_app_wordpress_tanpa_checksum_ditolak_dan_folder_dibersihkan() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut engine = engine_di(dir.path());
-        let result = engine.quick_app(
-            crate::quicksite::QuickAppKind::WordPress,
-            "wp-baru",
-            None,
-            &FetcherGagal,
-        );
-        assert!(result.is_err(), "tanpa checksum, instalasi harus ditolak");
-        assert!(
-            !engine.layout().www().join("wp-baru").exists(),
-            "folder setengah jadi tidak boleh tertinggal"
-        );
-    }
-
-    #[test]
-    fn quick_app_wordpress_gagal_unduh_tidak_melaporkan_sukses() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut engine = engine_di(dir.path());
-        let result = engine.quick_app(
-            crate::quicksite::QuickAppKind::WordPress,
-            "wp-gagal",
-            Some(&"a".repeat(64)),
-            &FetcherGagal,
-        );
-        assert!(result.is_err(), "unduhan gagal tidak boleh sukses");
-        assert!(!engine.layout().www().join("wp-gagal").exists());
     }
 
     #[test]

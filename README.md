@@ -139,7 +139,7 @@ Menutup jendela hanya menyembunyikan aplikasi ke tray. Service tetap jalan sampa
 **Tahap 2**
 
 - Ganti versi PHP, web server, dan database
-- Quick App: proyek kosong, Laravel (Composer), WordPress
+- Quick App: proyek kosong atau Laravel (Composer)
 - SSL lokal satu klik lewat mkcert
 - Quick Add: unduh komponen dari URL resmi vendor dan verifikasi checksum
 - Penampil log, editor `php.ini`, aktif/nonaktif ekstensi PHP

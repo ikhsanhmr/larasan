@@ -39,7 +39,7 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 | `mysqldump` / `pg_dump` | butuh database yang benar-benar jalan | tombol Backup |
 | mkcert | binary tidak ada | tombol SSL di situs |
 | ngrok | binary + akun ngrok | isi authtoken, Start |
-| Laravel dan WordPress lewat Quick App | butuh Composer dan internet | Quick App |
+| Laravel lewat Quick App | butuh Composer dan internet | Quick App |
 | Angka RAM idle dan ukuran installer | tidak bisa diukur di Linux | `scripts/measure-idle-ram.ps1` |
 
 ## Belum ada sama sekali
