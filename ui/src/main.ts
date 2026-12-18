@@ -2694,6 +2694,45 @@ function openDatabase(): void {
       .join("\n");
     body.appendChild(pre);
 
+    // Membuat backup dari panel ini: nama database diambil dari akses yang
+    // dilaporkan engine, bukan diketik ulang oleh pengguna.
+    const access = databases.find((item) => item.engine === "mysql");
+    const backupHeading = document.createElement("h3");
+    backupHeading.className = "help-heading";
+    backupHeading.textContent = "Make a backup";
+    const backupStatus = document.createElement("p");
+    backupStatus.className = "panel-note";
+    backupStatus.textContent = access
+      ? `Writes a .sql dump of ${access.database} to data/backups.`
+      : "Larasan has not created its database yet, so there is nothing to back up.";
+    const backupRow = document.createElement("div");
+    backupRow.className = "setup-row";
+    const backupButton = actionButton("Back up now", () => {
+      if (!access) {
+        return;
+      }
+      void (async () => {
+        backupButton.disabled = true;
+        backupStatus.textContent = "Writing the backup...";
+        try {
+          const path = await call<string>("backup_now", { engine: "mysql", database: access.database });
+          banner(`Backup written: ${path}`, "success", path);
+          backupStatus.textContent = `Backup written: ${path}`;
+          await load();
+        } catch {
+          backupStatus.textContent = "The backup was not written; see the message below.";
+        } finally {
+          backupButton.disabled = false;
+        }
+      })();
+    });
+    if (!access) {
+      backupButton.disabled = true;
+      backupButton.title = "Start MariaDB once so Larasan creates its database";
+    }
+    backupRow.append(backupButton, backupStatus);
+    body.append(backupHeading, backupRow);
+
     const heading = document.createElement("h3");
     heading.className = "help-heading";
     heading.textContent = "Restore from a backup";
@@ -2703,6 +2742,15 @@ function openDatabase(): void {
     const list = document.createElement("div");
     list.className = "setup-list";
     body.append(heading, status, list);
+
+    const load = async (): Promise<void> => {
+      try {
+        const entries = await invoke<BackupEntry[]>("list_backups");
+        render(Array.isArray(entries) ? entries : []);
+      } catch (error) {
+        status.textContent = `Larasan could not read the list of backups in data/backups: ${String(error)}`;
+      }
+    };
 
     const render = (entries: BackupEntry[]): void => {
       list.innerHTML = "";
@@ -2791,14 +2839,7 @@ function openDatabase(): void {
       list.appendChild(row);
     };
 
-    void (async () => {
-      try {
-        const entries = await invoke<BackupEntry[]>("list_backups");
-        render(Array.isArray(entries) ? entries : []);
-      } catch (error) {
-        status.textContent = `Larasan could not read the list of backups in data/backups: ${String(error)}`;
-      }
-    })();
+    void load();
   });
 }
 
