@@ -10,7 +10,7 @@ Installer resmi selalu ada di halaman rilis terbaru:
 
 Berkas yang ada di setiap rilis:
 
-- `Larasan_<versi>_x64-setup.exe` - installer NSIS, dipasang untuk pemakai saat ini (dipasang untuk pemakai saat ini; aplikasi meminta hak Administrator saat dijalankan (untuk port 80/443 dan berkas hosts))
+- `Larasan_<versi>_x64-setup.exe` - installer NSIS, dipasang untuk pemakai saat ini. Aplikasi meminta hak Administrator saat dijalankan (untuk port 80/443 dan berkas hosts), jadi UAC muncul setiap kali dan aplikasi tidak bisa dijalankan dari folder jaringan UNC.
 - `Larasan_<versi>_x64-setup.exe.sha256` - checksum SHA256 untuk berkas yang sama
 
 Cara pasang:
