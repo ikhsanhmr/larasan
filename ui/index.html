@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -8,13 +8,13 @@
   </head>
   <body>
     <div class="app">
-      <div class="titlebar">
+      <div class="titlebar" data-tauri-drag-region>
         <span class="title-icon"></span>
         <span id="window-title" class="title-text">Larasan</span>
         <span class="win-buttons">
-          <button class="win-btn" aria-label="Minimize">&#8211;</button>
-          <button class="win-btn" aria-label="Maximize">&#9633;</button>
-          <button class="win-btn close" aria-label="Close">&#10005;</button>
+          <button id="win-min" class="win-btn" aria-label="Minimize">&#8211;</button>
+          <button id="win-max" class="win-btn" aria-label="Maximize">&#9633;</button>
+          <button id="win-close" class="win-btn close" aria-label="Close">&#10005;</button>
         </span>
       </div>
 

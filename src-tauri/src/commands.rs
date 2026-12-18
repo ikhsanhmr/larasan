@@ -7,7 +7,7 @@ use larasan_core::phpini::Extension;
 use larasan_core::profiles::Profile;
 use larasan_core::quicksite::{QuickAppKind, QuickAppPlan};
 use larasan_core::state::Settings;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::state::AppState;
 
@@ -16,22 +16,34 @@ fn error_text(err: larasan_core::Error) -> String {
 }
 
 #[tauri::command]
-pub fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    state.with(|core| Ok(core.snapshot()))
+pub async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    let notes = state.startup_notes();
+    state.with(|core| {
+        let mut snapshot = core.snapshot();
+        snapshot.notes.extend(notes);
+        Ok(snapshot)
+    })
 }
 
 #[tauri::command]
-pub fn start_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
+pub async fn service_status(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::process::ServiceStatus>, String> {
+    state.with(|core| Ok(core.service_statuses()))
+}
+
+#[tauri::command]
+pub async fn start_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
     state.with(|core| Ok(core.start_all()))
 }
 
 #[tauri::command]
-pub fn stop_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
+pub async fn stop_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
     state.with(|core| Ok(core.stop_all()))
 }
 
 #[tauri::command]
-pub fn start_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
     state.with(|core| {
         core.start_service(&id)
             .map(|status| status.detail)
@@ -40,7 +52,7 @@ pub fn start_service(id: String, state: State<'_, AppState>) -> Result<String, S
 }
 
 #[tauri::command]
-pub fn stop_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
     state.with(|core| {
         core.stop_service(&id)
             .map(|status| status.detail)
@@ -49,7 +61,7 @@ pub fn stop_service(id: String, state: State<'_, AppState>) -> Result<String, St
 }
 
 #[tauri::command]
-pub fn restart_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn restart_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
     state.with(|core| {
         core.restart_service(&id)
             .map(|status| status.detail)
@@ -58,12 +70,12 @@ pub fn restart_service(id: String, state: State<'_, AppState>) -> Result<String,
 }
 
 #[tauri::command]
-pub fn sync_sites(state: State<'_, AppState>) -> Result<SyncReport, String> {
+pub async fn sync_sites(state: State<'_, AppState>) -> Result<SyncReport, String> {
     state.with(|core| core.sync_sites().map_err(error_text))
 }
 
 #[tauri::command]
-pub fn set_site_paused(
+pub async fn set_site_paused(
     name: String,
     paused: bool,
     state: State<'_, AppState>,
@@ -72,27 +84,27 @@ pub fn set_site_paused(
 }
 
 #[tauri::command]
-pub fn set_web_server(id: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn set_web_server(id: String, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| core.set_web_server(&id).map_err(error_text))
 }
 
 #[tauri::command]
-pub fn sites(state: State<'_, AppState>) -> Result<Vec<SiteView>, String> {
+pub async fn sites(state: State<'_, AppState>) -> Result<Vec<SiteView>, String> {
     state.with(|core| core.sites().map_err(error_text))
 }
 
 #[tauri::command]
-pub fn components(state: State<'_, AppState>) -> Result<Vec<ComponentView>, String> {
+pub async fn components(state: State<'_, AppState>) -> Result<Vec<ComponentView>, String> {
     state.with(|core| Ok(core.components()))
 }
 
 #[tauri::command]
-pub fn catalog_templates() -> Result<Vec<ComponentTemplate>, String> {
+pub async fn catalog_templates() -> Result<Vec<ComponentTemplate>, String> {
     Ok(catalog::templates())
 }
 
 #[tauri::command]
-pub fn install_component(
+pub async fn install_component(
     id: String,
     version: String,
     checksum: Option<String>,
@@ -109,7 +121,7 @@ pub fn install_component(
 }
 
 #[tauri::command]
-pub fn switch_version(
+pub async fn switch_version(
     id: String,
     version: String,
     state: State<'_, AppState>,
@@ -118,17 +130,20 @@ pub fn switch_version(
 }
 
 #[tauri::command]
-pub fn profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, String> {
+pub async fn profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, String> {
     state.with(|core| Ok(core.profiles()))
 }
 
 #[tauri::command]
-pub fn start_profile(name: String, state: State<'_, AppState>) -> Result<ActionReport, String> {
+pub async fn start_profile(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<ActionReport, String> {
     state.with(|core| core.start_profile(&name).map_err(error_text))
 }
 
 #[tauri::command]
-pub fn tail_log(
+pub async fn tail_log(
     service: String,
     lines: usize,
     state: State<'_, AppState>,
@@ -137,12 +152,12 @@ pub fn tail_log(
 }
 
 #[tauri::command]
-pub fn read_php_ini(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn read_php_ini(state: State<'_, AppState>) -> Result<String, String> {
     state.with(|core| core.read_php_ini().map_err(error_text))
 }
 
 #[tauri::command]
-pub fn set_php_directive(
+pub async fn set_php_directive(
     key: String,
     value: String,
     state: State<'_, AppState>,
@@ -151,12 +166,12 @@ pub fn set_php_directive(
 }
 
 #[tauri::command]
-pub fn php_extensions(state: State<'_, AppState>) -> Result<Vec<Extension>, String> {
+pub async fn php_extensions(state: State<'_, AppState>) -> Result<Vec<Extension>, String> {
     state.with(|core| core.php_extensions().map_err(error_text))
 }
 
 #[tauri::command]
-pub fn set_php_extension(
+pub async fn set_php_extension(
     name: String,
     enabled: bool,
     state: State<'_, AppState>,
@@ -165,7 +180,7 @@ pub fn set_php_extension(
 }
 
 #[tauri::command]
-pub fn quick_app(
+pub async fn quick_app(
     kind: String,
     name: String,
     state: State<'_, AppState>,
@@ -180,12 +195,12 @@ pub fn quick_app(
 }
 
 #[tauri::command]
-pub fn make_cert(name: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn make_cert(name: String, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| core.make_cert(&name).map_err(error_text))
 }
 
 #[tauri::command]
-pub fn backup_now(
+pub async fn backup_now(
     engine: String,
     database: String,
     state: State<'_, AppState>,
@@ -198,27 +213,30 @@ pub fn backup_now(
 }
 
 #[tauri::command]
-pub fn ngrok_set_token(token: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn ngrok_set_token(token: String, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| core.set_ngrok_token(&token).map_err(error_text))
 }
 
 #[tauri::command]
-pub fn ngrok_start(domain: Option<String>, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn ngrok_start(
+    domain: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     state.with(|core| core.ngrok_start(domain.as_deref()).map_err(error_text))
 }
 
 #[tauri::command]
-pub fn ngrok_stop(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn ngrok_stop(state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| core.ngrok_stop().map_err(error_text))
 }
 
 #[tauri::command]
-pub fn ngrok_url(state: State<'_, AppState>) -> Result<Option<String>, String> {
+pub async fn ngrok_url(state: State<'_, AppState>) -> Result<Option<String>, String> {
     state.with(|core| core.ngrok_public_url().map_err(error_text))
 }
 
 #[tauri::command]
-pub fn port_report(state: State<'_, AppState>) -> Result<Vec<PortInfo>, String> {
+pub async fn port_report(state: State<'_, AppState>) -> Result<Vec<PortInfo>, String> {
     state.with(|core| {
         Ok(core
             .port_report()
@@ -229,12 +247,12 @@ pub fn port_report(state: State<'_, AppState>) -> Result<Vec<PortInfo>, String> 
 }
 
 #[tauri::command]
-pub fn hosts_preview(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn hosts_preview(state: State<'_, AppState>) -> Result<String, String> {
     state.with(|core| core.hosts_block_preview().map_err(error_text))
 }
 
 #[tauri::command]
-pub fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| {
         if settings.tld.trim().is_empty() {
             return Err("TLD must not be empty".to_string());
@@ -247,12 +265,32 @@ pub fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(
 }
 
 #[tauri::command]
-pub fn open_url(url: String) -> Result<(), String> {
+pub async fn window_action(app: AppHandle, action: String) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "the main window is gone".to_string())?;
+    match action.as_str() {
+        "minimize" => window.minimize().map_err(|err| err.to_string()),
+        "maximize" => {
+            let maximized = window.is_maximized().unwrap_or(false);
+            if maximized {
+                window.unminimize().map_err(|err| err.to_string())
+            } else {
+                window.maximize().map_err(|err| err.to_string())
+            }
+        }
+        "close" => window.close().map_err(|err| err.to_string()),
+        other => Err(format!("unknown window action: {other}")),
+    }
+}
+
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<(), String> {
     larasan_core::platform::open_url(&url).map_err(error_text)
 }
 
 #[tauri::command]
-pub fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| {
         let path = match kind.as_str() {
             "root" => core.layout().root().to_path_buf(),

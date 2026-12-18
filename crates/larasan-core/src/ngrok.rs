@@ -10,7 +10,11 @@ pub fn token_path(layout: &Layout) -> PathBuf {
     layout.secrets().join("ngrok.authtoken")
 }
 
-/// Menyimpan authtoken. File diberi izin ketat supaya tidak terbaca akun lain.
+/// Menyimpan authtoken dan membatasi siapa yang boleh membacanya.
+///
+/// Di Unix izinnya 0600. Di Windows ACL folder diwarisi apa adanya, jadi ACL
+/// diperketat eksplisit dengan `icacls`: hanya pengguna saat ini dan
+/// Administrator yang boleh membaca.
 pub fn save_token(layout: &Layout, token: &str) -> Result<PathBuf> {
     let token = token.trim();
     if token.is_empty() {
@@ -25,7 +29,41 @@ pub fn save_token(layout: &Layout, token: &str) -> Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
+    #[cfg(windows)]
+    {
+        restrict_acl(&path)?;
+    }
     Ok(path)
+}
+
+/// Mencabut warisan ACL dan hanya menyisakan pengguna saat ini, SYSTEM, dan
+/// Administrator. Kalau `icacls` gagal, berkasnya dihapus lagi: lebih baik
+/// token tidak tersimpan daripada tersimpan tanpa proteksi.
+#[cfg(windows)]
+fn restrict_acl(path: &Path) -> Result<()> {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    if user.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return Err(Error::config(
+            "could not determine the current Windows user for the ngrok token ACL".to_string(),
+        ));
+    }
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{user}:F"))
+        .args(["/grant:r", "SYSTEM:F", "/grant:r", "Administrators:F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|err| Error::process(format!("could not run icacls: {err}")))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(path);
+        return Err(Error::process(format!(
+            "icacls failed ({status}), the ngrok token was not stored"
+        )));
+    }
+    Ok(())
 }
 
 pub fn load_token(layout: &Layout) -> Option<String> {

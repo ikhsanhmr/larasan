@@ -141,10 +141,15 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     ));
     out.push_str(&format!("    DocumentRoot \"{root}\"\n"));
     out.push_str(&format!("    <Directory \"{root}\">\n"));
-    out.push_str("        Options Indexes FollowSymLinks\n");
+    // Tanpa Indexes: folder tanpa index.* tidak lagi menampilkan daftar isi.
+    out.push_str("        Options FollowSymLinks\n");
     out.push_str("        AllowOverride All\n");
     out.push_str("        Require all granted\n");
     out.push_str("    </Directory>\n");
+    out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
+    if site.tls {
+        out.push_str("    Header always set Strict-Transport-Security \"max-age=31536000\"\n");
+    }
     if site.php {
         out.push_str(&apache_php_block(settings, "    "));
         out.push_str("    DirectoryIndex index.php index.html\n");
@@ -210,6 +215,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         site.name
     ));
     out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
+    out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
     if site.php {
         out.push_str("    location ~ \\.php$ {\n");
         out.push_str(&format!(
@@ -218,6 +224,9 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         ));
         out.push_str("        fastcgi_index index.php;\n");
         out.push_str("        include fastcgi_params;\n");
+        out.push_str("        try_files $fastcgi_script_name =404;\n");
+        out.push_str("        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n");
+        out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
         out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n");
         out.push_str("    }\n");
     }
@@ -445,6 +454,33 @@ mod tests {
         assert!(conf.contains("DocumentRoot"));
         assert!(conf.contains("proxy:fcgi://127.0.0.1:9000"));
         assert!(conf.contains("AllowOverride All"));
+    }
+
+    #[test]
+    fn apache_vhost_tanpa_directory_listing_dan_dengan_header_keamanan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let site = Site::new("blog", dir.path().join("www").join("blog"));
+        let conf = apache_vhost(&site, &settings, &layout);
+        assert!(
+            !conf.contains("Indexes"),
+            "directory listing tidak boleh aktif secara bawaan"
+        );
+        assert!(conf.contains("Options FollowSymLinks"));
+        assert!(conf.contains("X-Content-Type-Options"));
+    }
+
+    #[test]
+    fn nginx_php_memakai_try_files_dan_path_info() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let site = Site::new("blog", dir.path().join("www").join("blog"));
+        let conf = nginx_server(&site, &settings, &layout);
+        assert!(conf.contains("try_files $fastcgi_script_name =404;"));
+        assert!(conf.contains("fastcgi_split_path_info"));
+        assert!(conf.contains("PATH_INFO"));
     }
 
     #[test]

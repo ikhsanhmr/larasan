@@ -101,6 +101,14 @@ pub struct ServiceManager {
     running: BTreeMap<String, Running>,
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct PidRecord {
+    pid: u32,
+    exe: String,
+    started_at: u64,
+    ports: Vec<u16>,
+}
+
 impl ServiceManager {
     pub fn new(layout: Layout) -> Self {
         Self {
@@ -116,6 +124,21 @@ impl ServiceManager {
 
     pub fn register(&mut self, spec: ServiceSpec) {
         self.specs.insert(spec.id.clone(), spec);
+    }
+
+    /// Mengganti daftar spec tanpa melepas proses yang sedang berjalan.
+    ///
+    /// `rebuild_specs()` dulu membuat `ServiceManager` baru, dan itu membuat
+    /// aplikasi melupakan Child yang sedang dipegangnya sendiri. Sekarang peta
+    /// spec diganti di tempat; catatan proses hanya dibuang untuk service yang
+    /// memang sudah tidak ada.
+    pub fn replace_specs(&mut self, specs: Vec<ServiceSpec>) {
+        self.specs = specs
+            .into_iter()
+            .map(|spec| (spec.id.clone(), spec))
+            .collect();
+        let ids: Vec<String> = self.specs.keys().cloned().collect();
+        self.running.retain(|id, _| ids.contains(id));
     }
 
     pub fn register_all(&mut self, specs: Vec<ServiceSpec>) {
@@ -147,6 +170,27 @@ impl ServiceManager {
 
     fn pid_path(&self, id: &str) -> PathBuf {
         self.layout.run_dir().join(format!("{id}.pid"))
+    }
+
+    /// Isi berkas PID: bukan hanya angka, supaya pembersih yatim bisa
+    /// memastikan proses yang dibunuh memang proses komponen ini.
+    fn write_pid_record(&self, id: &str, pid: u32, spec: &ServiceSpec) {
+        let record = PidRecord {
+            pid,
+            exe: spec
+                .program
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            started_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|delta| delta.as_secs())
+                .unwrap_or(0),
+            ports: spec.ports.clone(),
+        };
+        if let Ok(text) = serde_json::to_string(&record) {
+            let _ = std::fs::write(self.pid_path(id), text);
+        }
     }
 
     fn open_log(&self, id: &str) -> Result<File> {
@@ -220,7 +264,7 @@ impl ServiceManager {
         })?;
 
         let pid = child.id();
-        let _ = std::fs::write(self.pid_path(id), pid.to_string());
+        self.write_pid_record(id, pid, &spec);
         self.running.insert(
             id.to_string(),
             Running {
@@ -235,7 +279,7 @@ impl ServiceManager {
                 detail = format!("ready on port {ready}");
             } else if self.reap_one(id) {
                 return Err(Error::process(format!(
-                    "{} stopped sendiri sebelum port {ready} siap. Cek log {}",
+                    "{} stopped before port {ready} was ready. Check the log at {}",
                     spec.display,
                     self.log_path(id).display()
                 )));
@@ -378,8 +422,12 @@ impl ServiceManager {
     }
 
     /// Membersihkan proses sisa dari sesi sebelumnya yang mungkin masih
-    /// hidup (misalnya aplikasi ditutup paksa). Hanya PID yang tercatat dan
-    /// masih memegang port service yang dihentikan.
+    /// hidup (misalnya aplikasi ditutup paksa).
+    ///
+    /// Berkas PID berisi {pid, exe, started_at, ports}. Sebelum membunuh,
+    /// nama executable proses itu dicocokkan dengan nama program komponen dan
+    /// port-nya dipastikan masih dipegang. Kalau tidak cocok — misalnya PID
+    /// sudah dipakai ulang oleh aplikasi lain — prosesnya tidak disentuh.
     pub fn cleanup_orphans(&mut self) -> Vec<String> {
         let mut cleaned = Vec::new();
         let ids: Vec<String> = self.specs.keys().cloned().collect();
@@ -389,9 +437,11 @@ impl ServiceManager {
                 Ok(text) => text,
                 Err(_) => continue,
             };
-            let pid = match text.trim().parse::<u32>() {
-                Ok(pid) => pid,
+            let record: PidRecord = match serde_json::from_str(text.trim()) {
+                Ok(record) => record,
                 Err(_) => {
+                    // Berkas lama hanya berisi angka: tidak cukup bukti untuk
+                    // membunuh apa pun, jadi dibuang saja.
                     let _ = std::fs::remove_file(&pid_path);
                     continue;
                 }
@@ -400,9 +450,16 @@ impl ServiceManager {
                 Some(spec) => spec.clone(),
                 None => continue,
             };
+            let expected = spec
+                .program
+                .file_name()
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let actual = platform::process_name(record.pid).map(|name| name.to_lowercase());
+            let same_program = !expected.is_empty() && actual.as_deref() == Some(expected.as_str());
             let still_holds_port = spec.ports.iter().any(|port| !ports::is_free(*port));
-            if still_holds_port && platform::kill_tree(pid).is_ok() {
-                cleaned.push(format!("{id} (PID {pid})"));
+            if same_program && still_holds_port && platform::kill_tree(record.pid).is_ok() {
+                cleaned.push(format!("{id} (PID {})", record.pid));
             }
             let _ = std::fs::remove_file(&pid_path);
         }
@@ -497,6 +554,99 @@ mod tests {
             manager.start("missing"),
             Err(Error::UnknownService(_))
         ));
+    }
+
+    #[test]
+    fn replace_specs_mempertahankan_proses_yang_sedang_jalan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+        manager.start("uji").expect("start");
+        assert!(manager.is_running("uji"));
+
+        // Ini yang dilakukan rebuild_specs() setiap snapshot.
+        manager.replace_specs(vec![sleeper("uji", &layout)]);
+
+        assert!(
+            manager.is_running("uji"),
+            "proses yang sedang berjalan tidak boleh dilupakan saat spec diganti"
+        );
+        manager.stop_all();
+        assert!(!manager.is_running("uji"));
+    }
+
+    #[test]
+    fn replace_specs_membuang_catatan_untuk_service_yang_hilang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+        manager.start("uji").expect("start");
+
+        manager.replace_specs(Vec::new());
+        assert!(!manager.is_running("uji"));
+        manager.stop_all();
+    }
+
+    #[test]
+    fn cleanup_orphans_menolak_proses_dengan_nama_berbeda() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        let record = format!(
+            "{{\"pid\":{pid},\"exe\":\"bukan-program-ini.exe\",\"started_at\":0,\"ports\":[]}}"
+        );
+        std::fs::write(layout.run_dir().join("uji.pid"), record).expect("tulis pid");
+
+        let cleaned = manager.cleanup_orphans();
+        assert!(
+            cleaned.is_empty(),
+            "proses dengan nama lain tidak boleh dibunuh"
+        );
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "proses lain harus tetap hidup"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn cleanup_orphans_membunuh_proses_yang_cocok() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        // Port yang benar-benar terpakai, supaya syarat "masih memegang port"
+        // terpenuhi seperti pada kasus nyata.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let spec = ServiceSpec::new("uji", "Uji", "/bin/sh", layout.root()).port(port);
+        manager.register(spec);
+
+        let record = format!("{{\"pid\":{pid},\"exe\":\"sh\",\"started_at\":0,\"ports\":[]}}");
+        std::fs::write(layout.run_dir().join("uji.pid"), record).expect("tulis pid");
+
+        let cleaned = manager.cleanup_orphans();
+        assert_eq!(cleaned.len(), 1, "proses dengan nama yang cocok dihentikan");
+        let _ = child.wait();
     }
 
     #[test]

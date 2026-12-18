@@ -377,3 +377,33 @@ html[data-theme="blue"] .banner.info { background: #dceaf9; color: #10365c; bord
 html[data-theme="blue"] dialog { background: #ffffff; color: #0f2740; border-color: #c9dcf0; }
 html[data-theme="blue"] .toggle { background: #c2d8ef; }
 html[data-theme="blue"] .toggle.on { background: #8aeee7; }
+
+/* ---------- aksesibilitas: target sentuh, status, kontras ---------- */
+.toggle {
+  min-width: 30px;
+  min-height: 24px;
+  padding: 5px 2px;
+  box-sizing: content-box;
+}
+.icon-btn {
+  min-width: 24px;
+  min-height: 24px;
+}
+.svc-state {
+  font-size: 11px;
+  color: #4b5563;
+  margin-left: 2px;
+}
+html[data-theme="dark"] .svc-state { color: #9aa2ad; }
+html[data-theme="blue"] .svc-state { color: #4a6a8a; }
+.svc-flag { color: #0f766e; }
+html[data-theme="dark"] .svc-flag { color: #8aeee7; }
+.bar-btn .ico svg, .svc-flag svg, .icon-btn svg { color: inherit; }
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 1px;
+}
+.setup-actions input { width: 120px; }

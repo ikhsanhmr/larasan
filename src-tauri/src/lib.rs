@@ -90,6 +90,7 @@ pub fn run() -> Result<(), String> {
         })
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
+            commands::service_status,
             commands::start_all,
             commands::stop_all,
             commands::start_service,
@@ -120,6 +121,7 @@ pub fn run() -> Result<(), String> {
             commands::port_report,
             commands::hosts_preview,
             commands::save_settings,
+            commands::window_action,
             commands::open_url,
             commands::open_path,
             update::check_update,

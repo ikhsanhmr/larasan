@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Extension {
@@ -17,6 +17,26 @@ fn is_comment(line: &str) -> bool {
 /// Mengubah nilai direktif, atau menambahkannya kalau belum ada. Baris yang
 /// dikomentari dibiarkan, dan direktif baru ditulis di bagian akhir supaya
 /// nilai yang aktif menang.
+/// Key harus nama direktif biasa, dan value tidak boleh memuat baris baru:
+/// keduanya bisa menulis baris tambahan ke php.ini.
+pub fn validate_directive(key: &str, value: &str) -> Result<()> {
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    {
+        return Err(Error::config(format!(
+            "invalid php.ini directive name: {key}"
+        )));
+    }
+    if value.contains('\n') || value.contains('\r') {
+        return Err(Error::config(
+            "a php.ini value must not contain a line break".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn set_directive(text: &str, key: &str, value: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut replaced = false;
@@ -138,6 +158,23 @@ pub fn set_extension(text: &str, name: &str, enabled: bool) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::validate_directive;
+
+    #[test]
+    fn direktif_dengan_baris_baru_ditolak() {
+        assert!(validate_directive("memory_limit", "256M\nauto_prepend_file=/tmp/x.php").is_err());
+        assert!(validate_directive("memory_limit", "256M\r\nallow_url_include=1").is_err());
+        assert!(validate_directive("memory_limit", "256M").is_ok());
+    }
+
+    #[test]
+    fn nama_direktif_aneh_ditolak() {
+        assert!(validate_directive("memory limit", "256M").is_err());
+        assert!(validate_directive("", "1").is_err());
+        assert!(validate_directive("x\nallow_url_include", "1").is_err());
+        assert!(validate_directive("opcache.enable", "1").is_ok());
+    }
+
     use super::*;
 
     const SAMPLE: &str =

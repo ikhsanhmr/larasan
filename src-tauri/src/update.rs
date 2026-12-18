@@ -105,7 +105,7 @@ pub async fn install_update(app: AppHandle, state: State<'_, UpdateState>) -> Re
 }
 
 #[tauri::command]
-pub fn update_progress(state: State<'_, UpdateState>) -> Result<UpdateProgressView, String> {
+pub async fn update_progress(state: State<'_, UpdateState>) -> Result<UpdateProgressView, String> {
     let progress = lock_state(&state)?;
     Ok(UpdateProgressView {
         stage: progress.stage.clone(),

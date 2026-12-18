@@ -280,8 +280,7 @@ impl Larasan {
             }
         }
 
-        self.manager = ServiceManager::new(self.layout.clone());
-        self.manager.register_all(specs);
+        self.manager.replace_specs(specs);
         notes
     }
 
@@ -721,6 +720,7 @@ impl Larasan {
     }
 
     pub fn set_php_directive(&self, key: &str, value: &str) -> Result<()> {
+        phpini::validate_directive(key, value)?;
         let path = self.ensure_php_ini()?;
         let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
         let updated = phpini::set_directive(&text, key, value);
@@ -762,7 +762,18 @@ impl Larasan {
     }
 
     pub fn tail_log(&self, service: &str, lines: usize) -> Result<Vec<String>> {
-        let path = self.layout.logs().join(format!("{service}.log"));
+        // Nama service dipakai sebagai nama berkas, jadi harus cocok dengan id
+        // yang dikenal. Tanpa ini, "../../Windows/win.ini" akan dibaca.
+        let known = self.manager.spec(service).is_some()
+            || matches!(service, "apache" | "nginx" | "php" | "mysql" | "postgres");
+        if !known {
+            return Err(Error::config(format!("unknown service: {service}")));
+        }
+        let file_name = format!("{service}.log");
+        if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
+            return Err(Error::config(format!("unknown service: {service}")));
+        }
+        let path = self.layout.logs().join(file_name);
         logs::tail(&path, lines)
     }
 
@@ -884,6 +895,12 @@ impl Larasan {
     pub fn set_ngrok_token(&mut self, token: &str) -> Result<()> {
         ngrok::save_token(&self.layout, token)?;
         Ok(())
+    }
+
+    /// Status proses saja, tanpa menyusun ulang spec, tanpa memeriksa hak
+    /// Administrator. Dipakai penyegaran ringan tiap beberapa detik.
+    pub fn service_statuses(&mut self) -> Vec<crate::process::ServiceStatus> {
+        self.manager.statuses()
     }
 
     pub fn snapshot(&mut self) -> Snapshot {

@@ -5,7 +5,9 @@
 //! tidak ada dependensi kriptografi besar yang harus ikut dibangun.
 
 use std::fs::File;
-use std::io::{BufReader, Read, Write};
+use std::io::BufReader;
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Component as PathComponent, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -142,14 +144,23 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> Result<usize> {
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
+        // Batas ukuran per entri: arsip vendor terbesar (MariaDB) berisi
+        // mysqld.exe puluhan MB, jadi 512 MB jauh di atas kebutuhan wajar dan
+        // menandakan arsip yang tidak masuk akal.
+        const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+        if entry.size() > MAX_ENTRY_BYTES {
+            return Err(Error::Archive {
+                path: archive.to_path_buf(),
+                reason: format!("{name} is larger than the 512 MB limit"),
+            });
+        }
         let mut out = File::create(&out_path).map_err(|e| Error::io(&out_path, e))?;
-        let mut buffer = Vec::new();
-        entry.read_to_end(&mut buffer).map_err(|e| Error::Archive {
+        // Streaming, bukan read_to_end: puncak memori tidak lagi mengikuti
+        // entri terbesar di dalam arsip.
+        std::io::copy(&mut entry, &mut out).map_err(|e| Error::Archive {
             path: archive.to_path_buf(),
-            reason: format!("failed to read {name}: {e}"),
+            reason: format!("failed to extract {name}: {e}"),
         })?;
-        out.write_all(&buffer)
-            .map_err(|e| Error::io(&out_path, e))?;
         count += 1;
     }
     Ok(count)
@@ -261,7 +272,7 @@ pub fn install_component(
     let target = layout.component_version_dir(&component.id, &component.version);
     if target.exists() {
         return Err(Error::msg(format!(
-            "{} {} sudah terpasang di {}",
+            "{} {} is already installed at {}",
             component.display,
             component.version,
             target.display()

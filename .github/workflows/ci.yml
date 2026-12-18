@@ -32,6 +32,15 @@ jobs:
       - name: Tes
         run: cargo test -p larasan-core
 
+      - name: Format lapisan Tauri
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Clippy lapisan Tauri
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Check lapisan Tauri
+        run: cargo check --manifest-path src-tauri/Cargo.toml
+
       - name: Tidak ada unwrap/expect/panic di kode produksi
         if: runner.os == 'Linux'
         run: python3 scripts/check-no-unwrap.py

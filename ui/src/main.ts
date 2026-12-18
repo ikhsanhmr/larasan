@@ -67,22 +67,22 @@ const SERVICE_COMPONENT: Record<string, string> = {
 let snapshot: Snapshot | null = null;
 
 const ICONS: Record<string, string> = {
-  lock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#12b76a" stroke-width="2.4"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
-  stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1a73e8" stroke-width="2.4"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
-  start: '<svg width="12" height="12" viewBox="0 0 24 24" fill="#12b76a"><path d="M7 4l13 8-13 8z"/></svg>',
-  web: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18"/></svg>',
-  database: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
-  terminal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>',
-  root: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
-  m_app: '<svg width="14" height="14" viewBox="0 0 24 24" fill="#12b76a"><rect x="3" y="3" width="18" height="18" rx="4"/></svg>',
-  m_www: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.2 2.6 2.2 13.4 0 16M12 4c-2.2 2.6-2.2 13.4 0 16"/></svg>',
-  m_quick: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/></svg>',
-  m_tools: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><path d="M14 6a4 4 0 1 0 4 4l-9 9-4-4z"/></svg>',
-  m_server: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><rect x="3" y="5" width="18" height="6" rx="2"/><rect x="3" y="13" width="18" height="6" rx="2"/></svg>',
-  m_db: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6"/></svg>',
-  m_code: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg>',
-  m_stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#1a73e8" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
-  m_prefs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#4b5563" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
+  lock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+  stop: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+  start: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>',
+  web: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18"/></svg>',
+  database: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
+  terminal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>',
+  root: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  m_app: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="18" height="18" rx="4"/></svg>',
+  m_www: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.2 2.6 2.2 13.4 0 16M12 4c-2.2 2.6-2.2 13.4 0 16"/></svg>',
+  m_quick: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 8v8M8 12h8"/></svg>',
+  m_tools: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 6a4 4 0 1 0 4 4l-9 9-4-4z"/></svg>',
+  m_server: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="6" rx="2"/><rect x="3" y="13" width="18" height="6" rx="2"/></svg>',
+  m_db: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6"/></svg>',
+  m_code: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg>',
+  m_stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+  m_prefs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
 };
 
 function icon(name: string): HTMLSpanElement {
@@ -143,6 +143,9 @@ function renderServices(services: ServiceStatus[]): void {
 
     const toggle = document.createElement("button");
     toggle.className = service.running ? "toggle on" : "toggle";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", service.running ? "true" : "false");
+    toggle.setAttribute("aria-label", `${service.display} service`);
     toggle.title = service.running ? `Stop ${service.display}` : `Start ${service.display}`;
     toggle.addEventListener("click", async () => {
       if (service.running) {
@@ -163,6 +166,12 @@ function renderServices(services: ServiceStatus[]): void {
     version.className = "svc-version";
     version.textContent = serviceVersion(service.id);
     row.appendChild(version);
+
+    // Keadaan tidak boleh hanya dibawa oleh warna.
+    const state = document.createElement("span");
+    state.className = "svc-state";
+    state.textContent = service.running ? "running" : "stopped";
+    row.appendChild(state);
 
     if (service.running && service.pid) {
       const flag = document.createElement("span");
@@ -484,7 +493,7 @@ function menuNodes(): MenuNode[] {
       label: "Larasan",
       icon: "m_app",
       submenu: [
-        { label: "About Larasan", action: () => banner(`Larasan 0.1.1\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
+        { label: "About Larasan", action: () => banner(`Larasan 0.1.2\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
       ],
     },
     {
@@ -509,7 +518,7 @@ function menuNodes(): MenuNode[] {
       label: "Tools",
       icon: "m_tools",
       submenu: [
-        { label: "Quick add components", action: () => void openPanel("Quick add", (body) => { body.textContent = "Install components from the Components panel."; }) },
+        { label: "Components...", action: openComponents },
         { label: "Log", action: () => void openLog() },
         { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
@@ -605,7 +614,7 @@ async function refresh(): Promise<void> {
   applyTheme(next.settings.theme);
 
   const phpVersion = next.components.find((item) => item.id === "php")?.active ?? "";
-  el("window-title").textContent = `Larasan 2026 v0.1.1 [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
+  el("window-title").textContent = `Larasan 2026 v0.1.2 [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
 
   renderServices(next.services);
 
@@ -664,14 +673,43 @@ function wire(): void {
   el("btn-help").addEventListener("click", () => banner(aboutText));
   el("btn-question").addEventListener("click", () => banner(aboutText));
   el("btn-preferences").addEventListener("click", openSettings);
+
+  for (const [id, action] of [
+    ["win-min", "minimize"],
+    ["win-max", "maximize"],
+    ["win-close", "close"],
+  ] as Array<[string, string]>) {
+    el(id).addEventListener("click", () => {
+      void invoke("window_action", { action });
+    });
+  }
   wireUpdates();
 
   el("btn-toggle").addEventListener("click", async () => {
+    const button = el<HTMLButtonElement>("btn-toggle");
+    if (button.dataset.busy === "1") {
+      return;
+    }
     const running = (snapshot?.services ?? []).some((service) => service.running);
-    const report = await call<ActionReport>(running ? "stop_all" : "start_all");
-    banner(reportText(report) || (running ? "All services stopped" : "All services were asked to start"),
-      report.failed.length ? "error" : "info");
-    await refresh();
+    button.dataset.busy = "1";
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    const label = el("toggle-label");
+    const previous = label.textContent;
+    label.textContent = running ? "Stopping..." : "Starting...";
+    try {
+      const report = await call<ActionReport>(running ? "stop_all" : "start_all");
+      banner(reportText(report) || (running ? "All services stopped" : "All services were asked to start"),
+        report.failed.length ? "error" : "info");
+      await refresh();
+    } finally {
+      button.dataset.busy = "0";
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      if (label.textContent === "Stopping..." || label.textContent === "Starting...") {
+        label.textContent = previous;
+      }
+    }
   });
 
   el("btn-web").addEventListener("click", () => {
@@ -715,9 +753,36 @@ function wire(): void {
   el("btn-root").addEventListener("click", () => void call("open_path", { kind: "root" }));
 }
 
+// Penyegaran ringan: hanya status proses, tanpa rebuild_specs atau is_elevated.
+function startStatusPolling(): void {
+  window.setInterval(() => {
+    void (async () => {
+      try {
+        const statuses = await invoke<ServiceStatus[]>("service_status");
+        if (!snapshot) {
+          return;
+        }
+        const changed =
+          statuses.length !== snapshot.services.length ||
+          statuses.some((next) => {
+            const current = snapshot?.services.find((item) => item.id === next.id);
+            return !current || current.running !== next.running || current.pid !== next.pid;
+          });
+        if (changed) {
+          snapshot = { ...snapshot, services: statuses };
+          renderServices(statuses);
+        }
+      } catch {
+        // Jendela sedang ditutup atau backend sibuk; coba lagi pada putaran berikut.
+      }
+    })();
+  }, 3000);
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   wire();
   void refresh();
+  startStatusPolling();
 });
 
 type UpdateInfo = {
@@ -1060,6 +1125,119 @@ function openSetup(): void {
         renderPlan(plan);
       } catch (error) {
         status.textContent = `Could not read the vendor manifests: ${String(error)}`;
+      }
+    })();
+  });
+}
+
+type ComponentTemplate = {
+  id: string;
+  display: string;
+  homepage: string;
+  url_template: string;
+  checksum_url_template: string | null;
+  notes: string;
+};
+
+function openComponents(): void {
+  openPanel("Components", (body) => {
+    const box = document.createElement("div");
+    box.className = "grid full";
+    const status = document.createElement("p");
+    status.className = "full";
+    status.textContent = "Reading the component catalog...";
+    const list = document.createElement("div");
+    list.className = "full setup-list";
+    box.append(status, list);
+    body.appendChild(box);
+
+    void (async () => {
+      try {
+        const templates = await invoke<ComponentTemplate[]>("catalog_templates");
+        status.textContent =
+          "Larasan does not ship these binaries. Each row installs the version you type from the vendor's own site and checks the SHA256 you provide.";
+        for (const template of templates) {
+          const view = snapshot?.components.find((item) => item.id === template.id);
+          const versions = view?.installed ?? [];
+
+          const row = document.createElement("div");
+          row.className = "setup-row";
+
+          const name = document.createElement("span");
+          name.className = "setup-name";
+          name.textContent = versions.length
+            ? `${template.display} — ${versions.join(", ")}`
+            : template.display;
+
+          const controls = document.createElement("span");
+          controls.className = "setup-actions";
+
+          const versionInput = document.createElement("input");
+          versionInput.placeholder = "version";
+          versionInput.size = 8;
+          versionInput.setAttribute("aria-label", `Version for ${template.display}`);
+
+          const checksumInput = document.createElement("input");
+          checksumInput.placeholder = template.checksum_url_template ? "checksum (optional)" : "sha256";
+          checksumInput.size = 14;
+          checksumInput.setAttribute("aria-label", `SHA256 for ${template.display}`);
+
+          const install = document.createElement("button");
+          install.className = "link-btn";
+          install.textContent = "Install";
+          install.addEventListener("click", () => {
+            void (async () => {
+              install.disabled = true;
+              install.textContent = "Installing...";
+              status.textContent = `Installing ${template.display} ${versionInput.value.trim()}...`;
+              try {
+                await invoke("install_component", {
+                  id: template.id,
+                  version: versionInput.value.trim(),
+                  checksum: checksumInput.value.trim() || null,
+                });
+                status.textContent = `${template.display} installed.`;
+                await refresh();
+                openComponents();
+              } catch (error) {
+                status.textContent = `Could not install ${template.display}: ${String(error)}`;
+                install.disabled = false;
+                install.textContent = "Install";
+              }
+            })();
+          });
+
+          controls.append(versionInput, checksumInput, install);
+
+          if (versions.length > 1) {
+            const active = document.createElement("select");
+            active.setAttribute("aria-label", `Active version of ${template.display}`);
+            for (const version of versions) {
+              const option = document.createElement("option");
+              option.value = version;
+              option.textContent = version;
+              active.appendChild(option);
+            }
+            active.value = view?.active ?? versions[0];
+            active.addEventListener("change", () => {
+              void (async () => {
+                try {
+                  await call("switch_version", { id: template.id, version: active.value });
+                  status.textContent = `${template.display} now uses ${active.value}.`;
+                  await refresh();
+                } catch {
+                  status.textContent = `Could not switch ${template.display} to ${active.value}.`;
+                }
+              })();
+            });
+            controls.append(active);
+          }
+
+          row.append(name, controls);
+          list.appendChild(row);
+        }
+      } catch (error) {
+        status.textContent = `Could not read the catalog: ${String(error)}`;
       }
     })();
   });

@@ -48,6 +48,33 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Nama executable dari sebuah PID, dipakai untuk memastikan proses yang
+/// dibunuh memang proses komponen ini dan bukan PID yang sudah dipakai ulang.
+#[cfg(windows)]
+pub fn process_name(pid: u32) -> Option<String> {
+    let filter = format!("PID eq {pid}");
+    let output = Command::new("tasklist")
+        .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next()?.trim();
+    let name = first.split(',').next()?.trim_matches('"').trim();
+    if name.is_empty() || name.starts_with("INFO:") {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// Nama executable dari sebuah PID, dibaca dari /proc.
+#[cfg(not(windows))]
+pub fn process_name(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|text| text.trim().to_string())
+}
+
 /// Menghentikan proses beserta anak-anaknya. Di Windows memakai
 /// `taskkill /T /F` supaya Apache/MySQL tidak meninggalkan proses yatim.
 pub fn kill_tree(pid: u32) -> Result<()> {
@@ -104,8 +131,28 @@ pub fn default_hosts_path() -> PathBuf {
     }
 }
 
+/// Hanya http dan https yang boleh dibuka. Tanpa ini, `file://` atau path
+/// UNC bisa dipakai untuk membuka apa pun lewat perintah yang sama.
+pub fn validate_url(url: &str) -> Result<()> {
+    let lowered = url.trim().to_ascii_lowercase();
+    if lowered.starts_with("http://") || lowered.starts_with("https://") {
+        if url
+            .chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '\'')
+        {
+            return Err(Error::config(format!("invalid URL: {url}")));
+        }
+        Ok(())
+    } else {
+        Err(Error::config(format!(
+            "only http and https URLs can be opened, got: {url}"
+        )))
+    }
+}
+
 /// Membuka URL di browser default.
 pub fn open_url(url: &str) -> Result<()> {
+    validate_url(url)?;
     #[cfg(windows)]
     {
         let mut cmd = Command::new("cmd");

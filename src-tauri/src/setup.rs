@@ -159,7 +159,7 @@ fn system_php_dir() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
+pub async fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
     let setup = app.state::<SetupState>();
     let app_state = app.state::<AppState>();
     let fetcher = ProgressFetcher {
@@ -266,7 +266,7 @@ pub fn setup_start(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn setup_progress(state: State<'_, SetupState>) -> Result<SetupView, String> {
+pub async fn setup_progress(state: State<'_, SetupState>) -> Result<SetupView, String> {
     let progress = state.snapshot();
     Ok(SetupView {
         running: progress.running,
@@ -280,7 +280,7 @@ pub fn setup_progress(state: State<'_, SetupState>) -> Result<SetupView, String>
 }
 
 #[tauri::command]
-pub fn setup_use_system_php(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn setup_use_system_php(app: AppHandle, path: String) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.with(|core| {
         let mut settings = core.settings();

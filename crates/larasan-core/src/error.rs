@@ -48,7 +48,7 @@ pub enum Error {
     #[error("failed to open archive {path}: {reason}")]
     Archive { path: PathBuf, reason: String },
 
-    #[error("butuh hak Administrator: {0}")]
+    #[error("needs Administrator rights: {0}")]
     ElevationRequired(String),
 
     #[error("process error: {0}")]
