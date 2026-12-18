@@ -55,6 +55,25 @@ pub(crate) mod testutil {
         bentuk(kiri) == bentuk(kanan)
     }
 
+    /// Meloloskan penjaga folder aman untuk seluruh proses tes.
+    ///
+    /// Penjaga itu menilai ACL folder sungguhan, dan folder temp runner
+    /// Windows bisa ditulisi pengguna lain. Kalau setiap tes yang hanya ingin
+    /// membuka engine ikut dinilai, hasil tes bergantung pada mesin: tes yang
+    /// sama lulus di satu runner dan gagal di runner lain. Tes seperti itu
+    /// memakai jalan keluar resmi milik aplikasi (`LARASAN_ALLOW_UNSAFE_FOLDER`
+    /// =1), disetel sekali per proses.
+    ///
+    /// Tes yang memang menguji penjaga tidak memakai variabel ini: mereka
+    /// memanggil `periksa_folder_aman_dengan` dengan parameter eksplisit,
+    /// sehingga jalur menolak dan jalur meloloskan tetap teruji.
+    pub fn loloskan_penjaga() {
+        static SEKALI: std::sync::Once = std::sync::Once::new();
+        SEKALI.call_once(|| {
+            std::env::set_var("LARASAN_ALLOW_UNSAFE_FOLDER", "1");
+        });
+    }
+
     /// Folder temp untuk tes yang membuka engine.
     ///
     /// `tempfile::tempdir()` memakai folder temp bawaan sistem, dan di Windows
@@ -68,6 +87,7 @@ pub(crate) mod testutil {
     /// sekali per proses, bukan sekali per tes, supaya `icacls` tidak dipanggil
     /// puluhan kali.
     pub fn tempdir_aman() -> tempfile::TempDir {
+        loloskan_penjaga();
         tempfile::Builder::new()
             .prefix("larasan-uji-")
             .tempdir_in(folder_dasar())
@@ -180,7 +200,7 @@ pub(crate) mod testutil {
 
     /// Menyisakan Administrator dan SYSTEM saja yang bisa menulis.
     #[cfg(windows)]
-    fn sempitkan_acl(folder: &Path) {
+    pub(crate) fn sempitkan_acl(folder: &Path) {
         use std::process::Command;
 
         let icacls = std::path::PathBuf::from(

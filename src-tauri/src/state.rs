@@ -111,19 +111,6 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Menyalakan kembali service yang sebelumnya diminta menyala, tanpa
-    /// mengembalikan galat. Dipakai jalur pembaruan: kalau pemasangan gagal,
-    /// lingkungan kerja pengguna harus kembali seperti semula.
-    // Jalur pembaruan belum memanggil ini; dibiarkan agar siap dipakai.
-    #[allow(dead_code)]
-    pub fn resume_desired_quietly(&self) {
-        if let Ok(mut guard) = self.core.lock() {
-            if let Some(core) = guard.as_mut() {
-                let _ = core.resume_desired();
-            }
-        }
-    }
-
     /// Apakah ada service yang menyala. Dipakai penjaga pemasangan pembaruan:
     /// berkas komponen dipegang proses yang sedang berjalan.
     pub fn any_service_running(&self) -> bool {

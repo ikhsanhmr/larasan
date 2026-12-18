@@ -2110,6 +2110,10 @@ mod tests {
     use crate::state::State;
 
     fn engine_di(dir: &std::path::Path) -> Larasan {
+        // Tes ini tidak menguji penjaga folder aman; ACL folder temp runner
+        // bukan urusannya. Jalan keluar resmi aplikasi dipakai supaya hasilnya
+        // tidak bergantung pada mesin.
+        crate::testutil::loloskan_penjaga();
         let layout = Layout::new(dir);
         layout.ensure().expect("folder");
         let mut state = State::default();
@@ -2964,7 +2968,7 @@ const BATAS_ENTRI_SITUS: usize = 2000;
 /// Pemeriksaan yang tidak bisa dilakukan diperlakukan sebagai penolakan,
 /// dengan jalan keluar eksplisit lewat `LARASAN_ALLOW_UNSAFE_FOLDER=1`.
 fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
-    periksa_folder_aman_dengan(layout, notes, true)
+    periksa_folder_aman_dengan(layout, notes, true, folder_aman_diloloskan())
 }
 
 /// Inti penjaga, dengan hak Administrator sebagai parameter supaya jalur
@@ -2974,6 +2978,7 @@ fn periksa_folder_aman_dengan(
     layout: &Layout,
     notes: &mut Vec<String>,
     elevated: bool,
+    diloloskan: bool,
 ) -> Result<()> {
     if !elevated {
         return Ok(());
@@ -3022,7 +3027,7 @@ fn periksa_folder_aman_dengan(
         return Ok(());
     }
     let ringkas = masalah.join("; ");
-    if folder_aman_diloloskan() {
+    if diloloskan {
         let pesan = format!(
             "running as Administrator even though {ringkas} (allowed by LARASAN_ALLOW_UNSAFE_FOLDER)"
         );
@@ -3064,10 +3069,18 @@ fn tulis_catatan_keamanan(layout: &Layout, pesan: &str) {
 
 /// Apakah pengguna memilih jalan keluar eksplisit `LARASAN_ALLOW_UNSAFE_FOLDER`.
 fn folder_aman_diloloskan() -> bool {
-    std::env::var("LARASAN_ALLOW_UNSAFE_FOLDER")
-        .map(|nilai| {
+    nilai_diloloskan(std::env::var("LARASAN_ALLOW_UNSAFE_FOLDER").ok().as_deref())
+}
+
+/// Membaca nilai jalan keluar `LARASAN_ALLOW_UNSAFE_FOLDER`.
+///
+/// Dipisah dari pembacaan environment supaya bisa dites tanpa mengubah
+/// variabel proses, yang akan memengaruhi tes lain yang berjalan bersamaan.
+fn nilai_diloloskan(nilai: Option<&str>) -> bool {
+    nilai
+        .map(|isi| {
             matches!(
-                nilai.trim().to_ascii_lowercase().as_str(),
+                isi.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes"
             )
         })
@@ -3252,6 +3265,10 @@ mod tests_baru {
     use crate::state::State;
 
     fn engine_di(dir: &std::path::Path) -> Larasan {
+        // Tes ini tidak menguji penjaga folder aman; ACL folder temp runner
+        // bukan urusannya. Jalan keluar resmi aplikasi dipakai supaya hasilnya
+        // tidak bergantung pada mesin.
+        crate::testutil::loloskan_penjaga();
         let layout = Layout::new(dir);
         layout.ensure().expect("folder");
         let mut state = State::default();
@@ -3431,7 +3448,7 @@ mod tests_baru {
         let layout = Layout::new(folder.path());
         layout.ensure().expect("layout");
         let mut catatan = Vec::new();
-        periksa_folder_aman_dengan(&layout, &mut catatan, false)
+        periksa_folder_aman_dengan(&layout, &mut catatan, false, false)
             .expect("tanpa hak Administrator penjaga dilewati");
         assert!(catatan.is_empty());
     }
@@ -3511,17 +3528,35 @@ mod tests_baru {
 
     #[cfg(windows)]
     #[test]
-    fn folder_uji_lolos_penjaga_acl() {
-        // Membuktikan helper tesnya benar: folder dari tempdir_aman sudah
-        // sempit ACL-nya, jadi penjaga tidak menolaknya. Kalau tes ini gagal di
-        // Windows, yang salah helper-nya, bukan penjaganya.
-        let folder = crate::testutil::tempdir_aman();
+    fn penjaga_menerima_folder_yang_acl_nya_disempitkan_tes() {
+        // Tes ini menyiapkan sendiri kondisi yang sah, bukan mewarisi ACL
+        // folder temp runner: folder baru, lalu ACL-nya disempitkan ke
+        // Administrators dan SYSTEM. Penjaga harus menerimanya.
+        let folder = tempfile::tempdir().expect("tempdir");
+        crate::testutil::sempitkan_acl(folder.path());
+        let layout = Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        let mut catatan = Vec::new();
+        periksa_folder_aman_dengan(&layout, &mut catatan, true, false)
+            .expect("folder yang ACL-nya sudah sempit harus diterima penjaga");
         assert!(
-            crate::platform::users_can_write(folder.path()).expect("periksa ACL folder uji")
-                == Some(false),
-            "folder uji {} masih bisa ditulisi pengguna lain",
-            folder.path().display()
+            catatan.is_empty(),
+            "folder sempit tidak boleh menghasilkan catatan: {catatan:?}"
         );
+    }
+
+    #[test]
+    fn nilai_jalan_keluar_folder_aman_dibaca_dari_teks() {
+        for nilai in ["1", "true", "yes", " TRUE ", "Yes"] {
+            assert!(nilai_diloloskan(Some(nilai)), "{nilai:?} harus meloloskan");
+        }
+        for nilai in ["", "0", "false", "no", "2", "tidak"] {
+            assert!(
+                !nilai_diloloskan(Some(nilai)),
+                "{nilai:?} tidak boleh meloloskan"
+            );
+        }
+        assert!(!nilai_diloloskan(None), "variabel kosong tidak meloloskan");
     }
 
     #[cfg(windows)]
@@ -3552,7 +3587,7 @@ mod tests_baru {
         );
 
         let mut catatan = Vec::new();
-        let pesan = periksa_folder_aman_dengan(&layout, &mut catatan, true)
+        let pesan = periksa_folder_aman_dengan(&layout, &mut catatan, true, false)
             .expect_err("folder longgar harus ditolak")
             .to_string();
         assert!(
@@ -3568,12 +3603,13 @@ mod tests_baru {
             "saran lama menyesatkan: {pesan}"
         );
 
-        // Jalan keluar eksplisit: lolos, alasannya masuk banner dan security.log.
-        std::env::set_var("LARASAN_ALLOW_UNSAFE_FOLDER", "1");
+        // Jalan keluar eksplisit: diloloskan=true adalah apa yang dipakai
+        // aplikasi saat pengguna menyetel LARASAN_ALLOW_UNSAFE_FOLDER=1.
+        // Parameternya eksplisit supaya tes ini tidak mengubah environment
+        // proses yang dipakai tes lain secara bersamaan.
         let mut catatan_lolos = Vec::new();
-        let hasil = periksa_folder_aman_dengan(&layout, &mut catatan_lolos, true);
-        std::env::remove_var("LARASAN_ALLOW_UNSAFE_FOLDER");
-        hasil.expect("LARASAN_ALLOW_UNSAFE_FOLDER=1 harus meloloskan");
+        periksa_folder_aman_dengan(&layout, &mut catatan_lolos, true, true)
+            .expect("folder longgar harus diloloskan lewat jalan keluar eksplisit");
         assert!(
             catatan_lolos
                 .iter()
