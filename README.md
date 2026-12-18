@@ -22,7 +22,7 @@ Cara pasang:
 Cek checksum (opsional, di PowerShell):
 
 ```powershell
-Get-FileHash .\Larasan_0.1.3_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Larasan_<versi>_x64-setup.exe -Algorithm SHA256
 ```
 
 Bandingkan hasilnya dengan isi berkas `.sha256` dari halaman rilis yang sama.
@@ -34,9 +34,9 @@ Sertifikat code signing tidak dibeli untuk proyek ini, dan sertifikat self-signe
 Yang benar-benar bekerja adalah menghapus Mark of the Web pada berkas installer. Setelah diunduh, lakukan salah satu:
 
 - Klik kanan berkas installer, pilih **Properties**, centang **Unblock** di bagian bawah, lalu **OK**.
-- Atau di PowerShell: `Unblock-File .\Larasan_0.1.3_x64-setup.exe`
+- Atau di PowerShell: `Unblock-File .\Larasan_<versi>_x64-setup.exe`
 
-Cara lain: jalankan installer dari PowerShell (`Start-Process .\Larasan_0.1.3_x64-setup.exe`), pemeriksaan SmartScreen tidak berjalan di jalur ini.
+Cara lain: jalankan installer dari PowerShell (`Start-Process .\Larasan_<versi>_x64-setup.exe`), pemeriksaan SmartScreen tidak berjalan di jalur ini.
 
 Setelah terpasang, pembaruan lewat updater aplikasi tidak membawa Mark of the Web, jadi peringatan hanya muncul sekali pada instalasi pertama.
 
@@ -177,7 +177,10 @@ Yang **belum** ada di UI walaupun kodenya ada di inti: ngrok (perintahnya ada, t
 cargo test -p larasan-core          # unit test logika inti
 cargo clippy -p larasan-core --all-targets -- -D warnings
 python3 scripts/check-no-unwrap.py  # memastikan tidak ada unwrap/expect di kode produksi
+npm --prefix ui run verify          # harness UI di peramban tiruan
 ```
+
+Harness UI menjalankan setiap nama yang terdaftar di `ui/harness/expected-checks.txt`, dan menolak lulus kalau ada nama terdaftar yang tidak dijalankan atau ada pemeriksaan yang jalan tanpa terdaftar. Yang perlu diperiksa saat angka bergerak bukan apakah jumlah di dokumen ini cocok, melainkan apakah harness masih menolak kedua keadaan itu. Jumlah nama saat ini 203.
 
 ## Lisensi
 
