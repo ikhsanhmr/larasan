@@ -2898,11 +2898,31 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
   if (values === null) {
     return;
   }
+  // Perintah ini bisa lama (Laravel memakai Composer), jadi keadaannya
+  // ditulis di banner sebelum perintah dijalankan: pengguna harus bisa melihat
+  // bahwa Larasan masih bekerja, bukan diam tanpa penanda. Ringkasan akhirnya
+  // memakai apa yang dilaporkan backend: folder hasil dan catatannya.
+  banner(
+    kind === "laravel"
+      ? `Working... creating ${values.name}. Laravel is downloaded through Composer, so this needs an internet connection.`
+      : `Working... creating ${values.name}.`,
+    "info",
+  );
   try {
-    const plan = await call<{ name: string; dir: string }>("quick_app", { kind, name: values.name });
-    banner(`Project ${plan.name} created at ${plan.dir}`, "success");
+    const plan = await call<{ name: string; dir: string; notes?: string[] }>("quick_app", {
+      kind,
+      name: values.name,
+    });
+    const catatan = (plan.notes ?? []).filter((item) => item.trim() !== "");
+    banner(
+      [`Project ${plan.name} created at ${plan.dir}.`, ...catatan].join(" "),
+      "success",
+      plan.dir,
+    );
   } catch {
-    // call() sudah menampilkan galatnya di banner.
+    // call() sudah menampilkan galatnya di banner; kalimat ini menyebut bahwa
+    // proyeknya tidak selesai, supaya kegagalan tidak terbaca sebagai sukses.
+    banner(`The project ${values.name} was not created; see the reason above.`, "error");
   }
   await refresh();
 }
@@ -3938,7 +3958,15 @@ function openProfiles(): void {
     note.textContent = active
       ? "A profile is active when every service it lists is running and its web server and PHP version match the current settings."
       : "Starting a profile applies the web server and PHP version it names, then starts its services. A service that is not installed is reported as skipped.";
-    body.append(status, note);
+    // C-02: profil Node dan Python tidak disediakan karena Larasan tidak bisa
+    // menyalakan layanan Node.js atau Python (profiles::alasan_hapus). Tempat
+    // orang mencarinya adalah panel ini, jadi di sini kalimatnya, lengkap
+    // dengan jalan yang benar-benar tersedia: Procfile situs.
+    const nodeNote = document.createElement("p");
+    nodeNote.className = "panel-note";
+    nodeNote.textContent =
+      "Node.js and Python profiles are not provided: Larasan cannot start Node.js or Python services. To run a Node.js or Python app, put it in www and start it from that site's Procfile; Larasan runs the command written there.";
+    body.append(status, note, nodeNote);
 
     if (profiles.length === 0) {
       const empty = document.createElement("p");
@@ -3967,6 +3995,15 @@ function openProfiles(): void {
       if (profile.php_version) {
         bits.push(`PHP ${profile.php_version}`);
       }
+      // Profil lama bisa menyebut layanan yang tidak bisa dinyalakan Larasan
+      // (node, python, postgres dari versi sebelumnya). Barisnya harus
+      // mengatakannya, dan Start-nya tidak boleh menawarkan sesuatu yang pasti
+      // gagal.
+      const dikenal = new Set((snapshot?.services ?? []).map((service) => service.id));
+      const takDidukung = profile.services.filter((id) => !dikenal.has(id));
+      if (takDidukung.length > 0) {
+        bits.push(`not supported: ${takDidukung.join(", ")}`);
+      }
       state.textContent = bits.join(" · ");
       const actions = document.createElement("span");
       actions.className = "setup-actions";
@@ -3976,6 +4013,10 @@ function openProfiles(): void {
           start.disabled = false;
         });
       });
+      if (takDidukung.length > 0) {
+        start.disabled = true;
+        start.title = `Larasan cannot start ${takDidukung.join(", ")}, so this profile cannot run`;
+      }
       actions.appendChild(start);
       // Profil yang layanannya menyala mendapat tombol Stop di baris yang
       // sama; cara profil dinyalakan tidak berubah.

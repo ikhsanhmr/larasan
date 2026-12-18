@@ -18,6 +18,9 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -474,6 +477,7 @@ const openPath = async (doc, labels) => {
   if (restoreBtn) {
     restoreBtn.click();
     await wait(250);
+    window.__DEBUG_RESTORE__ = { ada: !!restoreBtn, buka: document.getElementById("dialog").open, judul: document.getElementById("dialog-title").textContent };
     const dialogText = document.getElementById("dialog-body").textContent;
     ok("Database: konfirmasi menyebut data saat ini akan ditimpa",
       dialogText.includes("overwrites the current contents of database blog") && dialogText.includes("cannot be undone"),
@@ -485,7 +489,8 @@ const openPath = async (doc, labels) => {
     const stillOpen = document.getElementById("dialog").open;
     const calledTooSoon = window.__CALLS__.some((c) => c.cmd === "restore_database");
     ok("Database: nama database yang salah menahan restore", stillOpen && !calledTooSoon,
-      document.getElementById("dialog-body").textContent.slice(0, 120));
+      "dialog terbuka: " + stillOpen + ", restore_database dipanggil: " + calledTooSoon + " / galat " + JSON.stringify(window.__PAGE_ERRORS__ || []) + " / " +
+        document.getElementById("dialog-body").textContent.slice(0, 90));
     type(confirmField, "blog");
     document.getElementById("dialog-form").requestSubmit();
     await wait(600);
@@ -1776,6 +1781,137 @@ const openPath = async (doc, labels) => {
       : "tidak ada tombol");
   matiFrame.remove();
 
+  // C-08: Quick app menunjukkan bahwa ia masih bekerja, lalu meringkas apa
+  // yang dibuat dan apa yang dilaporkan backend.
+  const quickFrame = await frame("quicklambat=1");
+  const qDoc = quickFrame.contentWindow.document;
+  await wait(500);
+  qDoc.getElementById("menu-button").click();
+  await wait(200);
+  const qQuick = [...qDoc.querySelectorAll("#menu .menu-item")]
+    .find((node) => node.querySelector(".label")?.textContent === "Quick app");
+  if (qQuick) qQuick.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  await wait(150);
+  const qLaravel = [...qDoc.querySelectorAll("#menu .menu-item")]
+    .find((node) => node.querySelector(".label")?.textContent === "Laravel");
+  if (qLaravel) qLaravel.click();
+  await wait(400);
+  const qInput = qDoc.querySelector("#dialog-body input");
+  if (qInput) {
+    qInput.value = "demo-lambat";
+    qInput.dispatchEvent(new Event("input", { bubbles: true }));
+    qDoc.getElementById("dialog-form").requestSubmit();
+  }
+  await wait(200);
+  const qBannerKerja = qDoc.getElementById("banner");
+  ok("Quick app: selama berjalan banner menyebut Working dan sebabnya kalau lama",
+    !qBannerKerja.hidden &&
+      qBannerKerja.textContent.startsWith("Working... creating demo-lambat") &&
+      qBannerKerja.textContent.includes("Composer"),
+    qBannerKerja.textContent.slice(0, 120));
+  await wait(1200);
+  const qBannerAkhir = qDoc.getElementById("banner");
+  ok("Quick app: sesudah selesai ringkasannya menyebut folder dan catatan backend",
+    qBannerAkhir.className.includes("banner--success") &&
+      qBannerKerja.textContent.includes("Project demo-lambat created at") &&
+      qBannerKerja.textContent.includes("downloaded through Composer"),
+    qBannerAkhir.textContent.slice(0, 160));
+  quickFrame.remove();
+
+  const quickFailFrame = await frame("quickfail=1");
+  const qfDoc = quickFailFrame.contentWindow.document;
+  await wait(500);
+  qfDoc.getElementById("menu-button").click();
+  await wait(200);
+  const qfQuick = [...qfDoc.querySelectorAll("#menu .menu-item")]
+    .find((node) => node.querySelector(".label")?.textContent === "Quick app");
+  if (qfQuick) qfQuick.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  await wait(150);
+  const qfLaravel = [...qfDoc.querySelectorAll("#menu .menu-item")]
+    .find((node) => node.querySelector(".label")?.textContent === "Laravel");
+  if (qfLaravel) qfLaravel.click();
+  await wait(400);
+  const qfInput = qfDoc.querySelector("#dialog-body input");
+  if (qfInput) {
+    qfInput.value = "demo-gagal";
+    qfInput.dispatchEvent(new Event("input", { bubbles: true }));
+    qfDoc.getElementById("dialog-form").requestSubmit();
+  }
+  await wait(800);
+  const qfBanner = qfDoc.getElementById("banner");
+  ok("Quick app: kegagalan berakhir di banner yang menyebut proyeknya tidak dibuat",
+    qfBanner.className.includes("banner--error") &&
+      qfBanner.textContent.includes("The project demo-gagal was not created"),
+    qfBanner.textContent.slice(0, 130));
+  quickFailFrame.remove();
+
+  // Ikon situs yang dijeda harus terlihat mati di ketiga tema, dan tidak ada
+  // kontrol mati yang menampilkan kursor tangan.
+  const temaIkon = [];
+  for (const tema of ["light", "dark", "blue"]) {
+    const ikonFrame = await frame("theme=" + tema);
+    const ikonDoc = ikonFrame.contentWindow.document;
+    await wait(700);
+    const baris = [...ikonDoc.querySelectorAll("#site-list .site-row")];
+    const mati = baris.find((row) => row.querySelector(".site-tag"))?.querySelector(".site-icon");
+    const hidup = baris.find((row) => !row.querySelector(".site-tag"))?.querySelector(".site-icon");
+    const gayaMati = mati ? ikonDoc.defaultView.getComputedStyle(mati) : null;
+    const gayaHidup = hidup ? ikonDoc.defaultView.getComputedStyle(hidup) : null;
+    temaIkon.push({
+      tema,
+      mati: gayaMati ? gayaMati.opacity + "/" + gayaMati.cursor : "tidak ada",
+      hidup: gayaHidup ? gayaHidup.opacity + "/" + gayaHidup.cursor : "tidak ada",
+      lulus: !!gayaMati && !!gayaHidup &&
+        Number(gayaMati.opacity) < Number(gayaHidup.opacity) &&
+        gayaMati.cursor === "default" && gayaHidup.cursor === "pointer",
+    });
+    ikonFrame.remove();
+  }
+  ok("Sites: ikon situs yang dijeda terlihat mati di ketiga tema",
+    temaIkon.every((item) => item.lulus),
+    temaIkon.map((item) => item.tema + ": mati " + item.mati + ", hidup " + item.hidup).join(" | "));
+
+  const kursorFrame = await frame("norun=1&noready=1");
+  const kDoc2 = kursorFrame.contentWindow.document;
+  await wait(800);
+  kDoc2.getElementById("btn-preferences").click();
+  await wait(500);
+  const kursorSalah = [...kDoc2.querySelectorAll("button[disabled]")]
+    .filter((node) => kDoc2.defaultView.getComputedStyle(node).cursor === "pointer")
+    .map((node) => node.textContent.trim().slice(0, 30) || node.id);
+  ok("kontrol mati tidak memakai kursor tangan",
+    kursorSalah.length === 0,
+    kursorSalah.length === 0 ? "tidak ada" : kursorSalah.join(", "));
+  kursorFrame.remove();
+
+  // C-02: profil Node/Python tidak disediakan, dan panel Profiles mengatakannya
+  // di tempat orang mencarinya, lengkap dengan jalan yang tersedia.
+  const profilFrame = await frame("mysql=1");
+  const profDoc = profilFrame.contentWindow.document;
+  await openPath(profDoc, ["Tools", "Profiles", "Profile details..."]);
+  await wait(500);
+  const pfNotes = [...profDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((node) => node.textContent).join(" | ");
+  const nodeRow = [...profDoc.querySelectorAll("#panel-body .setup-row")]
+    .find((row) => row.querySelector(".setup-name")?.textContent === "Node");
+  const nodeStart = nodeRow ? [...nodeRow.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Start") : null;
+  ok("Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati",
+    !!nodeRow &&
+      nodeRow.querySelector(".setup-state").textContent.includes("not supported: node") &&
+      !!nodeStart && nodeStart.disabled === true &&
+      nodeStart.title.includes("cannot start node"),
+    nodeRow
+      ? nodeRow.querySelector(".setup-state").textContent.slice(0, 120) +
+        " / Start mati: " + (nodeStart ? nodeStart.disabled : "tidak ada tombol")
+      : "baris Node tidak ada");
+  ok("Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya",
+    pfNotes.includes("Node.js and Python profiles are not provided") &&
+      pfNotes.includes("Larasan cannot start Node.js or Python services") &&
+      pfNotes.includes("Procfile"),
+    pfNotes.slice(0, 170));
+  profilFrame.remove();
+
   // C-06: sebelum backup dijalankan, panel menyebut database dan tujuannya;
   // sesudahnya, nama berkas dan ukurannya, plus aturan rotasi yang dipakai.
   const backupC06Frame = await frame("mysql=1");
@@ -2123,14 +2259,57 @@ if (patokanGanda.length > 0) {
 }
 const patokanSet = new Set(expectedNames);
 
+// Skrip halaman disimpan sebagai template String.raw, jadi node --check pada
+// berkas ini tidak membuktikan skrip yang benar-benar dikirim ke halaman bisa
+// diurai: dua `const` bernama sama di lingkup yang sama lolos di sini dan baru
+// meledak di peramban, dengan keluaran kosong. Karena itu skripnya ditulis ke
+// berkas lalu diurai dengan node --check sebelum peramban dijalankan.
+const skripHalaman = checks;
+const berkasSkrip = join(tmpdir(), `larasan-checks-${process.pid}.js`);
+writeFileSync(berkasSkrip, skripHalaman);
+try {
+  execFileSync(process.execPath, ["--check", berkasSkrip], { stdio: "pipe" });
+} catch (error) {
+  const keluaran = [error.stderr, error.stdout]
+    .filter(Boolean)
+    .map((buf) => buf.toString())
+    .join("\n")
+    .trim();
+  console.error(`skrip halaman tidak bisa diurai (${berkasSkrip}):`);
+  console.error(keluaran || String(error.message));
+  process.exit(2);
+}
+
+// Nama tingkat atas yang dipakai dua kali juga ditolak di sini, supaya benturan
+// antar-perubahan ketahuan di pohon sendiri, bukan saat dua branch digabung.
+const namaTingkatAtas = [...skripHalaman.matchAll(/^(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)/gm)]
+  .map((cocok) => cocok[1]);
+const namaGanda = namaTingkatAtas.filter((nama, posisi) => namaTingkatAtas.indexOf(nama) !== posisi);
+if (namaGanda.length > 0) {
+  console.error(`skrip halaman mendeklarasikan nama yang sama lebih dari sekali: ${[...new Set(namaGanda)].join(", ")}`);
+  process.exit(2);
+}
+
 const marker = '<script type="module" src="main.js"></script>';
 const html = readFileSync(join(dist, "index.html"), "utf8");
 if (!html.includes(marker)) {
   console.error("dist/index.html tidak memuat <script type=\"module\" src=\"main.js\">");
   process.exit(2);
 }
+// Galat halaman dicatat di #page-errors supaya halaman yang berhenti tanpa
+// keluaran bisa dijelaskan, bukan hanya dilaporkan kosong.
+const penangkapGalat = `<pre id="page-errors" style="display:none"></pre><script>
+window.__PAGE_ERRORS__ = [];
+const catatGalat = (teks) => {
+  window.__PAGE_ERRORS__.push(String(teks));
+  const node = document.getElementById("page-errors");
+  if (node) node.textContent = JSON.stringify(window.__PAGE_ERRORS__);
+};
+addEventListener("error", (event) => catatGalat(event.message || event.error));
+addEventListener("unhandledrejection", (event) => catatGalat(event.reason));
+</script>`;
 const page = html
-  .replace(marker, `<pre id="out" style="display:none"></pre><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
+  .replace(marker, `<pre id="out" style="display:none"></pre>${penangkapGalat}<script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
   .replace("</body>", `<pre id="out" style="display:none"></pre></body>`);
 
 const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8" };
@@ -2205,8 +2384,18 @@ server.listen(port, "127.0.0.1", () => {
     clearTimeout(watchdog);
     server.close();
     const match = dom.match(/<pre id="out"[^>]*>([\s\S]*?)<\/pre>/);
-    if (!match) {
-      console.error("halaman tidak menghasilkan keluaran (Chrome gagal atau UI tidak selesai dimuat)");
+    const galatHalaman = dom.match(/<pre id="page-errors"[^>]*>([\s\S]*?)<\/pre>/);
+    const galatTeks = galatHalaman ? galatHalaman[1].trim() : "";
+    if (!match || match[1].trim() === "") {
+      console.error(
+        "halaman tidak menghasilkan keluaran sama sekali (bukan pemeriksaan yang merah): " +
+          "skrip pemeriksaan berhenti sebelum menulis hasil.",
+      );
+      if (galatTeks !== "") {
+        console.error(`galat halaman: ${galatTeks}`);
+      } else {
+        console.error("tidak ada galat halaman yang tercatat; kemungkinan peramban gagal dimuat.");
+      }
       process.exit(1);
     }
     let results;

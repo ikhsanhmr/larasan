@@ -444,6 +444,15 @@ html, body {
 .site-actions { display: flex; justify-content: flex-end; gap: 2px; }
 .site-icon { color: var(--muted); }
 .site-icon:hover { color: var(--fg); }
+/* Ikon situs yang dijeda: tombolnya benar-benar mati, jadi rupanya harus
+   berbeda dari ikon di baris yang aktif. Tanpa ini satu-satunya cara tahu
+   adalah mengkliknya. */
+.site-icon[disabled] { opacity: 0.45; cursor: default; }
+.site-icon[disabled]:hover { color: var(--muted); }
+
+/* Satu kelas yang sama: kontrol mati tidak boleh menampilkan kursor tangan.
+   Aturan ini menyapu tombol yang tidak punya aturan disabled sendiri. */
+button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default; }
 .sites-empty { padding: 2px 0 4px; }
 .site-none { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
 

@@ -51,6 +51,8 @@
 //   defaultsmissing=1      perintah can_start_with_defaults tidak ada di backend
 //   openpathfail=1         open_path menolak (folder tidak bisa dibuka)
 //   backupfail=1           backup_now gagal seperti mysqldump yang tidak bisa menyambung
+//   quicklambat=1          quick_app ditahan 600 ms (menguji keadaan Working...)
+//   quickfail=1            quick_app gagal seperti composer create-project yang gagal
 //   noready=1              database bawaan belum dibuat (ready: false)
 //   defaultsrefuse=1       start_with_defaults ditolak karena state dari versi lebih baru
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
@@ -252,7 +254,22 @@
       }
       if (cmd === "download_update") return null;
       if (cmd === "install_update") return null;
-      if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
+      if (cmd === "quick_app") {
+        // Perintah ini bisa lama di backend (Laravel memakai Composer), jadi
+        // harness perlu bisa menahannya untuk memeriksa keadaan "Working...".
+        if (PARAMS.get("quicklambat") === "1") await delay(600);
+        if (PARAMS.get("quickfail") === "1") throw "composer create-project failed (exit 1). The full output is in C:\\larasan\\logs\\laravel.log";
+        return {
+          name: args.name,
+          dir: "C:\\laragon\\www\\" + args.name,
+          files: [],
+          commands: [],
+          download: null,
+          notes: args.kind === "laravel"
+            ? ["Laravel is downloaded through Composer, so it needs an internet connection."]
+            : ["The blank project is created without an internet connection."],
+        };
+      }
       if (cmd === "backup_now") {
         if (PARAMS.get("backupfail") === "1") {
           // Kalimat yang sama persis dengan yang dihasilkan
