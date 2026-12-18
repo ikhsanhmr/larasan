@@ -1167,7 +1167,7 @@ const openPath = async (doc, labels) => {
     !!composerStatus &&
       composerStatus.textContent.includes("post-install-cmd") &&
       composerStatus.textContent.includes("post-update-cmd") &&
-      composerStatus.textContent.includes("the first line of the log"),
+      composerStatus.textContent.includes("the log says why (the note at the start of this run)"),
     composerStatus ? composerStatus.textContent.slice(0, 150) : "tidak ada status");
   const openPathBefore = window.__CALLS__.filter((call) => call.cmd === "open_path").length;
   if (logsButton) {

@@ -1976,7 +1976,7 @@ function openSiteDetail(name: string): void {
             // Composer dijalankan dengan --no-scripts, jadi skrip proyek tidak
             // ikut berjalan. Tanpa kalimat ini pengguna mengira semuanya sudah
             // dijalankan, padahal sebagian dilewati.
-            const skrip = "Project scripts (post-install-cmd, post-update-cmd) were skipped; the first line of the log says why.";
+            const skrip = "Project scripts (post-install-cmd, post-update-cmd) were skipped; the log says why (the note at the start of this run).";
             composerStatus.textContent = `Composer ${report.action} finished. ${skrip} ${where}`;
             banner(`Composer ${report.action} finished for ${site.name}. ${skrip} ${where}`, "success", report.log_path);
           } else {
