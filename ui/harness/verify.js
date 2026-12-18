@@ -1059,6 +1059,23 @@ const openPath = async (doc, labels) => {
   // Penanda merek dan jendela: ikon aplikasi harus benar-benar termuat di
   // layar sambutan, judul jendela harus bisa dipakai menggeser, dan tepi
   // jendela harus memanggil start_resize_dragging.
+  // Pemasangan ulang Apache: banner yang menjelaskan kenapa aplikasinya
+  // berubah sendiri, dan tombol Repair di panel Components.
+  const repairFrame = await frame("repair=1&norun=1");
+  const repairDoc = repairFrame.contentWindow.document;
+  const tombolMulai = repairDoc.querySelector("#service-list .svc .toggle");
+  if (tombolMulai) {
+    tombolMulai.click();
+    await wait(700);
+  }
+  const repairBanner = repairDoc.getElementById("banner");
+  ok("pemasangan ulang Apache dijelaskan di banner",
+    !!repairBanner && !repairBanner.hidden &&
+      repairBanner.textContent.indexOf("was reinstalled") >= 0 &&
+      repairBanner.textContent.indexOf("2.4.72-261209") >= 0,
+    repairBanner ? repairBanner.textContent.slice(0, 120) : "tidak ada banner");
+  repairFrame.remove();
+
   const merekFrame = await frame("nosites=1");
   const merekDoc = merekFrame.contentWindow.document;
   const merekLogo = merekDoc.querySelector(".first-logo");

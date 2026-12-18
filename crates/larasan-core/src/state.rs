@@ -75,6 +75,13 @@ impl Default for Settings {
 pub struct ComponentState {
     pub versions: Vec<String>,
     pub active: Option<String>,
+    /// SHA-256 arsip yang dipakai saat versi itu dipasang. Dipakai untuk
+    /// memasang ulang versi yang sama tanpa meminta pengguna menempelkan
+    /// checksum lagi. Berkas state dari versi lama tidak memuat ini, jadi
+    /// dibaca sebagai peta kosong: pemasangan ulang otomatis untuk versi
+    /// seperti itu tidak bisa memverifikasi unduhan dan dilaporkan sebagai itu.
+    #[serde(default)]
+    pub checksums: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

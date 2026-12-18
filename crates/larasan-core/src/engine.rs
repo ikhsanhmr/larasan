@@ -1694,6 +1694,187 @@ impl Larasan {
         self.install_prepared(component, &prepared)
     }
 
+    /// Apakah paket Apache siap dipakai: conf menunjuk folder versi aktif,
+    /// folder modules ada dan berisi, dan setiap modul yang dimuat ada
+    /// berkasnya. Hasilnya dipakai sebelum start supaya httpd tidak berhenti
+    /// dengan "Cannot load modules/... module could not be found" tanpa
+    /// penjelasan.
+    pub fn periksa_apache(&self) -> ApacheSiap {
+        let Some(server_root) = self.active_dir("apache") else {
+            return ApacheSiap::TidakBisaDiperbaiki {
+                pesan: "Apache is not installed".to_string(),
+            };
+        };
+        if !server_root.join("bin").join("httpd.exe").exists() {
+            return ApacheSiap::TidakBisaDiperbaiki {
+                pesan: format!(
+                    "the Apache folder {} has no bin/httpd.exe",
+                    server_root.display()
+                ),
+            };
+        }
+        let jumlah_so = jumlah_modul(&server_root);
+        let conf = match self.ensure_apache_conf() {
+            Ok(conf) => conf,
+            Err(err) => {
+                return ApacheSiap::TidakBisaDiperbaiki {
+                    pesan: format!("{err}"),
+                }
+            }
+        };
+        let isi = match std::fs::read_to_string(&conf) {
+            Ok(isi) => isi,
+            Err(err) => {
+                return ApacheSiap::TidakBisaDiperbaiki {
+                    pesan: format!("{}: {err}", conf.display()),
+                }
+            }
+        };
+        let mut hilang = vhost::modul_yang_hilang(&isi, &server_root);
+        // Modul wajib yang berkasnya tidak ada juga membuat paket tidak
+        // lengkap, walaupun generator sudah menonaktifkan barisnya di conf.
+        // Tanpa ini, paket yang kehilangan mod_ssl dianggap siap dan vhost SSL
+        // gagal saat dipakai.
+        for (_, berkas) in MODUL_WAJIB {
+            let jalur = server_root.join("modules").join(berkas);
+            if !jalur.is_file() && !hilang.iter().any(|item| item.contains(berkas)) {
+                hilang.push(format!("{berkas} (missing from the package)"));
+            }
+        }
+        let modules_kosong = !server_root.join("modules").is_dir() || jumlah_so == 0;
+        if !modules_kosong && hilang.is_empty() {
+            return ApacheSiap::Siap;
+        }
+        ApacheSiap::PerluPerbaikan {
+            server_root,
+            jumlah_so,
+            modul_hilang: hilang,
+        }
+    }
+
+    /// Memeriksa paket Apache dan, kalau tidak lengkap, memasang ulangnya
+    /// SEKALI dari paket yang sudah diunduh. Pemeriksaan diulang sesudahnya:
+    /// kalau masih tidak lengkap (paket sumbernya sendiri kurang), galatnya
+    /// menyebut ServerRoot, jumlah berkas .so, dan modul pertama yang hilang.
+    /// Satu percobaan per pemanggilan, tanpa percobaan ulang di latar belakang.
+    pub fn perbaiki_apache_dengan(
+        &mut self,
+        component: &Component,
+        prepared: &download::Prepared,
+    ) -> Result<Option<String>> {
+        let sebelum = self.periksa_apache();
+        let (jumlah_so, modul_hilang) = match sebelum {
+            ApacheSiap::Siap => return Ok(None),
+            ApacheSiap::TidakBisaDiperbaiki { pesan } => return Err(Error::config(pesan)),
+            ApacheSiap::PerluPerbaikan {
+                jumlah_so,
+                modul_hilang,
+                ..
+            } => (jumlah_so, modul_hilang),
+        };
+        let laporan = self.repair_prepared(component, prepared)?;
+        match self.periksa_apache() {
+            ApacheSiap::Siap => Ok(Some(format!(
+                "Apache {} was reinstalled because its installation was incomplete ({} module files found, {} missing before the repair).",
+                laporan.version,
+                jumlah_so,
+                modul_hilang.len()
+            ))),
+            ApacheSiap::PerluPerbaikan {
+                server_root,
+                jumlah_so,
+                modul_hilang,
+            } => Err(Error::config(format!(
+                "Apache is still incomplete after reinstalling it. ServerRoot: {}. Module files found: {}. First missing module: {}. The downloaded package itself is incomplete; install Apache again from Components.",
+                server_root.display(),
+                jumlah_so,
+                modul_hilang
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_string())
+            ))),
+            ApacheSiap::TidakBisaDiperbaiki { pesan } => Err(Error::config(pesan)),
+        }
+    }
+
+    /// SHA-256 yang dicatat saat versi komponen itu dipasang. `None` berarti
+    /// versi itu dipasang oleh Larasan lama yang belum mencatat checksum.
+    pub fn checksum_tersimpan(&self, id: &str, version: &str) -> Option<String> {
+        self.state.component(id).checksums.get(version).cloned()
+    }
+
+    /// Versi aktif sebuah komponen, untuk menyusun komponen yang dipasang ulang.
+    pub fn versi_aktif(&self, id: &str) -> Option<String> {
+        let component = self.state.component(id);
+        version::resolve_active(&component.versions, component.active.as_deref())
+            .map(str::to_string)
+    }
+
+    /// Memasang ulang komponen yang sudah terpasang: folder versinya dihapus
+    /// dulu, lalu dipasang lagi dari paket yang sama. Hanya folder versi
+    /// komponen itu yang disentuh; situs, hosts, database, dan konfigurasi
+    /// pengguna tidak.
+    pub fn repair_prepared(
+        &mut self,
+        component: &Component,
+        prepared: &download::Prepared,
+    ) -> Result<RepairReport> {
+        let layanan = match component.id.as_str() {
+            "mariadb" => "mysql",
+            lain => lain,
+        };
+        let menyala = self
+            .manager
+            .status(layanan)
+            .map(|status| status.running)
+            .unwrap_or(false);
+        if menyala {
+            self.manager.stop(layanan)?;
+        }
+        let target = self
+            .layout
+            .component_version_dir(&component.id, &component.version);
+        let dihapus = target.exists();
+        if dihapus {
+            std::fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+        }
+        let report = download::install_prepared(component, &self.layout, prepared)?;
+        let entry = self
+            .state
+            .components
+            .entry(component.id.clone())
+            .or_default();
+        if !entry.versions.iter().any(|v| v == &report.version) {
+            entry.versions.push(report.version.clone());
+        }
+        version::sort_versions(&mut entry.versions);
+        entry.active = Some(report.version.clone());
+        if !prepared.checksum.is_empty() {
+            entry
+                .checksums
+                .insert(report.version.clone(), prepared.checksum.clone());
+        }
+        self.save()?;
+        let _ = self.prepare_component_config(&component.id);
+        self.rebuild_specs();
+        Ok(RepairReport {
+            version: report.version,
+            folder: target,
+            dihapus,
+            dihentikan: menyala,
+        })
+    }
+
+    /// Memasang ulang komponen: unduh (lewat fetcher) lalu pasang.
+    pub fn repair(
+        &mut self,
+        component: &Component,
+        fetcher: &dyn crate::download::Fetcher,
+    ) -> Result<RepairReport> {
+        let prepared = download::prepare_component(component, &self.layout, fetcher)?;
+        self.repair_prepared(component, &prepared)
+    }
+
     /// Memasang komponen yang berkasnya sudah diunduh dan diverifikasi.
     ///
     /// B-32: unduhan bisa berjalan lama, dan dulu seluruh proses itu berjalan
@@ -1717,6 +1898,11 @@ impl Larasan {
         version::sort_versions(&mut entry.versions);
         if entry.active.is_none() {
             entry.active = Some(report.version.clone());
+        }
+        if !prepared.checksum.is_empty() {
+            entry
+                .checksums
+                .insert(report.version.clone(), prepared.checksum.clone());
         }
         self.save()?;
         let _ = self.prepare_component_config(&component.id);
@@ -3048,6 +3234,196 @@ mod tests {
         assert!(
             baru.contains("\nLoadModule ssl_module modules/mod_ssl.so"),
             "mod_ssl harus dinyalakan, isinya: {baru}"
+        );
+    }
+
+    /// Fetcher tiruan: menulis payload apa adanya, seperti unduhan yang sudah
+    /// diverifikasi checksum-nya.
+    struct FetcherUji {
+        payload: Vec<u8>,
+    }
+
+    impl crate::download::Fetcher for FetcherUji {
+        fn fetch(&self, _url: &str, dest: &std::path::Path) -> crate::error::Result<()> {
+            std::fs::write(dest, &self.payload).map_err(|e| crate::error::Error::io(dest, e))
+        }
+        fn fetch_text(&self, _url: &str) -> crate::error::Result<String> {
+            Ok(String::new())
+        }
+    }
+
+    fn zip_uji(entri: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buffer);
+            let opsi = zip::write::SimpleFileOptions::default();
+            for (nama, isi) in entri {
+                writer.start_file(*nama, opsi).expect("start_file");
+                writer.write_all(isi.as_bytes()).expect("tulis");
+            }
+            writer.finish().expect("finish");
+        }
+        buffer.into_inner()
+    }
+
+    fn komponen_apache(payload: &[u8], dir: &std::path::Path) -> crate::catalog::Component {
+        let berkas = dir.join("arsip-uji.zip");
+        std::fs::write(&berkas, payload).expect("arsip");
+        let checksum = crate::checksum::sha256_file(&berkas).expect("hash");
+        let template = crate::catalog::find_template("apache").expect("templat apache");
+        crate::catalog::resolve(&template, "2.4.72-261209", Some(&checksum)).expect("komponen")
+    }
+
+    /// Inti keluhan pengguna: folder Apache yang tidak lengkap harus dipulihkan
+    /// oleh pemasangan ulang, dan data pengguna tidak boleh tersentuh.
+    #[test]
+    fn perbaikan_apache_memulihkan_folder_yang_tidak_lengkap() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        // Folder yang ada tetapi modulnya tidak lengkap.
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
+        )
+        .expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        // Data pengguna yang tidak boleh tersentuh.
+        let situs = engine.layout().www().join("laravel-app");
+        std::fs::create_dir_all(&situs).expect("situs");
+        std::fs::write(situs.join("index.php"), "<?php echo 1;").expect("index");
+        let hosts = dir.path().join("hosts-uji");
+        std::fs::write(&hosts, "127.0.0.1 laravel-app.test\n").expect("hosts");
+
+        assert!(
+            matches!(engine.periksa_apache(), ApacheSiap::PerluPerbaikan { .. }),
+            "paket tidak lengkap harus terdeteksi sebelum start"
+        );
+
+        let payload = zip_uji(&[
+            ("Apache24/bin/httpd.exe", "stub"),
+            (
+                "Apache24/conf/httpd.conf",
+                "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
+            ),
+            ("Apache24/modules/mod_ssl.so", "stub"),
+            ("Apache24/modules/mod_rewrite.so", "stub"),
+            ("Apache24/modules/mod_proxy.so", "stub"),
+            ("Apache24/modules/mod_proxy_fcgi.so", "stub"),
+            ("Apache24/modules/mod_headers.so", "stub"),
+            ("Apache24/modules/mod_socache_shmcb.so", "stub"),
+        ]);
+        let component = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &component,
+            engine.layout(),
+            &FetcherUji { payload },
+        )
+        .expect("siapkan unduhan");
+        let catatan = engine
+            .perbaiki_apache_dengan(&component, &prepared)
+            .expect("perbaikan harus berhasil");
+        let catatan = catatan.expect("harus ada catatan pemasangan ulang");
+        assert!(
+            catatan.contains("reinstalled") && catatan.contains("2.4.72-261209"),
+            "catatan harus menyebut pemasangan ulang dan versinya, isinya: {catatan}"
+        );
+        assert!(
+            matches!(engine.periksa_apache(), ApacheSiap::Siap),
+            "sesudah perbaikan paket harus lengkap"
+        );
+        assert!(versi.join("modules").join("mod_ssl.so").is_file());
+        // Data pengguna utuh.
+        assert!(
+            situs.join("index.php").is_file(),
+            "folder situs tidak boleh hilang"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&hosts).expect("hosts"),
+            "127.0.0.1 laravel-app.test\n",
+            "hosts tidak boleh berubah"
+        );
+        assert!(
+            engine
+                .checksum_tersimpan("apache", "2.4.72-261209")
+                .is_some(),
+            "checksum versi yang dipasang harus dicatat untuk perbaikan berikutnya"
+        );
+    }
+
+    /// Paket sumber yang sendiri tidak lengkap: satu percobaan, lalu galat yang
+    /// menyebut berkas modul yang hilang.
+    #[test]
+    fn perbaikan_paket_yang_tetap_tidak_lengkap_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
+        )
+        .expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        // Paket unduhan juga tidak punya mod_ssl.so.
+        let payload = zip_uji(&[
+            ("Apache24/bin/httpd.exe", "stub"),
+            (
+                "Apache24/conf/httpd.conf",
+                "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
+            ),
+            ("Apache24/modules/mod_rewrite.so", "stub"),
+            ("Apache24/modules/mod_proxy.so", "stub"),
+            ("Apache24/modules/mod_proxy_fcgi.so", "stub"),
+            ("Apache24/modules/mod_headers.so", "stub"),
+            ("Apache24/modules/mod_socache_shmcb.so", "stub"),
+        ]);
+        let component = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &component,
+            engine.layout(),
+            &FetcherUji { payload },
+        )
+        .expect("siapkan unduhan");
+        let err = engine
+            .perbaiki_apache_dengan(&component, &prepared)
+            .expect_err("harus gagal");
+        let pesan = format!("{err}");
+        assert!(
+            pesan.contains("mod_ssl.so"),
+            "galat harus menyebut berkas modul yang hilang, isinya: {pesan}"
+        );
+        assert!(
+            pesan.contains("ServerRoot") && pesan.contains("Module files found"),
+            "galat harus menyebut ServerRoot dan jumlah berkas modul, isinya: {pesan}"
         );
     }
 
@@ -5162,6 +5538,50 @@ fn nama_folder_dependensi(path: &Path) -> bool {
 /// tidak memuat penanda port saat ini (mis. dibuat sebelum port diubah, atau
 /// hilang setelah upgrade komponen) harus dibuat ulang; berkas yang sudah
 /// benar dibiarkan apa adanya.
+/// Keadaan paket Apache sebelum dinyalakan.
+#[derive(Debug, Clone)]
+pub enum ApacheSiap {
+    Siap,
+    /// Paket ada tetapi tidak lengkap: folder modules kosong atau ada modul
+    /// yang dimuat sementara berkasnya tidak ada.
+    PerluPerbaikan {
+        server_root: std::path::PathBuf,
+        jumlah_so: usize,
+        modul_hilang: Vec<String>,
+    },
+    /// Tidak ada yang bisa diperbaiki otomatis (mis. Apache tidak terpasang).
+    TidakBisaDiperbaiki {
+        pesan: String,
+    },
+}
+
+/// Hasil pemasangan ulang satu komponen.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepairReport {
+    pub version: String,
+    pub folder: std::path::PathBuf,
+    /// Folder versi lama benar-benar dihapus sebelum dipasang lagi.
+    pub dihapus: bool,
+    /// Service komponen ini dihentikan dulu karena sedang menyala.
+    pub dihentikan: bool,
+}
+
+/// Jumlah berkas .so di folder modules sebuah paket Apache.
+fn jumlah_modul(server_root: &std::path::Path) -> usize {
+    std::fs::read_dir(server_root.join("modules"))
+        .map(|isi| {
+            isi.filter_map(|item| item.ok())
+                .filter(|item| {
+                    item.path()
+                        .extension()
+                        .map(|ext| ext.eq_ignore_ascii_case("so"))
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// Modul yang dibutuhkan vhost dan SSL buatan Larasan: rewrite untuk aturan
 /// .htaccess, proxy dan proxy_fcgi untuk PHP-FPM, headers, ssl, dan
 /// socache_shmcb untuk sesi TLS.

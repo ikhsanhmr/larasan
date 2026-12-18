@@ -3,7 +3,9 @@
 use larasan_core::backup::RestoreReport;
 use larasan_core::catalog::{self, ComponentTemplate};
 use larasan_core::download::{CurlFetcher, InstallReport};
-use larasan_core::engine::{ActionReport, ComponentView, SiteView, Snapshot, SyncReport};
+use larasan_core::engine::{
+    ActionReport, ApacheSiap, ComponentView, RepairReport, SiteView, Snapshot, SyncReport,
+};
 use larasan_core::phpini::Extension;
 use larasan_core::profiles::Profile;
 use larasan_core::quicksite::{QuickAppKind, QuickAppPlan};
@@ -11,6 +13,27 @@ use larasan_core::state::Settings;
 use tauri::{AppHandle, Manager, State};
 
 use crate::state::AppState;
+
+#[tauri::command]
+pub async fn repair_component(
+    id: String,
+    version: String,
+    checksum: String,
+    state: State<'_, AppState>,
+) -> Result<RepairReport, String> {
+    let template = catalog::find_template(&id)
+        .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
+    let component = catalog::resolve(&template, &version, Some(&checksum)).map_err(error_text)?;
+    // Unduhan tanpa memegang kunci state (B-32).
+    let layout = state.layout()?;
+    let prepared =
+        larasan_core::download::prepare_component(&component, &layout, &CurlFetcher::system())
+            .map_err(error_text)?;
+    state.with(|core| {
+        core.repair_prepared(&component, &prepared)
+            .map_err(error_text)
+    })
+}
 
 fn error_text(err: larasan_core::Error) -> String {
     err.to_string()
@@ -52,9 +75,46 @@ pub async fn service_status(
     state.with(|core| Ok(core.service_statuses()))
 }
 
+/// Memeriksa paket Apache sebelum dinyalakan dan, kalau tidak lengkap,
+/// memasang ulangnya sekali. Unduhan berjalan tanpa memegang kunci state
+/// (B-32); pemeriksaan dan pemasangan ulangnya ada di engine.
+fn perbaiki_apache_kalau_perlu(state: &State<'_, AppState>) -> Result<Option<String>, String> {
+    match state.with(|core| Ok(core.periksa_apache()))? {
+        ApacheSiap::Siap | ApacheSiap::TidakBisaDiperbaiki { .. } => return Ok(None),
+        ApacheSiap::PerluPerbaikan { .. } => {}
+    }
+    let versi = state
+        .with(|core| Ok(core.versi_aktif("apache")))?
+        .ok_or_else(|| "Apache is not installed".to_string())?;
+    let template = catalog::find_template("apache")
+        .ok_or_else(|| "component 'apache' is not in the catalog".to_string())?;
+    // Unduhan harus diverifikasi dengan checksum yang sama seperti saat
+    // dipasang. Versi yang dipasang Larasan lama tidak mencatatnya; untuk
+    // versi seperti itu pemasangan ulang otomatis tidak boleh menebak.
+    let checksum = state
+        .with(|core| Ok(core.checksum_tersimpan("apache", &versi)))?
+        .ok_or_else(|| format!(
+            "Apache {versi} was installed by an older Larasan that did not record the SHA-256 of its download, so it cannot be reinstalled automatically without verifying it. Open Components, press Repair on Apache and paste the SHA-256 from the vendor's page."
+        ))?;
+    let component = catalog::resolve(&template, &versi, Some(&checksum)).map_err(error_text)?;
+    let layout = state.layout()?;
+    let prepared =
+        larasan_core::download::prepare_component(&component, &layout, &CurlFetcher::system())
+            .map_err(error_text)?;
+    state.with(|core| {
+        core.perbaiki_apache_dengan(&component, &prepared)
+            .map_err(error_text)
+    })
+}
+
 #[tauri::command]
 pub async fn start_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
-    state.with(|core| Ok(core.start_all()))
+    let catatan = perbaiki_apache_kalau_perlu(&state)?;
+    let mut report = state.with(|core| Ok(core.start_all()))?;
+    if let Some(note) = catatan {
+        report.notes.insert(0, note);
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -64,9 +124,17 @@ pub async fn stop_all(state: State<'_, AppState>) -> Result<ActionReport, String
 
 #[tauri::command]
 pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let catatan = if id == "apache" {
+        perbaiki_apache_kalau_perlu(&state)?
+    } else {
+        None
+    };
     state.with(|core| {
         core.start_service(&id)
-            .map(|status| status.detail)
+            .map(|status| match catatan {
+                Some(note) => format!("{note} {}", status.detail),
+                None => status.detail,
+            })
             .map_err(error_text)
     })
 }
@@ -82,9 +150,17 @@ pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<Stri
 
 #[tauri::command]
 pub async fn restart_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let catatan = if id == "apache" {
+        perbaiki_apache_kalau_perlu(&state)?
+    } else {
+        None
+    };
     state.with(|core| {
         core.restart_service(&id)
-            .map(|status| status.detail)
+            .map(|status| match catatan {
+                Some(note) => format!("{note} {}", status.detail),
+                None => status.detail,
+            })
             .map_err(error_text)
     })
 }

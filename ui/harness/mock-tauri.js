@@ -31,6 +31,7 @@
 //   profilefail=1           start_profile melaporkan service yang gagal
 //   norun=1                 semua service berhenti (tombol pilih port hidup)
 //   startfail=1             start_service gagal (baris service menjelaskan diri)
+//   repair=1               start_service melaporkan Apache dipasang ulang dulu
 //   nosites=1               www kosong (panduan pertama kali)
 //   tls=laravel-app         situs itu sudah punya sertifikat (lencana HTTPS)
 //   ports=free              choose_free_ports tidak memindahkan port apa pun
@@ -236,6 +237,14 @@
         }
         return SNAPSHOT.services;
       }
+      if (cmd === "repair_component") {
+        return {
+          version: args.version,
+          folder: "C:\\larasan\\bin\\" + args.id + "\\" + args.version,
+          dihapus: true,
+          dihentikan: true,
+        };
+      }
       if (cmd === "sync_sites") {
         catatAksi();
         return syncReport();
@@ -356,6 +365,11 @@
       }
       if (cmd === "start_service") {
         if (PARAMS.get("startfail") === "1") throw "could not start apache: httpd.exe exited with code 1";
+        // repair=1: backend memasang ulang Apache dulu, seperti jalur
+        // pemeriksaan modul yang sebenarnya.
+        if (PARAMS.get("repair") === "1") {
+          return "Apache 2.4.72-261209 was reinstalled because its installation was incomplete (0 module files found, 1 missing before the repair). running, pid 4412";
+        }
         return null;
       }
       if (cmd === "stop_service") return null;
