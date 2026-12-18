@@ -20,6 +20,7 @@ pub mod logs;
 pub mod ngrok;
 pub mod paths;
 pub mod phpini;
+pub mod phpmyadmin;
 pub mod platform;
 pub mod ports;
 pub mod process;

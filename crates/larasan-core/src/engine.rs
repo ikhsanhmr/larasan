@@ -1266,6 +1266,19 @@ impl Larasan {
             sites.push(site);
         }
 
+        let mut catatan_phpmyadmin = self.tambah_phpmyadmin(&mut sites);
+        // config.inc.php selalu mengikuti port MySQL saat ini, jadi port yang
+        // diubah pengguna ikut terbawa tanpa menimpa berkas yang sudah benar.
+        if let Some(folder) = crate::phpmyadmin::terpasang(&self.layout) {
+            if let Err(err) =
+                crate::phpmyadmin::pastikan_config(&folder, self.state.settings.mysql_port)
+            {
+                catatan_phpmyadmin.push(format!(
+                    "phpMyAdmin config.inc.php could not be written: {err}"
+                ));
+            }
+        }
+
         let (written, vhosts_changed) =
             vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
         let entries = vhost::hosts_entries(&sites, &self.state.settings);
@@ -1288,6 +1301,9 @@ impl Larasan {
             (None, Some("unchanged".to_string()))
         };
 
+        for catatan in &catatan_phpmyadmin {
+            crate::cleanup::catat(&self.layout, catatan);
+        }
         Ok(SyncReport {
             sites: sites
                 .iter()
@@ -1491,8 +1507,9 @@ impl Larasan {
 
     pub fn sites(&self) -> Result<Vec<SiteView>> {
         let discovery = vhost::discover_sites(&self.layout.www())?;
-        Ok(discovery
-            .sites
+        let mut daftar = discovery.sites;
+        self.tambah_phpmyadmin(&mut daftar);
+        Ok(daftar
             .into_iter()
             .map(|site| {
                 let stored = self.state.site_state(&site.name);
@@ -1757,6 +1774,61 @@ impl Larasan {
             self.catat_hasil_php(&laporan);
         }
         Ok(())
+    }
+
+    /// Menambahkan phpMyAdmin sebagai situs sintetis kalau ia terpasang.
+    ///
+    /// phpMyAdmin dipasang di bin/phpmyadmin, bukan di www, jadi ia tidak
+    /// ditemukan discover_sites. Supaya bisa dibuka seperti situs, ia memakai
+    /// jalur vhost dan hosts yang sama. Kalau pengguna sudah punya situs
+    /// bernama phpmyadmin, situs pengguna yang menang dan phpMyAdmin tidak
+    /// dipublikasikan.
+    fn tambah_phpmyadmin(&self, sites: &mut Vec<vhost::Site>) -> Vec<String> {
+        let mut catatan = Vec::new();
+        let Some(folder) = crate::phpmyadmin::terpasang(&self.layout) else {
+            return catatan;
+        };
+        if sites
+            .iter()
+            .any(|site| site.name.eq_ignore_ascii_case("phpmyadmin"))
+        {
+            catatan.push(
+                "phpMyAdmin is installed, but there is already a site named phpmyadmin, so the site is used and phpMyAdmin is not published".to_string(),
+            );
+            return catatan;
+        }
+        let mut situs = vhost::Site::new("phpmyadmin", &folder);
+        situs.php = true;
+        sites.push(situs);
+        catatan
+    }
+
+    /// Membuka phpMyAdmin di peramban.
+    ///
+    /// Menolak dengan pesan jelas kalau phpMyAdmin belum terpasang atau MariaDB
+    /// belum menyala: membuka halaman yang pasti galat bukan bantuan.
+    pub fn open_phpmyadmin(&mut self) -> Result<String> {
+        let folder = crate::phpmyadmin::terpasang(&self.layout).ok_or_else(|| {
+            Error::config(
+                "phpMyAdmin is not installed. Install it from Quick Add first.".to_string(),
+            )
+        })?;
+        let mysql_menyala = self
+            .manager
+            .statuses()
+            .iter()
+            .any(|status| status.id == "mysql" && status.running);
+        if !mysql_menyala {
+            return Err(Error::config(
+                "MariaDB is not running, so phpMyAdmin cannot connect. Start MariaDB first."
+                    .to_string(),
+            ));
+        }
+        crate::phpmyadmin::pastikan_config(&folder, self.state.settings.mysql_port)?;
+        self.sync_sites()?;
+        let url = crate::phpmyadmin::url(&self.state.settings);
+        crate::platform::open_url(&url)?;
+        Ok(url)
     }
 
     /// Menghentikan layanan yang dinyalakan sebuah profil.
@@ -3453,6 +3525,75 @@ mod tests {
                 "vhost situs harus memakai port versinya ({port_lain}): {vhost}"
             );
         }
+    }
+
+    #[test]
+    fn phpmyadmin_jadi_situs_dan_menghormati_situs_pengguna() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
+        std::fs::write(
+            engine.layout().www().join("blog").join("index.php"),
+            "<?php",
+        )
+        .expect("index");
+
+        // Belum terpasang: tidak ada situs phpmyadmin, dan membukanya ditolak
+        // dengan pesan yang jelas.
+        let pesan = engine
+            .open_phpmyadmin()
+            .expect_err("phpMyAdmin belum terpasang")
+            .to_string();
+        assert!(pesan.contains("not installed"), "{pesan}");
+        assert!(
+            !engine
+                .sites()
+                .expect("sites")
+                .iter()
+                .any(|situs| situs.name == "phpmyadmin"),
+            "tanpa phpMyAdmin terpasang tidak boleh ada situs phpmyadmin"
+        );
+
+        // Terpasang: muncul sebagai situs dan vhost-nya ditulis.
+        let folder = engine.layout().component_dir("phpmyadmin").join("5.2.1");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("index.php"), "<?php").expect("index");
+        engine.sync_sites().expect("sync");
+        let situs = engine.sites().expect("sites");
+        let adm = situs
+            .iter()
+            .find(|situs| situs.name == "phpmyadmin")
+            .expect("phpMyAdmin harus muncul sebagai situs");
+        assert!(adm.php, "phpMyAdmin butuh PHP");
+        let config =
+            std::fs::read_to_string(folder.join(crate::phpmyadmin::CONFIG)).expect("config");
+        assert!(
+            config.contains(&format!("'port'] = '{}'", engine.settings().mysql_port)),
+            "config harus memakai port MySQL saat ini: {config}"
+        );
+
+        // MariaDB belum menyala: membuka ditolak, bukan membuka halaman galat.
+        let pesan = engine
+            .open_phpmyadmin()
+            .expect_err("MariaDB belum menyala")
+            .to_string();
+        assert!(pesan.contains("MariaDB is not running"), "{pesan}");
+
+        // Situs pengguna bernama phpmyadmin: situs pengguna yang menang.
+        let milik_pengguna = engine.layout().www().join("phpmyadmin");
+        std::fs::create_dir_all(&milik_pengguna).expect("mkdir");
+        std::fs::write(milik_pengguna.join("index.php"), "<?php").expect("index");
+        engine.sync_sites().expect("sync");
+        let situs = engine.sites().expect("sites");
+        let adm = situs
+            .iter()
+            .find(|situs| situs.name == "phpmyadmin")
+            .expect("situs pengguna tetap ada");
+        assert!(
+            crate::testutil::sama_path(&adm.root, &milik_pengguna),
+            "situs pengguna tidak boleh tertimpa phpMyAdmin: {:?}",
+            adm.root
+        );
     }
 
     #[test]

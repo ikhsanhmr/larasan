@@ -315,6 +315,13 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 /// SQLsan meminta sendiri kalau perlu. Kalau SQLsan tidak terpasang, atau
 /// versinya belum menerima argumen koneksi, hasilnya galat yang bisa dibaca
 /// pengguna; tidak ada jendela kosong yang dibuka.
+/// Membuka phpMyAdmin di peramban. Gagal dengan pesan jelas kalau phpMyAdmin
+/// belum terpasang atau MariaDB belum menyala.
+#[tauri::command]
+pub async fn open_phpmyadmin(state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.open_phpmyadmin().map_err(error_text))
+}
+
 /// Proses dari `Procfile` satu situs, beserta keadaannya.
 #[tauri::command]
 pub async fn list_site_services(
