@@ -449,6 +449,7 @@ impl Larasan {
                 }
             }
         }
+        self.catat_keinginan(id, true);
         Ok(status)
     }
 
@@ -492,12 +493,55 @@ impl Larasan {
     }
 
     pub fn stop_service(&mut self, id: &str) -> Result<ServiceStatus> {
-        self.manager.stop(id)
+        let status = self.manager.stop(id)?;
+        self.catat_keinginan(id, false);
+        Ok(status)
     }
 
     pub fn restart_service(&mut self, id: &str) -> Result<ServiceStatus> {
         self.ensure_database_initialised(id)?;
-        self.manager.restart(id)
+        let status = self.manager.restart(id)?;
+        self.catat_keinginan(id, true);
+        Ok(status)
+    }
+
+    /// B-19: mencatat service mana yang diminta menyala, supaya keadaan itu
+    /// bisa dipulihkan saat aplikasi dibuka lagi. Kegagalan menyimpan tidak
+    /// boleh menggagalkan start/stop yang sudah berhasil, jadi hasilnya
+    /// diabaikan.
+    fn catat_keinginan(&mut self, id: &str, nyala: bool) {
+        if self.state.desired_running.get(id).copied() == Some(nyala) {
+            return;
+        }
+        self.state.desired_running.insert(id.to_string(), nyala);
+        let _ = self.save();
+    }
+
+    /// B-19: menyalakan kembali service yang sebelumnya diminta menyala.
+    ///
+    /// Dipanggil saat aplikasi dibuka. Service yang tidak terpasang lagi
+    /// dilewati tanpa galat, dan tiap percobaan dilaporkan sebagai catatan.
+    pub fn resume_desired(&mut self) -> Vec<String> {
+        let ids: Vec<String> = self
+            .state
+            .desired_running
+            .iter()
+            .filter(|(_, nyala)| **nyala)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut notes = Vec::new();
+        for id in ids {
+            if self.manager.spec(&id).is_none() {
+                continue;
+            }
+            match self.start_service(&id) {
+                Ok(_) => notes.push(format!(
+                    "{id} was started again because it was running when Larasan last closed"
+                )),
+                Err(err) => notes.push(format!("{id} could not be started again: {err}")),
+            }
+        }
+        notes
     }
 
     /// Menyiapkan data directory database sekali saja.
@@ -701,6 +745,17 @@ impl Larasan {
                 Err(err) => report.failed.push(format!("{id}: {err}")),
             }
         }
+        // B-19: "Start All" juga mencatat keinginan, bukan hanya start satuan.
+        let mut berubah = false;
+        for id in &report.started {
+            if self.state.desired_running.get(id).copied() != Some(true) {
+                self.state.desired_running.insert(id.clone(), true);
+                berubah = true;
+            }
+        }
+        if berubah {
+            let _ = self.save();
+        }
         report
     }
 
@@ -708,10 +763,16 @@ impl Larasan {
         let mut report = ActionReport::default();
         for (id, result) in self.manager.stop_all() {
             match result {
-                Ok(()) => report.started.push(id),
+                Ok(()) => {
+                    // B-19: "Stop All" berarti semua service memang tidak
+                    // diminta menyala lagi saat aplikasi dibuka berikutnya.
+                    self.state.desired_running.insert(id.clone(), false);
+                    report.started.push(id)
+                }
                 Err(err) => report.failed.push(format!("{id}: {err}")),
             }
         }
+        let _ = self.save();
         report
     }
 
@@ -1124,6 +1185,24 @@ impl Larasan {
         self.state.set_active(id, version);
         self.save()?;
         self.rebuild_specs();
+        // B-28: konfigurasi yang menunjuk folder versi (php.ini, httpd.conf,
+        // nginx.conf, my.ini) harus disiapkan untuk versi baru, dan service
+        // yang sedang menyala harus dijalankan ulang. Tanpa itu aplikasi
+        // melaporkan versi baru sementara proses yang berjalan masih versi
+        // lama.
+        let _ = self.prepare_component_config(id);
+        let layanan = match id {
+            "mariadb" => "mysql",
+            other => other,
+        };
+        let menyala = self
+            .manager
+            .status(layanan)
+            .map(|status| status.running)
+            .unwrap_or(false);
+        if menyala {
+            self.manager.restart(layanan)?;
+        }
         Ok(())
     }
 
@@ -1527,29 +1606,58 @@ impl Larasan {
         crate::paths::write_atomic(&path, text.as_bytes())
     }
 
+    /// B-29: `php.ini` disimpan di `etc/php`, bukan di folder versi PHP.
+    ///
+    /// Kalau disimpan di folder versi, mengganti versi PHP berarti seluruh
+    /// pengaturan (memory_limit, ekstensi, upload_max_filesize) hilang dan
+    /// pengguna harus menyetelnya ulang tanpa penjelasan.
     pub fn php_ini_path(&self) -> PathBuf {
-        let active = self
-            .active_dir("php")
-            .unwrap_or_else(|| self.layout.etc().join("php"));
-        active.join("php.ini")
+        self.layout.etc().join("php").join("php.ini")
     }
 
     fn ensure_php_ini(&self) -> Result<PathBuf> {
         let target = self.php_ini_path();
-        if target.exists() {
-            return Ok(target);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
-        if let Some(dir) = self.active_dir("php") {
-            let template = dir.join("php.ini-development");
-            if template.exists() {
-                let isi = std::fs::read(&template).map_err(|e| Error::io(&template, e))?;
-                crate::paths::write_atomic(&target, &isi)?;
-                return Ok(target);
+        let aktif = self.active_dir("php");
+        if !target.exists() {
+            let Some(dir) = aktif.as_deref() else {
+                return Err(Error::process(
+                    "php.ini does not exist yet and PHP is not installed, so it cannot be created"
+                        .to_string(),
+                ));
+            };
+            let template = ["php.ini-development", "php.ini-production"]
+                .iter()
+                .map(|nama| dir.join(nama))
+                .find(|path| path.exists())
+                .ok_or_else(|| {
+                    Error::process(
+                        "php.ini does not exist and the php.ini-development template was not found"
+                            .to_string(),
+                    )
+                })?;
+            let isi = std::fs::read(&template).map_err(|e| Error::io(&template, e))?;
+            crate::paths::write_atomic(&target, &isi)?;
+        }
+        // Berkas ini dipakai bersama semua versi PHP, sedangkan folder `ext`
+        // berbeda per versi. Tanpa path absolut, ekstensi tidak ditemukan
+        // setelah versi diganti.
+        if let Some(dir) = aktif {
+            let ext = dir.join("ext");
+            if ext.is_dir() {
+                let text = self.read_php_ini_text(&target)?;
+                let diinginkan = format!("\"{}\"", self.layout.config_path(&ext));
+                if phpini::get_directive(&text, "extension_dir").as_deref()
+                    != Some(diinginkan.as_str())
+                {
+                    let baru = phpini::set_directive(&text, "extension_dir", &diinginkan);
+                    crate::paths::write_atomic(&target, baru.as_bytes())?;
+                }
             }
         }
-        Err(Error::process(
-            "php.ini does not exist and the php.ini-development template was not found".to_string(),
-        ))
+        Ok(target)
     }
 
     /// Membaca php.ini sebagai teks. Berkas yang bukan UTF-8 ditolak dengan
@@ -2437,6 +2545,8 @@ mod tests {
         let isi = std::fs::read_to_string(&path).expect("baca");
         assert!(isi.contains("memory_limit = 128M"));
 
+        // B-29: php.ini ada di etc/php, bukan di folder versi PHP, dan tidak
+        // ada berkas sementara yang tertinggal di salah satunya.
         let mut nama: Vec<String> = std::fs::read_dir(&version_dir)
             .expect("baca folder")
             .map(|entry| {
@@ -2450,10 +2560,78 @@ mod tests {
         nama.sort();
         assert_eq!(
             nama,
-            vec!["php.ini".to_string(), "php.ini-development".to_string()],
-            "tidak boleh ada berkas sementara yang tertinggal"
+            vec!["php.ini-development".to_string()],
+            "folder versi PHP tidak boleh lagi menyimpan php.ini"
+        );
+        assert!(
+            crate::testutil::sama_path(&path, &engine.layout().etc().join("php").join("php.ini")),
+            "php.ini harus berada di etc/php: {}",
+            path.display()
+        );
+        let sisa: Vec<String> = std::fs::read_dir(engine.layout().etc().join("php"))
+            .expect("baca etc/php")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            sisa,
+            vec!["php.ini".to_string()],
+            "tidak ada berkas sementara"
         );
     }
+    #[test]
+    fn php_ini_bertahan_saat_versi_php_diganti() {
+        // B-29: php.ini di etc/php dipakai bersama semua versi, jadi
+        // pengaturan pengguna tidak hilang saat versi diganti, sementara
+        // extension_dir mengikuti folder ext versi yang baru.
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for versi in ["8.3.14", "8.4.29"] {
+            let vdir = engine.layout().component_version_dir("php", versi);
+            std::fs::create_dir_all(vdir.join("ext")).expect("ext");
+            std::fs::write(
+                vdir.join("php.ini-development"),
+                "; template resmi\nmemory_limit = 128M\n",
+            )
+            .expect("template");
+            std::fs::write(vdir.join("php-cgi.exe"), "stub").expect("exe");
+        }
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("php".to_string())
+                .or_default();
+            component.versions = vec!["8.3.14".to_string(), "8.4.29".to_string()];
+            component.active = Some("8.3.14".to_string());
+        }
+
+        engine
+            .set_php_directive("memory_limit", "512M")
+            .expect("set direktif");
+        engine.switch_version("php", "8.4.29").expect("ganti versi");
+
+        let isi = engine.read_php_ini().expect("baca php.ini");
+        assert!(
+            isi.contains("memory_limit = 512M"),
+            "pengaturan harus bertahan setelah versi diganti: {isi}"
+        );
+        let ext = engine
+            .layout()
+            .component_version_dir("php", "8.4.29")
+            .join("ext");
+        let diinginkan = format!("\"{}\"", engine.layout().config_path(&ext));
+        assert!(
+            isi.contains(&diinginkan),
+            "extension_dir harus menunjuk folder ext versi baru ({diinginkan}): {isi}"
+        );
+    }
+
     #[test]
     fn restore_backup_menolak_tanpa_konfirmasi() {
         let dir = crate::testutil::tempdir_aman();

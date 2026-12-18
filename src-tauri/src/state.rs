@@ -17,13 +17,16 @@ impl AppState {
             Ok(mut core) => {
                 // Sisa proses dari sesi yang crash dibersihkan saat aplikasi
                 // dibuka, bukan dibiarkan memegang port 80/3306.
-                let notes: Vec<String> = core
+                let mut notes: Vec<String> = core
                     .cleanup_orphans()
                     .into_iter()
                     .map(|item| {
                         format!("stopped a leftover process from a previous session: {item}")
                     })
                     .collect();
+                // B-19: service yang menyala saat aplikasi terakhir ditutup
+                // dinyalakan lagi, dan hasilnya dilaporkan sebagai catatan.
+                notes.extend(core.resume_desired());
                 Self {
                     core: Mutex::new(Some(core)),
                     startup_error: Mutex::new(None),

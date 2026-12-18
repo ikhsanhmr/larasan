@@ -8,7 +8,7 @@ Tanggal: 17 Desember 2026.
 
 _Diperbarui 18 Desember 2026._
 
-Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **250 tes lulus**.
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **252 tes lulus**.
 
 | Bagian | Yang diuji |
 | --- | --- |
@@ -21,7 +21,7 @@ Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p laras
 | `procfile` | parsing `nama: perintah`, kutip, nama ganda |
 | `version` | perbandingan versi numerik (8.10 > 8.9), versi aktif |
 | `download` | ekstrak ZIP dan tar.gz, checksum benar/salah, menolak arsip dengan path berbahaya, menolak komponen tanpa checksum |
-| `phpini` | baca/tulis direktif, daftar ekstensi, aktif/nonaktif ekstensi |
+| `phpini` | baca/tulis direktif, daftar ekstensi, aktif/nonaktif ekstensi; `php.ini` disimpan di `etc/php` sehingga pengaturan bertahan saat versi PHP diganti |
 | `backup` | rotasi backup, menolak hasil dump kosong |
 | `ssl`, `ngrok`, `quicksite`, `profiles` | rencana perintah, validasi, penyimpanan token |
 | `secret` | kata sandi 32 byte dari CSPRNG, berkas rahasia berizin 600, tanpa berkas sementara tertinggal |
