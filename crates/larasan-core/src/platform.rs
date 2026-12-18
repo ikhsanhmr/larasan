@@ -29,7 +29,9 @@ pub fn hide_console(command: &mut Command) -> &mut Command {
 /// Apakah proses ini running dengan hak Administrator (Windows) atau root.
 #[cfg(windows)]
 pub fn is_elevated() -> bool {
-    let mut cmd = Command::new("net");
+    // Alamat mutlak: folder yang bisa ditulis pengguna lain tidak boleh bisa
+    // menyisipkan net.exe sendiri ke jalur pencarian.
+    let mut cmd = Command::new(system32("net.exe"));
     cmd.arg("session")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -54,17 +56,30 @@ pub fn is_elevated() -> bool {
 /// yang bisa ditulisi pengguna lain memungkinkan orang lain menaruh berkas di
 /// sana, dan berkas itu ikut mendapat hak Administrator ketika Larasan
 /// dijalankan.
+///
+/// Penilaian memakai SDDL dari `icacls /save`, bukan nama grup: `icacls` biasa
+/// mencetak nama yang sudah dilokalkan ("BUILTIN\Pengguna" di Windows
+/// berbahasa Indonesia), sedangkan SDDL selalu memakai SID dan alias baku.
 #[cfg(windows)]
 pub fn users_can_write(path: &Path) -> Result<bool> {
-    let icacls = {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-        PathBuf::from(root).join("System32").join("icacls.exe")
-    };
+    let icacls = system32("icacls.exe");
+    let sddl_file = std::env::temp_dir().join(format!(
+        "larasan-acl-{}-{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|delta| delta.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_file(&sddl_file);
+
     let mut command = Command::new(&icacls);
     command
         .arg(path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .arg("/save")
+        .arg(&sddl_file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
     hide_console(&mut command);
     let output = command.output().map_err(|err| {
         Error::process(format!(
@@ -72,62 +87,153 @@ pub fn users_can_write(path: &Path) -> Result<bool> {
             icacls.display()
         ))
     })?;
-    if !output.status.success() {
+    let status = output.status;
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let bytes = std::fs::read(&sddl_file);
+    let _ = std::fs::remove_file(&sddl_file);
+
+    if !status.success() {
         return Err(Error::process(format!(
-            "icacls could not read the permissions of {} (exit {})",
+            "icacls could not read the permissions of {} (exit {status}){}{}",
             path.display(),
-            output.status
+            if stderr.is_empty() { "" } else { ": " },
+            stderr
         )));
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    Ok(icacls_grants_write_to_other_users(&text))
+    let bytes = bytes.map_err(|err| {
+        Error::process(format!(
+            "the permissions of {} were saved but could not be read back: {err}",
+            path.display()
+        ))
+    })?;
+    Ok(sddl_allows_other_users(&decode_icacls_save(&bytes)))
 }
 
-/// Versi Unix: kepemilikan folder diperiksa di tempat lain, dan model izinnya
-/// berbeda, jadi penjaga ini tidak berlaku.
+/// Versi Unix: model izinnya berbeda dan pemilik folder diperiksa di tempat
+/// lain, jadi penjaga ini tidak berlaku.
 #[cfg(not(windows))]
 pub fn users_can_write(_path: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Membaca keluaran `icacls` dan menjawab apakah ada grup pengguna biasa yang
-/// mendapat hak tulis.
+/// Apakah ada junction, symlink, atau reparse point lain di jalur ini.
+#[cfg(windows)]
+pub fn is_reparse_point(path: &Path) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    std::fs::symlink_metadata(path)
+        .map(|meta| {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = meta;
+                false
+            }
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn is_reparse_point(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Alamat program baku di folder Windows, tidak lewat PATH.
+#[cfg(windows)]
+fn system32(name: &str) -> PathBuf {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    PathBuf::from(root).join("System32").join(name)
+}
+
+/// Membaca berkas hasil `icacls /save`. Keluarannya UTF-16LE dengan BOM,
+/// tetapi UTF-8 diterima juga supaya berkas buatan tangan tetap terbaca.
+pub fn decode_icacls_save(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let isi = &bytes[2..];
+        let unit: Vec<u16> = isi
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pasangan| u16::from_le_bytes(*pasangan))
+            .collect();
+        String::from_utf16_lossy(&unit)
+    } else {
+        String::from_utf8_lossy(bytes).to_string()
+    }
+}
+
+/// Apakah DACL di SDDL memberi hak tulis kepada pengguna biasa lain.
 ///
-/// Baris berbentuk `BUILTIN\\Users:(OI)(CI)(RX)` atau `Everyone:(F)`. Hak
-/// yang dianggap berbahaya: F (penuh), M (ubah), W (tulis), dan turunannya
-/// WD/AD/DC. Grup yang diperiksa: Everyone, Users, Authenticated Users
-/// (beserta SID-nya).
-pub fn icacls_grants_write_to_other_users(text: &str) -> bool {
-    const GRUP: [&str; 6] = [
-        "everyone",
-        "builtin\\users",
-        "\\users",
-        "authenticated users",
-        "s-1-1-0",
-        "s-1-5-32-545",
-    ];
+/// Satu baris berbentuk `<path> D:AI(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)`.
+/// Hanya ACE "allow" yang dihitung; ACE "deny" justru mengurangi hak. Trustee
+/// yang dianggap pengguna lain: Everyone (WD, S-1-1-0), Users (BU,
+/// S-1-5-32-545), Authenticated Users (AU, S-1-5-11), Interactive (IU,
+/// S-1-5-4), Power Users (PU, S-1-5-32-547), dan Domain Users (RID 513).
+pub fn sddl_allows_other_users(text: &str) -> bool {
     for baris in text.lines() {
-        // Nama berkas di depan baris bisa memuat titik dua (D:), jadi yang
-        // dipakai pemisah terakhir sebelum daftar hak.
-        let Some((nama, hak)) = baris.rsplit_once(':') else {
-            continue;
+        let sddl = match baris.trim().rsplit_once(' ') {
+            Some((_, sddl)) => sddl,
+            None => continue,
         };
-        let nama = nama.trim().to_lowercase();
-        let grup = GRUP
-            .iter()
-            .any(|pola| nama == *pola || nama.ends_with(pola));
-        if !grup {
-            continue;
-        }
-        let hak = hak.to_uppercase();
-        let menulis = ["(F)", "(M)", "(W)", "(WD)", "(AD)", "(DC)", "(GA)"]
-            .iter()
-            .any(|izin| hak.contains(izin));
-        if menulis {
-            return true;
+        for ace in sddl.split('(').skip(1) {
+            let Some(isi) = ace.split(')').next() else {
+                continue;
+            };
+            let bagian: Vec<&str> = isi.split(';').collect();
+            if bagian.len() < 6 {
+                continue;
+            }
+            let jenis = bagian[0].to_ascii_uppercase();
+            if jenis != "A" && jenis != "OA" {
+                continue;
+            }
+            if !hak_menulis(bagian[2]) {
+                continue;
+            }
+            if trustee_pengguna_lain(bagian[5]) {
+                return true;
+            }
         }
     }
     false
+}
+
+fn hak_menulis(rights: &str) -> bool {
+    let rights = rights.to_ascii_uppercase();
+    match rights.as_str() {
+        // FA = full, GA = generic all, GW = generic write, FW = file write.
+        "FA" | "GA" | "GW" | "FW" => true,
+        lain => {
+            let hex = lain.trim_start_matches("0X");
+            u32::from_str_radix(hex, 16)
+                .map(|mask| {
+                    const TULIS: u32 = 0x2 | 0x4 | 0x10 | 0x100 | 0x1000_0000 | 0x4000_0000;
+                    mask & TULIS != 0
+                })
+                .unwrap_or(false)
+        }
+    }
+}
+
+fn trustee_pengguna_lain(trustee: &str) -> bool {
+    let trustee = trustee.trim().to_ascii_uppercase();
+    matches!(
+        trustee.as_str(),
+        "WD" | "BU"
+            | "AU"
+            | "IU"
+            | "PU"
+            | "S-1-1-0"
+            | "S-1-5-32-545"
+            | "S-1-5-11"
+            | "S-1-5-4"
+            | "S-1-5-32-547"
+    ) || trustee.ends_with("-513")
 }
 
 /// Nama executable dari sebuah PID, dipakai untuk memastikan proses yang
@@ -404,38 +510,52 @@ pub fn exe_name(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests_icacls {
+mod tests_sddl {
     use super::*;
 
+    /// Keluaran `icacls /save` pada Windows berbahasa apa pun memakai SID dan
+    /// alias baku, jadi fixture ini berlaku untuk semua bahasa.
     #[test]
-    fn users_dengan_hak_penuh_dikenali() {
-        let teks = "C:\\Larasan BUILTIN\\Administrators:(OI)(CI)(F)\n                  BUILTIN\\Users:(OI)(CI)(RX)\n";
-        assert!(
-            !icacls_grants_write_to_other_users(teks),
-            "Users hanya baca"
-        );
-
-        let teks = "C:\\Larasan BUILTIN\\Users:(OI)(CI)(F)\n";
-        assert!(icacls_grants_write_to_other_users(teks));
-    }
-
-    #[test]
-    fn everyone_dan_authenticated_users_dikenali() {
-        assert!(icacls_grants_write_to_other_users(
-            "D:\\portable Everyone:(OI)(CI)(M)\n"
+    fn users_dengan_hak_tulis_dikenali() {
+        assert!(sddl_allows_other_users(
+            "folder D:AI(A;OICI;FA;;;BA)(A;OICI;0x120116;;;BU)\n"
         ));
-        assert!(icacls_grants_write_to_other_users(
-            "D:\\portable NT AUTHORITY\\Authenticated Users:(W)\n"
+        assert!(sddl_allows_other_users(
+            "folder D:AI(A;OICI;FA;;;BA)(A;OICIID;FA;;;S-1-5-32-545)\n"
         ));
-        assert!(icacls_grants_write_to_other_users(
-            "D:\\portable S-1-5-32-545:(OI)(CI)(IO)(M)\n"
+        assert!(sddl_allows_other_users(
+            "folder D:AI(A;OICI;0x120116;;;WD)\n"
+        ));
+        assert!(sddl_allows_other_users("folder D:AI(A;OICI;GW;;;AU)\n"));
+        // Domain Users: SID berakhiran -513.
+        assert!(sddl_allows_other_users(
+            "folder D:AI(A;OICI;FA;;;S-1-5-21-1111-2222-3333-513)\n"
         ));
     }
 
     #[test]
-    fn administrator_dan_pemilik_tidak_dihitung() {
-        let teks = "C:\\Larasan BUILTIN\\Administrators:(F)\n                  NT AUTHORITY\\SYSTEM:(F)\n                  DESKTOP\\ikhsan:(F)\n";
-        assert!(!icacls_grants_write_to_other_users(teks));
+    fn administrator_system_dan_hanya_baca_tidak_dihitung() {
+        assert!(!sddl_allows_other_users(
+            "folder D:AI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)\n"
+        ));
+        assert!(!sddl_allows_other_users(
+            "folder D:AI(A;OICI;FA;;;S-1-5-21-1111-2222-3333-1001)\n"
+        ));
+        // ACE deny tidak memberi hak tulis.
+        assert!(!sddl_allows_other_users(
+            "folder D:AI(D;OICI;FA;;;BU)(A;OICI;FA;;;BA)\n"
+        ));
+    }
+
+    #[test]
+    fn keluaran_icacls_save_utf16_dibaca() {
+        let teks = "folder D:AI(A;OICI;FA;;;WD)\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in teks.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_icacls_save(&bytes), teks);
+        assert!(sddl_allows_other_users(&decode_icacls_save(&bytes)));
     }
 }
 

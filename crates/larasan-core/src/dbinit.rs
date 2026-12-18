@@ -303,6 +303,28 @@ mod tests {
     }
 
     #[test]
+    fn klien_yang_gagal_dijalankan_tidak_menulis_penanda() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let base = dir.path().join("komponen");
+        std::fs::create_dir_all(base.join("bin")).expect("bin");
+        // Nama klien dibuat sebagai folder: menjalankannya pasti gagal, dan
+        // penanda tidak boleh ditulis (berlaku di Windows maupun Linux).
+        std::fs::create_dir_all(base.join("bin").join("mariadb.exe")).expect("folder klien");
+
+        let hasil = ensure(&layout, "mysql", &base, 3306);
+        assert!(
+            hasil.is_err(),
+            "klien yang gagal dijalankan harus jadi galat"
+        );
+        assert!(
+            !marker_path(&layout, "mysql").exists(),
+            "penanda tidak boleh ditulis kalau klien gagal"
+        );
+    }
+
+    #[test]
     fn tanpa_klien_galatnya_menyebut_penyebabnya() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());

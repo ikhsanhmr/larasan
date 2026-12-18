@@ -6,7 +6,7 @@
 //! tersimpan tanpa proteksi lebih buruk daripada init yang gagal.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
@@ -43,19 +43,21 @@ pub fn write(path: &Path, contents: &str) -> Result<()> {
     let temp = dir.join(nama);
     let _ = std::fs::remove_file(&temp);
 
-    {
+    let tulis = (|| -> Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
             .map_err(|e| Error::io(&temp, e))?;
-        if let Err(err) = restrict_acl(&temp) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(err);
-        }
+        restrict_acl(&temp)?;
         file.write_all(contents.as_bytes())
             .map_err(|e| Error::io(&temp, e))?;
-        file.sync_all().map_err(|e| Error::io(&temp, e))?;
+        file.sync_all().map_err(|e| Error::io(&temp, e))
+    })();
+    if let Err(err) = tulis {
+        // Berkas sementara tidak boleh tertinggal walau penulisan gagal.
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
     }
 
     if let Err(err) = std::fs::rename(&temp, path) {
@@ -63,6 +65,28 @@ pub fn write(path: &Path, contents: &str) -> Result<()> {
         return Err(Error::io(path, err));
     }
     Ok(())
+}
+
+/// Berkas sementara yang dihapus saat nilainya dilepas.
+///
+/// Dipakai untuk berkas yang memuat rahasia (mis. `--pwfile` initdb): kalau
+/// pemanggilnya keluar lebih awal karena galat, berkasnya tetap dibersihkan.
+pub struct TempFile(PathBuf);
+
+impl TempFile {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self(path.into())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Membatasi izin berkas ke pemilik saja.

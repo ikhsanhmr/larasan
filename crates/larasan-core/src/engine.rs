@@ -136,19 +136,7 @@ impl Larasan {
         // yang bisa ditulisi pengguna lain menyerahkan hak Administrator kepada
         // siapa pun yang bisa menaruh berkas di folder itu.
         if elevated {
-            match platform::users_can_write(layout.root()) {
-                Ok(true) => {
-                    return Err(Error::config(format!(
-                        "Larasan is running as Administrator from {}, and other Windows users can write to that folder. A program planted there would run with Administrator rights. Move the folder to a place only administrators can write (for example C:\\Larasan) and start Larasan again",
-                        layout.root().display()
-                    )))
-                }
-                Ok(false) => {}
-                Err(err) => state.load_notes.push(format!(
-                    "the permissions of {} could not be checked ({err}), so Larasan cannot tell whether other Windows users can write to it",
-                    layout.root().display()
-                )),
-            }
+            periksa_folder_aman(&layout, &mut state.load_notes)?;
         }
         let hosts_path = state
             .settings
@@ -619,8 +607,10 @@ impl Larasan {
                 generated
             }
         };
-        let pwfile = self.layout.tmp().join("postgres-pw.txt");
-        crate::secret::write(&pwfile, &format!("{password}\n"))?;
+        // Penjaga: berkas kata sandi dihapus di semua jalur keluar, termasuk
+        // kalau initdb gagal dijalankan.
+        let pwfile = crate::secret::TempFile::new(self.layout.tmp().join("postgres-pw.txt"));
+        crate::secret::write(pwfile.path(), &format!("{password}\n"))?;
 
         let mut command = std::process::Command::new(&initdb);
         command
@@ -630,7 +620,7 @@ impl Larasan {
             .arg("postgres")
             .arg("-E")
             .arg("UTF8")
-            .arg(format!("--pwfile={}", pwfile.display()))
+            .arg(format!("--pwfile={}", pwfile.path().display()))
             .arg("--auth-local=trust")
             .arg("--auth-host=scram-sha-256");
         command.current_dir(&base);
@@ -638,7 +628,7 @@ impl Larasan {
         let output = command
             .output()
             .map_err(|e| Error::process(format!("PostgreSQL could not be initialised: {e}")))?;
-        let _ = std::fs::remove_file(&pwfile);
+        drop(pwfile);
         if !output.status.success() {
             if fresh {
                 let _ = std::fs::remove_dir_all(&data);
@@ -2483,6 +2473,93 @@ mod tests {
         );
         assert!(crate::backup::pending_restore(engine.layout()).is_none());
     }
+}
+
+/// Folder yang ikut diperiksa: akar aplikasi, dan folder yang berkasnya
+/// dieksekusi atau dibaca Apache/PHP/Larasan sendiri.
+const FOLDER_DIPERIKSA: [&str; 6] = ["www", "etc", "bin", "data", "tmp", "logs"];
+
+/// Penjaga saat berjalan sebagai Administrator.
+///
+/// Folder aplikasi, dan folder di dalamnya yang dieksekusi atau ditulisi,
+/// tidak boleh bisa ditulisi pengguna Windows lain: berkas yang ditaruh di
+/// sana ikut berjalan dengan hak Administrator. Junction di dalam `www` juga
+/// ditolak, karena isinya bisa menunjuk folder milik pengguna lain.
+///
+/// Pemeriksaan yang tidak bisa dilakukan diperlakukan sebagai penolakan,
+/// dengan jalan keluar eksplisit lewat `LARASAN_ALLOW_UNSAFE_FOLDER=1`.
+fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
+    let root = layout.root();
+    let mut masalah: Vec<String> = Vec::new();
+
+    if root.to_string_lossy().starts_with(r"\\") {
+        masalah.push(format!(
+            "the folder {} is a network path, whose share permissions cannot be checked",
+            root.display()
+        ));
+    }
+
+    let mut diperiksa: Vec<PathBuf> = vec![root.to_path_buf()];
+    for nama in FOLDER_DIPERIKSA {
+        let path = root.join(nama);
+        if path.is_dir() {
+            diperiksa.push(path);
+        }
+    }
+    for path in &diperiksa {
+        match platform::users_can_write(path) {
+            Ok(true) => masalah.push(format!(
+                "other Windows users can write to {}",
+                path.display()
+            )),
+            Ok(false) => {}
+            Err(err) => masalah.push(format!(
+                "the permissions of {} could not be checked ({err})",
+                path.display()
+            )),
+        }
+    }
+
+    if let Some(temuan) = reparse_di_dalam(&layout.www(), 0) {
+        masalah.push(temuan);
+    }
+
+    if masalah.is_empty() {
+        return Ok(());
+    }
+    let ringkas = masalah.join("; ");
+    if std::env::var_os("LARASAN_ALLOW_UNSAFE_FOLDER").is_some() {
+        notes.push(format!(
+            "running as Administrator even though {ringkas} (allowed by LARASAN_ALLOW_UNSAFE_FOLDER)"
+        ));
+        return Ok(());
+    }
+    Err(Error::config(format!(
+        "Larasan is running as Administrator, but {ringkas}. A program planted there would run with Administrator rights. Move the folder somewhere only administrators can write (for example C:\\Larasan) and start Larasan again, or set LARASAN_ALLOW_UNSAFE_FOLDER=1 to start anyway"
+    )))
+}
+
+/// Mencari junction atau symlink di dalam folder situs, sampai tiga tingkat.
+fn reparse_di_dalam(dir: &Path, tingkat: usize) -> Option<String> {
+    if tingkat > 3 {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if platform::is_reparse_point(&path) {
+            return Some(format!(
+                "{} is a junction or symlink, so the site root may point outside the Larasan folder",
+                path.display()
+            ));
+        }
+        if path.is_dir() {
+            if let Some(temuan) = reparse_di_dalam(&path, tingkat + 1) {
+                return Some(temuan);
+            }
+        }
+    }
+    None
 }
 
 /// Apakah berkas konfigurasi yang sudah ada perlu dibuat ulang. Berkas yang
