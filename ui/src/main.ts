@@ -700,8 +700,13 @@ function renderServices(services: ServiceStatus[]): void {
           await call("stop_service", { id: service.id });
           serviceFailures.delete(service.id);
         } else {
-          await call("start_service", { id: service.id });
+          const detail = await call<string>("start_service", { id: service.id });
           serviceFailures.delete(service.id);
+          // Pemasangan ulang otomatis terjadi tanpa pengguna menekan apa pun:
+          // ia harus tahu kenapa aplikasinya berubah sendiri.
+          if (detail.includes("was reinstalled")) {
+            banner(detail, "info");
+          }
         }
       } catch (error) {
         // Gagal menyalakan: simpan pesannya dan tiga baris log terakhir,
@@ -4221,6 +4226,9 @@ function reportText(report: ActionReport, done = "started"): string {
   if (report.failed.length) {
     parts.push(`failed: ${report.failed.join(" | ")}`);
   }
+  for (const note of report.notes ?? []) {
+    parts.push(note);
+  }
   return parts.join("\n");
 }
 
@@ -5233,7 +5241,38 @@ function openComponents(): void {
           })();
         });
 
-        controls.append(versionInput, checksumInput, install);
+        const repair = document.createElement("button");
+        repair.className = "link-btn";
+        repair.textContent = "Repair";
+        repair.title = `Reinstall ${template.display}: deletes that version's folder and installs the same version again`;
+        repair.addEventListener("click", () => {
+          void (async () => {
+            touched = true;
+            if (!validate()) {
+              hint.textContent =
+                "Fill in the version and checksum first. Repair downloads the package again and verifies it.";
+              return;
+            }
+            repair.disabled = true;
+            repair.textContent = "Repairing...";
+            const version = versionInput.value.trim();
+            try {
+              await invoke("repair_component", {
+                id: template.id,
+                version,
+                checksum: checksumInput.value.trim(),
+              });
+              status.textContent = `${template.display} ${version} reinstalled.`;
+              await refresh();
+              renderRows(templates);
+            } catch (error) {
+              status.textContent = `Could not repair ${template.display}: ${String(error)}`;
+              repair.textContent = "Repair";
+              repair.disabled = false;
+            }
+          })();
+        });
+        controls.append(versionInput, checksumInput, install, repair);
 
         if (versions.length > 1) {
           const active = document.createElement("select");

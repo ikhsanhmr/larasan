@@ -124,6 +124,7 @@ pub fn run() -> Result<(), String> {
             commands::components,
             commands::catalog_templates,
             commands::install_component,
+            commands::repair_component,
             commands::switch_version,
             commands::profiles,
             commands::start_profile,
