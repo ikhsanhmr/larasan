@@ -1854,6 +1854,44 @@ const openPath = async (doc, labels) => {
     qfBanner.textContent.slice(0, 160));
   quickFailFrame.remove();
 
+  // Catatan startup tidak boleh menimpa banner hasil aksi. Di sini snapshot
+  // berikutnya sengaja diberi catatan baru sesudah aksi, persis keadaan yang
+  // dulu menghapus satu-satunya konfirmasi bahwa tindakannya berhasil.
+  const catatanFrame = await frame("mysql=1");
+  const ctWin = catatanFrame.contentWindow;
+  const ctDoc = ctWin.document;
+  await wait(700);
+  const ctInvokeAsli = ctWin.__TAURI_INTERNALS__.invoke;
+  ctWin.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+    const hasil = await ctInvokeAsli(cmd, args);
+    if (cmd === "snapshot" && hasil && typeof hasil === "object") {
+      hasil.notes = ["stopped a leftover process from a previous session: php-cgi.exe (pid 1234)"];
+    }
+    return hasil;
+  };
+  const ctToggle = ctDoc.getElementById("btn-toggle");
+  if (ctToggle) {
+    ctToggle.click();
+    await wait(1100);
+  }
+  const ctBanner = ctDoc.getElementById("banner");
+  ok("banner hasil aksi tidak ditimpa catatan startup",
+    !ctBanner.hidden &&
+      !ctBanner.textContent.includes("leftover process") &&
+      (ctBanner.textContent.includes("started") || ctBanner.textContent.includes("stopped")),
+    ctBanner.textContent.slice(0, 110));
+  // Sesudah pengguna menutup banner hasil aksi, catatan startup yang tertunda
+  // tampil; tidak ada catatan yang hilang.
+  const ctTutup = ctDoc.getElementById("banner-close");
+  if (ctTutup) {
+    ctTutup.click();
+    await wait(200);
+  }
+  ok("catatan startup tertunda tampil setelah banner aksi ditutup",
+    !ctBanner.hidden && ctBanner.textContent.includes("leftover process"),
+    ctBanner.textContent.slice(0, 110));
+  catatanFrame.remove();
+
   // Klaim "isinya sudah disimpan" hanya untuk berkas yang benar-benar ada:
   // kalimatnya memakai ukuran yang dilaporkan backend, dan tanpa ukuran ia
   // tidak menunjuk path sama sekali.

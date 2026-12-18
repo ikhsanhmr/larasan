@@ -4,6 +4,8 @@
 // Catatan perilaku:
 // - Pesan aksi (simpan, buat proyek, gagal) tampil di banner dan tidak
 //   ditimpa oleh refresh(); refresh hanya mengurus catatan startup.
+// - Catatan startup yang datang sesudah aksi menunggu sampai banner hasil
+//   aksi ditutup pengguna, lalu tampil. Satu aturan, tanpa antrean.
 // - Panel tidak boleh menutupi banner; tinggi banner dipublikasikan lewat
 //   variabel CSS --banner-space yang dipakai .panel.
 // - Semua warna ada di styles.css; di sini tidak ada warna.
@@ -262,12 +264,25 @@ function syncBannerSpace(): void {
   document.documentElement.style.setProperty("--banner-space", `${Math.round(height)}px`);
 }
 
-function banner(message: string, kind: BannerKind = "info", detail = ""): void {
+// Satu aturan: catatan startup tidak pernah menimpa banner hasil aksi. Banner
+// hasil aksi hanya hilang kalau pengguna menutupnya atau aksi lain
+// menggantikannya; catatan startup yang belum sempat tampil muncul pada
+// refresh berikutnya sesudah itu.
+let bannerHasilAksi = false;
+let catatanTertunda = "";
+
+function banner(
+  message: string,
+  kind: BannerKind = "info",
+  detail = "",
+  dariCatatanStartup = false,
+): void {
   const node = el<HTMLDivElement>("banner");
   if (!message) {
     clearBanner();
     return;
   }
+  bannerHasilAksi = !dariCatatanStartup;
   el("banner-text").textContent = message;
   node.className = `banner banner--${kind}`;
   node.title = detail;
@@ -281,7 +296,14 @@ function clearBanner(): void {
   node.className = "banner";
   node.title = "";
   el("banner-text").textContent = "";
+  bannerHasilAksi = false;
+  const tertunda = catatanTertunda;
+  catatanTertunda = "";
   syncBannerSpace();
+  if (tertunda !== "") {
+    lastNotes = tertunda;
+    banner(tertunda, "info", "", true);
+  }
 }
 
 // Folder www yang tidak bisa ditulis pada sync terakhir, ditampilkan lagi di
@@ -4358,9 +4380,15 @@ function renderSnapshot(next: Snapshot): void {
     notes.push("Not running as Administrator: Windows will refuse changes to the hosts file.");
   }
   const key = notes.join("\n");
+  // Catatan startup menunggu kalau banner hasil aksi sedang tampil.
   if (key !== "" && key !== lastNotes) {
-    lastNotes = key;
-    banner(key, "info");
+    if (bannerHasilAksi) {
+      catatanTertunda = key;
+    } else {
+      lastNotes = key;
+      catatanTertunda = "";
+      banner(key, "info", "", true);
+    }
   }
   syncBannerSpace();
 }
