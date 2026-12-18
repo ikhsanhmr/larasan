@@ -190,6 +190,11 @@ layar galat: percobaan kedua benar-benar dijalankan dan layarnya berubah
 layar galat: tombol Try again bisa dipakai lagi setelah gagal
 layar galat: pemulihan yang ditolak backend menampilkan alasannya
 layar galat: pemulihan menyebut berkas state lama yang dipindahkan
+Sites: catatan menyebut nama folder sebagai sebab dilewati, bukan index file
+Database: database bawaan belum dibuat tidak menawarkan backup
+Database: keterangan database yang belum dibuat sejalan dengan blok status
+Database: backup yang gagal menunjuk banner yang memang ada di bawahnya
+Preferences: pesan pilih port yang gagal menunjuk banner di bawah, bukan di atas
 composer: folder log yang tidak bisa dibuka menampilkan alasannya
 ngrok: baris layanan menampilkan keadaan token dan tombol Set token
 ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi

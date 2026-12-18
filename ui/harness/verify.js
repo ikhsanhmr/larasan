@@ -1733,6 +1733,96 @@ const openPath = async (doc, labels) => {
     recoverBanner.slice(0, 120));
   recoverFrame.remove();
 
+  // Teks UI harus cocok dengan yang sebenarnya dilakukan backend.
+  // (a) Folder dilewati karena namanya, bukan karena tidak punya index file.
+  const skipFrame = await frame("sync=skipped");
+  const skDoc = skipFrame.contentWindow.document;
+  await openPath(skDoc, ["www", "Sites..."]);
+  await wait(450);
+  const catatanSkip = skDoc.querySelector("#panel-body .panel-note")?.textContent ?? "";
+  ok("Sites: catatan menyebut nama folder sebagai sebab dilewati, bukan index file",
+    catatanSkip.includes("its name is not a site name") &&
+      !/index file/i.test(catatanSkip),
+    catatanSkip.slice(0, 160));
+  skipFrame.remove();
+
+  // (b) Database bawaan belum dibuat: tidak ada yang bisa dibackup, dan panel
+  // tidak menjanjikan berkas dump.
+  const belumFrame = await frame("noready=1");
+  const blDoc = belumFrame.contentWindow.document;
+  await openPath(blDoc, ["Tools", "Database..."]);
+  await wait(450);
+  const belumStatus = [...blDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((node) => node.textContent).join(" | ");
+  const belumTombol = [...blDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((node) => node.textContent === "Back up now");
+  const belumPre = blDoc.querySelector("#panel-body pre")?.textContent ?? "";
+  ok("Database: database bawaan belum dibuat tidak menawarkan backup",
+    belumStatus.includes("The default database has not been created yet") &&
+      !belumStatus.includes("Writes a .sql dump") &&
+      !!belumTombol && belumTombol.disabled === true &&
+      belumTombol.title.includes("Start MariaDB once"),
+    (belumTombol ? "tombol disabled=" + belumTombol.disabled + " title=" + belumTombol.title : "tidak ada tombol") +
+      " / " + belumStatus.slice(0, 120));
+  ok("Database: keterangan database yang belum dibuat sejalan dengan blok status",
+    belumPre.includes("default database not created yet"),
+    belumPre.slice(0, 120));
+  belumFrame.remove();
+
+  // (c) Backup yang gagal: pesan di baris status menunjuk ke atas, dan banner
+  // memang di atas baris itu.
+  const gagalFrame = await frame("backupfail=1");
+  const gbDoc = gagalFrame.contentWindow.document;
+  await openPath(gbDoc, ["Tools", "Database..."]);
+  await wait(450);
+  const gbTombol = [...gbDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((node) => node.textContent === "Back up now");
+  if (gbTombol) {
+    gbTombol.click();
+    await wait(600);
+  }
+  const gbStatus = [...gbDoc.querySelectorAll("#panel-body .panel-note")]
+    .find((node) => node.textContent.includes("was not written"));
+  const gbBanner = gbDoc.getElementById("banner");
+  const arahBenar = !!gbStatus &&
+    gbBanner.getBoundingClientRect().top >= gbStatus.getBoundingClientRect().bottom - 1;
+  ok("Database: backup yang gagal menunjuk banner yang memang ada di bawahnya",
+    !!gbStatus &&
+      gbStatus.textContent.includes("see the message below") &&
+      gbBanner.textContent.includes("mysqldump failed") &&
+      arahBenar,
+    (gbStatus ? gbStatus.textContent : "tidak ada status") + " / banner di " +
+      Math.round(gbBanner.getBoundingClientRect().top) + ", status di " +
+      (gbStatus ? Math.round(gbStatus.getBoundingClientRect().bottom) : 0));
+  gagalFrame.remove();
+
+  // (d) Pilih port yang gagal: pesan di Preferences dulu menunjuk ke atas,
+  // padahal banner Larasan duduk di dasar jendela.
+  const portArahFrame = await frame("norun=1&portfail=1");
+  const paDoc = portArahFrame.contentWindow.document;
+  paDoc.getElementById("btn-preferences").click();
+  await wait(400);
+  const paTombol = [...paDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((node) => node.textContent === "Choose other ports");
+  if (paTombol) {
+    paTombol.click();
+    await wait(600);
+  }
+  const paStatus = paDoc.getElementById("ports-status");
+  const paBanner = paDoc.getElementById("banner");
+  // Banner Larasan duduk di dasar jendela, di bawah panel. Baris status bisa
+  // terpotong tepi panel, jadi yang dibandingkan adalah tepi bawah panel.
+  const paPanel = paDoc.getElementById("panel");
+  ok("Preferences: pesan pilih port yang gagal menunjuk banner di bawah, bukan di atas",
+    !!paStatus &&
+      paStatus.textContent.includes("see the message below") &&
+      paBanner.textContent.includes("could not read the list of listening ports") &&
+      paBanner.getBoundingClientRect().top >= paPanel.getBoundingClientRect().bottom - 2,
+    (paStatus ? paStatus.textContent : "tidak ada status") + " / banner di " +
+      Math.round(paBanner.getBoundingClientRect().top) + ", panel berakhir di " +
+      Math.round(paPanel.getBoundingClientRect().bottom));
+  portArahFrame.remove();
+
   // Gagal membuka folder log: alasannya tetap sampai ke pengguna lewat banner.
   const openFailFrame = await frame("openpathfail=1");
   const ofDoc = openFailFrame.contentWindow.document;

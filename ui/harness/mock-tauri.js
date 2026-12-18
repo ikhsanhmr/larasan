@@ -48,6 +48,8 @@
 //   defaults=1             can_start_with_defaults mengizinkan pemulihan
 //   defaultsmissing=1      perintah can_start_with_defaults tidak ada di backend
 //   openpathfail=1         open_path menolak (folder tidak bisa dibuka)
+//   backupfail=1           backup_now gagal seperti mysqldump yang tidak bisa menyambung
+//   noready=1              database bawaan belum dibuat (ready: false)
 //   defaultsrefuse=1       start_with_defaults ditolak karena state dari versi lebih baru
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 //   stopall=sebagian        stop_all berhenti sebagian: mysql tetap menyala
@@ -176,6 +178,7 @@
         }
         if (PARAMS.get("autolaunch") === "1") snap.settings.autostart_on_launch = true;
         if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
+        if (PARAMS.get("noready") === "1") snap.databases = snap.databases.map((item) => ({ ...item, ready: false }));
         if (PARAMS.get("nosites") === "1") snap.sites = [];
         const tlsParam = PARAMS.get("tls");
         if (tlsParam) {
@@ -246,7 +249,10 @@
       if (cmd === "download_update") return null;
       if (cmd === "install_update") return null;
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
-      if (cmd === "backup_now") return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
+      if (cmd === "backup_now") {
+        if (PARAMS.get("backupfail") === "1") throw "mysqldump failed (exit 2). The full output is in C:\\larasan\\logs\\mysql.log";
+        return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
+      }
       if (cmd === "profiles") return PROFILES;
       if (cmd === "composer_run") {
         if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Quick Add first.";

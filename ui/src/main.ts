@@ -1303,7 +1303,7 @@ function openSettings(): void {
           }
         } catch {
           // call() sudah menampilkan galatnya di banner.
-          portsStatus.textContent = "The ports could not be checked; see the message above.";
+          portsStatus.textContent = "The ports could not be checked; see the message below.";
         } finally {
           choosePorts.dataset.busy = "0";
           choosePorts.removeAttribute("aria-busy");
@@ -3427,11 +3427,15 @@ function openSites(): void {
     // aplikasi.
     const note = document.createElement("p");
     note.className = "panel-note";
+    // Yang membuat sebuah folder terlewat adalah namanya, bukan isinya:
+    // vhost::discover_sites memakai validate_name, dan folder yang namanya
+    // bukan huruf kecil/angka/tanda hubung (atau yang dimulai dengan titik
+    // atau garis bawah) dilewati. Folder tanpa index file tetap menjadi situs.
     if (lastSkippedFolders === null) {
       note.textContent =
-        "Larasan writes one vhost per folder in www. Folders without an index file are skipped; run Sync sites to see which ones.";
+        "Larasan writes one vhost per folder in www. A folder is skipped when its name is not a site name (lowercase letters, digits and hyphens); run Sync sites to see which ones.";
     } else if (lastSkippedFolders.length > 0) {
-      note.textContent = `Skipped in the last sync: ${lastSkippedFolders.join(", ")}. A folder needs an index file (index.php or index.html) to become a site.`;
+      note.textContent = `Skipped in the last sync: ${lastSkippedFolders.join(", ")}. A folder is skipped when its name is not a site name (lowercase letters, digits and hyphens) or when it starts with a dot or an underscore.`;
     } else {
       note.textContent = "Every folder in www was written on the last sync.";
     }
@@ -3548,8 +3552,14 @@ function openDatabase(): void {
     sqlsanRow.className = "panel-actions full";
     const sqlsanNote = document.createElement("span");
     sqlsanNote.className = "panel-note";
+    // Database bawaan baru dibuat saat MariaDB pertama kali dinyalakan. Selama
+    // itu `access` sudah ada tetapi `ready` masih false: membuka SQLsan ke
+    // database yang belum ada, atau menawarkan backup database yang belum ada,
+    // hanya menghasilkan galat. Kalimatnya menyebut keadaan yang sebenarnya.
     sqlsanNote.textContent = access
-      ? "SQLsan opens connected to this database. It asks for the password itself."
+      ? access.ready
+        ? "SQLsan opens connected to this database. It asks for the password itself."
+        : "The default database is created the first time MariaDB starts."
       : "Start MariaDB once so Larasan creates its database.";
     sqlsanRow.append(sqlsanAction(access, rows.some((service) => service.running)), sqlsanNote);
     body.appendChild(sqlsanRow);
@@ -3559,13 +3569,18 @@ function openDatabase(): void {
     backupHeading.textContent = "Make a backup";
     const backupStatus = document.createElement("p");
     backupStatus.className = "panel-note";
+    // Selama database bawaan belum dibuat, tidak ada yang bisa di-dump.
+    // Menulis "Writes a .sql dump of ..." di keadaan itu menjanjikan berkas
+    // yang tidak akan pernah dibuat.
     backupStatus.textContent = access
-      ? `Writes a .sql dump of ${access.database} to data/backups.`
+      ? access.ready
+        ? `Writes a .sql dump of ${access.database} to data/backups.`
+        : "The default database has not been created yet. Start MariaDB once, then come back to make a backup."
       : "Larasan has not created its database yet, so there is nothing to back up.";
     const backupRow = document.createElement("div");
     backupRow.className = "setup-row";
     const backupButton = actionButton("Back up now", () => {
-      if (!access) {
+      if (!access || !access.ready) {
         return;
       }
       void (async () => {
@@ -3583,7 +3598,7 @@ function openDatabase(): void {
         }
       })();
     });
-    if (!access) {
+    if (!access || !access.ready) {
       backupButton.disabled = true;
       backupButton.title = "Start MariaDB once so Larasan creates its database";
     }

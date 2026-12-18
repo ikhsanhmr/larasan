@@ -710,6 +710,35 @@ mod tests {
         assert_eq!(discovery.skipped, vec!["Toko Besar".to_string()]);
     }
 
+    // Teks UI pernah menyatakan folder tanpa index file dilewati. Yang
+    // menentukan hanya nama folder, jadi folder tanpa satu pun berkas index
+    // tetap menjadi situs. Tes ini menjaga pernyataan itu tetap benar.
+    #[test]
+    fn folder_tanpa_index_tetap_jadi_situs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let www = dir.path().join("www");
+        std::fs::create_dir_all(www.join("kosong")).expect("mkdir");
+        std::fs::write(www.join("kosong").join("catatan.txt"), "bukan index").expect("tulis");
+        std::fs::create_dir_all(www.join("hanya-folder")).expect("mkdir");
+
+        let discovery = discover_sites(&www).expect("discover");
+        let nama: Vec<&str> = discovery.sites.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            nama,
+            vec!["hanya-folder", "kosong"],
+            "semua folder bernama sah jadi situs"
+        );
+        assert!(
+            discovery.skipped.is_empty(),
+            "tidak ada yang dilewati: {:?}",
+            discovery.skipped
+        );
+        assert!(
+            discovery.sites.iter().all(|site| !site.php),
+            "tanpa penanda PHP, situsnya bukan situs PHP"
+        );
+    }
+
     #[test]
     fn hosts_entries_berisi_domain_dan_www() {
         let settings = Settings::default();
