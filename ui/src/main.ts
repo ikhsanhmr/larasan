@@ -1079,6 +1079,144 @@ function openSettings(): void {
       })();
     });
 
+    // --- Startup: dua hal berbeda, jadi dua centang yang terpisah.
+    const startupSection = settingsSection(
+      body,
+      "Startup",
+      "Two different things: whether Larasan opens by itself, and whether its services follow.",
+    );
+    // Baris centang dan tabel penjelasan menumpuk ke bawah, bukan ikut grid
+    // isian: isinya kalimat, bukan kolom.
+    const startupBody = document.createElement("div");
+    startupBody.className = "startup-body";
+    startupSection.appendChild(startupBody);
+
+    const startupRow = (
+      title: string,
+      hint: string,
+      id: string,
+    ): { box: HTMLInputElement; status: HTMLSpanElement } => {
+      const row = document.createElement("label");
+      row.className = "ext-row startup-row";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.id = id;
+      const text = document.createElement("span");
+      text.className = "startup-text";
+      const heading = document.createElement("strong");
+      heading.textContent = title;
+      const note = document.createElement("span");
+      note.className = "field-hint";
+      note.textContent = hint;
+      text.append(heading, note);
+      row.append(box, text);
+      startupBody.appendChild(row);
+      const status = document.createElement("span");
+      status.className = "startup-status";
+      status.setAttribute("role", "status");
+      startupBody.appendChild(status);
+      return { box, status };
+    };
+
+    const appStart = startupRow(
+      "Start Larasan when Windows starts",
+      "Larasan opens by itself after you sign in to Windows. Its services stay off until you press Start.",
+      "start-with-windows",
+    );
+    const servicesStart = startupRow(
+      "Start services when Larasan opens",
+      "When Larasan opens, Apache, MySQL and PHP start too. Has no effect if Larasan itself is not running.",
+      "start-services",
+    );
+
+    // Keadaan centang pertama dibaca dari registry, bukan dari state aplikasi:
+    // centang harus menunjukkan apa yang benar-benar terjadi saat Windows
+    // menyala.
+    const readAutostart = async (): Promise<void> => {
+      try {
+        appStart.box.checked = await invoke<boolean>("autostart");
+        appStart.status.textContent = "";
+        // Tabel penjelasan ikut keadaan yang baru dibaca.
+        paintMatrix();
+      } catch (error) {
+        appStart.status.textContent = `Could not read the Windows startup setting: ${String(error)}`;
+      }
+    };
+    void readAutostart();
+    appStart.box.addEventListener("change", () => {
+      void (async () => {
+        appStart.box.disabled = true;
+        appStart.status.textContent = "Saving...";
+        try {
+          const actual = await invoke<boolean>("set_autostart", { enabled: appStart.box.checked });
+          appStart.box.checked = actual;
+          appStart.status.textContent = actual
+            ? "Larasan will open when you sign in to Windows."
+            : "Larasan will not open by itself.";
+        } catch (error) {
+          // Gagal menulis registry: centang kembali ke keadaan sebenarnya,
+          // jangan tinggalkan centang yang tidak berpengaruh.
+          appStart.status.textContent = `Windows did not accept the change: ${String(error)}`;
+          await readAutostart();
+        } finally {
+          appStart.box.disabled = false;
+        }
+      })();
+    });
+
+    servicesStart.box.checked = snapshot?.settings.autostart_on_launch ?? false;
+    servicesStart.box.addEventListener("change", update);
+    servicesStart.status.textContent = "Saved with the other preferences.";
+
+    // Tabel empat kemungkinan: pengguna bisa melihat akibat pilihannya.
+    const matrix = document.createElement("table");
+    matrix.className = "startup-matrix";
+    const matrixHead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of ["When Windows starts", "Services do not follow", "Services follow"]) {
+      const cell = document.createElement("th");
+      cell.textContent = label;
+      headRow.appendChild(cell);
+    }
+    matrixHead.appendChild(headRow);
+    matrix.appendChild(matrixHead);
+    const matrixBody = document.createElement("tbody");
+    const rows: Array<[string, string, string]> = [
+      ["Larasan does not open", "You open Larasan; sites wait until you press Start.", "You open Larasan; sites run straight away."],
+      ["Larasan opens", "Windows starts and Larasan opens; sites wait for Start.", "Windows starts, Larasan opens, sites run."],
+    ];
+    const cells: HTMLTableCellElement[] = [];
+    for (const [label, off, on] of rows) {
+      const tr = document.createElement("tr");
+      const first = document.createElement("td");
+      first.textContent = label;
+      const second = document.createElement("td");
+      second.textContent = off;
+      const third = document.createElement("td");
+      third.textContent = on;
+      tr.append(first, second, third);
+      cells.push(second, third);
+      matrixBody.appendChild(tr);
+    }
+    matrix.appendChild(matrixBody);
+    const matrixNote = document.createElement("p");
+    matrixNote.className = "panel-note";
+    matrixNote.textContent = "The highlighted row is what your two settings do now.";
+    startupBody.append(matrix, matrixNote);
+
+    const paintMatrix = (): void => {
+      const opens = appStart.box.checked;
+      const follows = servicesStart.box.checked;
+      for (const cell of cells) {
+        cell.classList.remove("current");
+      }
+      const index = (opens ? 1 : 0) * 2 + (follows ? 1 : 0);
+      cells[index]?.classList.add("current");
+    };
+    appStart.box.addEventListener("change", paintMatrix);
+    servicesStart.box.addEventListener("change", paintMatrix);
+    paintMatrix();
+
     // --- Backups
     const backupSection = settingsSection(
       body,
@@ -1244,6 +1382,9 @@ function openSettings(): void {
       if (autoBox.checked !== (current.auto_download_updates ?? true)) {
         return true;
       }
+      if (servicesStart.box.checked !== (current.autostart_on_launch ?? false)) {
+        return true;
+      }
       return web.value !== current.web_server;
     }
 
@@ -1289,6 +1430,7 @@ function openSettings(): void {
         web_server: web.value,
         theme: themeSelect.value,
         auto_download_updates: autoBox.checked,
+        autostart_on_launch: servicesStart.box.checked,
       };
       const portsMoved =
         payload.http_port !== base.http_port ||
@@ -1315,6 +1457,8 @@ function openSettings(): void {
         web.value = snapshot?.settings.web_server ?? web.value;
         themeSelect.value = snapshot?.settings.theme ?? themeSelect.value;
         autoBox.checked = snapshot?.settings.auto_download_updates ?? autoBox.checked;
+        servicesStart.box.checked = snapshot?.settings.autostart_on_launch ?? servicesStart.box.checked;
+        paintMatrix();
       } catch {
         // call() sudah menampilkan galatnya di banner.
       } finally {
@@ -1509,9 +1653,11 @@ function renderSites(sites: SiteView[]): void {
     const row = document.createElement("div");
     row.className = site.paused ? "site-row site-paused" : "site-row";
 
-    const name = document.createElement("span");
-    name.className = "site-name";
+    const name = document.createElement("button");
+    name.className = "link-btn site-name";
     name.textContent = site.name;
+    name.title = `Open the ${site.name} page`;
+    name.addEventListener("click", () => openSiteDetail(site.name));
     if (site.paused) {
       const tag = document.createElement("span");
       tag.className = "site-tag";
@@ -1592,6 +1738,137 @@ function renderSites(sites: SiteView[]): void {
     list.appendChild(row);
   }
   updateSummary();
+}
+
+// Halaman detail satu situs: alamat, aksi, dan kartu folder/PHP/HTTPS.
+function openSiteDetail(name: string): void {
+  const site = (snapshot?.sites ?? []).find((item) => item.name === name);
+  if (!site) {
+    return;
+  }
+  const databases = snapshot?.databases ?? [];
+  const access = databases.find((item) => item.engine === "mysql");
+  const mysqlRunning = (snapshot?.services ?? []).some((service) => service.id === "mysql" && service.running);
+
+  openPanel("Site", (body) => {
+    el("panel-title").textContent = `Sites / ${site.name}`;
+
+    const head = document.createElement("div");
+    head.className = "site-detail-head";
+    const crumb = document.createElement("p");
+    crumb.className = "site-crumb";
+    crumb.textContent = "Sites";
+    const title = document.createElement("h2");
+    title.className = "site-detail-name";
+    title.textContent = site.name;
+    const address = document.createElement("button");
+    address.className = "link-btn site-detail-address";
+    address.textContent = site.url.replace(/^https?:\/\//, "");
+    if (site.paused) {
+      address.disabled = true;
+      address.title = `${site.name} is paused. Resume it from www > Sites.`;
+    } else {
+      address.title = `Open ${site.url} in the browser`;
+      address.addEventListener("click", () => {
+        void call("open_url", { url: site.url }).catch(() => undefined);
+      });
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "site-detail-actions";
+    const openBrowser = document.createElement("button");
+    openBrowser.className = "link-btn panel-btn";
+    openBrowser.textContent = "Open in browser";
+    openBrowser.title = `Open ${site.url} in the browser`;
+    openBrowser.disabled = site.paused;
+    openBrowser.addEventListener("click", () => {
+      void call("open_url", { url: site.url }).catch(() => undefined);
+    });
+    const openFolder = document.createElement("button");
+    openFolder.className = "link-btn panel-btn";
+    openFolder.textContent = "Open folder";
+    openFolder.title = `Open the www folder (${folderLabel(site)} lives inside it)`;
+    openFolder.addEventListener("click", () => {
+      void call("open_path", { kind: "www" }).catch(() => undefined);
+    });
+    actions.append(openBrowser, openFolder, sqlsanAction(access, mysqlRunning));
+    const main = document.createElement("div");
+    main.className = "site-detail-main";
+    main.append(title, address);
+    head.append(crumb, main, actions);
+    body.appendChild(head);
+
+    const cards = document.createElement("div");
+    cards.className = "site-cards";
+
+    const card = (heading: string, value: string, hint: string, extra?: HTMLElement): void => {
+      const box = document.createElement("div");
+      box.className = "site-card";
+      const label = document.createElement("p");
+      label.className = "site-card-label";
+      label.textContent = heading;
+      const text = document.createElement("p");
+      text.className = "site-card-value";
+      text.textContent = value;
+      const note = document.createElement("p");
+      note.className = "site-card-hint";
+      note.textContent = hint;
+      box.append(label, text, note);
+      if (extra) {
+        box.appendChild(extra);
+      }
+      cards.appendChild(box);
+    };
+
+    card("Folder", folderLabel(site), site.root);
+    card("PHP", shortPhpVersion(), "Applies to every site. Per-site versions are not available yet.");
+
+    const httpsBox = document.createElement("div");
+    httpsBox.className = "site-card";
+    const httpsLabel = document.createElement("p");
+    httpsLabel.className = "site-card-label";
+    httpsLabel.textContent = "HTTPS";
+    const httpsValue = document.createElement("p");
+    httpsValue.className = "site-card-value";
+    if (site.tls) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.innerHTML = ICONS.lock;
+      badge.appendChild(document.createTextNode("On"));
+      httpsValue.appendChild(badge);
+    } else {
+      httpsValue.textContent = "Off";
+    }
+    const httpsHint = document.createElement("p");
+    httpsHint.className = "site-card-hint";
+    httpsHint.textContent = site.tls
+      ? "The local certificate is trusted by Windows."
+      : "Turn it on to get a local certificate for this site.";
+    httpsBox.append(httpsLabel, httpsValue, httpsHint);
+    if (!site.tls) {
+      const enable = document.createElement("button");
+      enable.className = "link-btn panel-btn";
+      enable.textContent = "Enable HTTPS";
+      enable.addEventListener("click", () => {
+        void (async () => {
+          enable.disabled = true;
+          try {
+            await call("make_cert", { name: site.name });
+            banner(`HTTPS enabled for ${site.name}.`, "success");
+            await refresh();
+            if (panelIs(`Sites / ${site.name}`)) {
+              openSiteDetail(site.name);
+            }
+          } catch {
+            enable.disabled = false;
+          }
+        })();
+      });
+      httpsBox.appendChild(enable);
+    }
+    cards.appendChild(httpsBox);
+    body.appendChild(cards);
+  });
 }
 
 // ---------------------------------------------------------------- situs baru
@@ -2677,6 +2954,44 @@ function fileName(path: string): string {
 // backup dibaca dari manifest lewat perintah `list_backups`; kalau perintah
 // itu tidak ada, panel mengatakannya dan tidak menawarkan kolom berkas yang
 // harus diketik sendiri.
+// Satu tombol "Open in SQLsan" untuk panel Database dan halaman situs.
+// Pesan galat backend (belum terpasang, versi terlalu lama) dibiarkan apa
+// adanya di banner, tidak diganti dengan kalimat sendiri.
+function sqlsanAction(access: DatabaseAccess | undefined, running: boolean): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "link-btn panel-btn";
+  button.textContent = "Open in SQLsan";
+  if (!access) {
+    button.disabled = true;
+    button.title = "Larasan has no database yet. Start MariaDB once.";
+    return button;
+  }
+  if (!running) {
+    button.disabled = true;
+    button.title = "Start MariaDB first: SQLsan connects to a running server.";
+    return button;
+  }
+  button.title = `Open SQLsan connected to ${access.database} at 127.0.0.1:${access.port}`;
+  button.addEventListener("click", () => {
+    void (async () => {
+      button.disabled = true;
+      try {
+        await call("open_sqlsan", {
+          host: "127.0.0.1",
+          port: access.port,
+          user: access.user,
+          database: access.database,
+        });
+      } catch {
+        // call() sudah menampilkan pesan backend apa adanya.
+      } finally {
+        button.disabled = false;
+      }
+    })();
+  });
+  return button;
+}
+
 function openDatabase(): void {
   const rows = (snapshot?.services ?? []).filter((service) => service.id === "mysql");
   const databases = snapshot?.databases ?? [];
@@ -2700,6 +3015,16 @@ function openDatabase(): void {
     // Membuat backup dari panel ini: nama database diambil dari akses yang
     // dilaporkan engine, bukan diketik ulang oleh pengguna.
     const access = databases.find((item) => item.engine === "mysql");
+    const sqlsanRow = document.createElement("div");
+    sqlsanRow.className = "panel-actions full";
+    const sqlsanNote = document.createElement("span");
+    sqlsanNote.className = "panel-note";
+    sqlsanNote.textContent = access
+      ? "SQLsan opens connected to this database. It asks for the password itself."
+      : "Start MariaDB once so Larasan creates its database.";
+    sqlsanRow.append(sqlsanAction(access, rows.some((service) => service.running)), sqlsanNote);
+    body.appendChild(sqlsanRow);
+
     const backupHeading = document.createElement("h3");
     backupHeading.className = "help-heading";
     backupHeading.textContent = "Make a backup";
@@ -3145,6 +3470,10 @@ function renderFatalError(message: string): void {
   syncBannerSpace();
 }
 
+// Apakah layanan sudah pernah dinyalakan otomatis di sesi ini. Hanya sekali,
+// supaya tidak ada start berulang setiap snapshot disegarkan.
+let startupServicesDone = false;
+
 function renderSnapshot(next: Snapshot): void {
   snapshot = next;
   el("dashboard-error").classList.add("hidden");
@@ -3158,6 +3487,26 @@ function renderSnapshot(next: Snapshot): void {
   renderServices(next.services);
   renderSites(next.sites);
   updateSummary();
+
+  // "Start services when Larasan opens": backend menyimpan pilihannya, dan
+  // aplikasi yang menjalankannya saat dibuka.
+  if (!startupServicesDone) {
+    startupServicesDone = true;
+    if (next.settings.autostart_on_launch && next.services.some((service) => !service.running)) {
+      void (async () => {
+        try {
+          const report = await call<ActionReport>("start_all");
+          banner(
+            reportText(report) || "Services started because \"Start services when Larasan opens\" is on.",
+            report.failed.length ? "error" : "success",
+          );
+        } catch {
+          // call() sudah menampilkan galatnya di banner.
+        }
+        await refresh();
+      })();
+    }
+  }
 
   if (!setupPrompted) {
     const installed = (id: string): boolean =>
