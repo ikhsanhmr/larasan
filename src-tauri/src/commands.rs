@@ -1,5 +1,6 @@
 //! Command yang dipanggil dari UI.
 
+use larasan_core::backup::RestoreReport;
 use larasan_core::catalog::{self, ComponentTemplate};
 use larasan_core::download::{CurlFetcher, InstallReport};
 use larasan_core::engine::{ActionReport, ComponentView, SiteView, Snapshot, SyncReport};
@@ -213,6 +214,28 @@ pub async fn backup_now(
         core.backup_now(&engine, &database)
             .map(|path| path.to_string_lossy().to_string())
             .map_err(error_text)
+    })
+}
+
+/// Restore database dari berkas backup Larasan. `confirmed` harus true dan
+/// `database` harus sama dengan nama database yang tercatat di manifest
+/// backup; tanpa itu perintah ini menolak berjalan.
+#[tauri::command]
+pub async fn restore_database(
+    engine: String,
+    database: String,
+    dump: String,
+    confirmed: bool,
+    state: State<'_, AppState>,
+) -> Result<RestoreReport, String> {
+    state.with(|core| {
+        core.restore_backup(
+            &engine,
+            &database,
+            std::path::Path::new(&dump),
+            confirmed,
+        )
+        .map_err(error_text)
     })
 }
 
