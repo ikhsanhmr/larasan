@@ -114,6 +114,8 @@ impl AppState {
     /// Menyalakan kembali service yang sebelumnya diminta menyala, tanpa
     /// mengembalikan galat. Dipakai jalur pembaruan: kalau pemasangan gagal,
     /// lingkungan kerja pengguna harus kembali seperti semula.
+    // Jalur pembaruan belum memanggil ini; dibiarkan agar siap dipakai.
+    #[allow(dead_code)]
     pub fn resume_desired_quietly(&self) {
         if let Ok(mut guard) = self.core.lock() {
             if let Some(core) = guard.as_mut() {
