@@ -13,6 +13,10 @@ pub struct AppState {
     core: Arc<Mutex<Option<Larasan>>>,
     startup_error: Arc<Mutex<Option<String>>>,
     startup_notes: Arc<Mutex<Vec<String>>>,
+    /// Galat pembukaan yang penyebabnya versi berkas state, bukan berkas rusak.
+    /// Untuk galat seperti ini tombol "mulai dengan pengaturan bawaan" tidak
+    /// ditawarkan: berkasnya benar, yang salah adalah versi aplikasinya.
+    schema_error: bool,
 }
 
 impl AppState {
@@ -55,12 +59,14 @@ impl AppState {
                     core: Arc::new(Mutex::new(Some(core))),
                     startup_error: Arc::new(Mutex::new(None)),
                     startup_notes: Arc::new(Mutex::new(notes)),
+                    schema_error: false,
                 }
             }
             Err(err) => Self {
                 core: Arc::new(Mutex::new(None)),
                 startup_error: Arc::new(Mutex::new(Some(err.to_string()))),
                 startup_notes: Arc::new(Mutex::new(Vec::new())),
+                schema_error: err.soal_schema(),
             },
         }
     }
@@ -69,6 +75,15 @@ impl AppState {
     /// pengaturan bawaan. Berkas lama tidak dihapus, hanya diganti nama, jadi
     /// pengguna tetap bisa memeriksanya nanti.
     pub fn start_with_defaults(&self) -> Result<larasan_core::engine::Snapshot, String> {
+        // Berkas state yang ditulis versi lebih baru bukan berkas rusak:
+        // mengganti namanya lalu mulai dari kosong akan menghapus pengaturan
+        // pengguna yang sebenarnya masih baik.
+        if self.schema_error {
+            return Err(
+                "this state file was written by a newer Larasan, so it cannot be opened by this version. Install the newer Larasan instead of starting with default settings."
+                    .to_string(),
+            );
+        }
         let layout = Layout::discover().map_err(|err| err.to_string())?;
         let pindah = larasan_core::state::State::quarantine(&layout.state_file())
             .map_err(|err| err.to_string())?;
