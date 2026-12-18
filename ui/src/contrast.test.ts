@@ -121,6 +121,8 @@ const PAIRS: Array<[string, string, number]> = [
   ["banner-success-fg", "banner-success-bg", 4.5],
   ["banner-error-fg", "banner-error-bg", 4.5],
   ["help-accent", "bg", 4.5],
+  ["warn-fg", "warn-bg", 4.5],
+  ["warn-border", "warn-bg", 1.5],
   ["toggle-knob", "toggle-track", 3],
   ["toggle-knob-on", "toggle-track-on", 3],
   ["focus", "panel-bg", 3],
