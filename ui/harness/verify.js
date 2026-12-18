@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+// verify.js — jalankan UI hasil `npm run build` di Chromium headless dengan
+// jembatan Tauri tiruan (mock-tauri.js) dan cetak hasil pemeriksaan.
+//
+// Pakai:  node ui/harness/verify.js
+//         CHROME=/usr/bin/chromium node ui/harness/verify.js
+//         node ui/harness/verify.js --port 8899 --json
+//
+// Keluar dengan kode 1 bila ada pemeriksaan yang gagal. Butuh `npm run build`
+// lebih dulu (dist/main.js, dist/bridge.js, dist/styles.css, dist/index.html).
+
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const dist = join(here, "..", "dist");
+const args = process.argv.slice(2);
+const flag = (name, fallback) => {
+  const index = args.indexOf(name);
+  return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
+};
+const asJson = args.includes("--json");
+const port = Number(flag("--port", "8788"));
+const chrome = process.env.CHROME || flag("--chrome", "google-chrome");
+
+for (const file of ["index.html", "main.js", "bridge.js", "styles.css"]) {
+  if (!existsSync(join(dist, file))) {
+    console.error(`dist/${file} tidak ada. Jalankan: npm run build`);
+    process.exit(2);
+  }
+}
+
+// Pemeriksaan dijalankan di dalam halaman aplikasi sendiri.
+const checks = String.raw`
+const results = [];
+const ok = (name, pass, detail) => results.push({ name, pass: !!pass, detail: detail === undefined ? "" : String(detail) });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const click = (id) => document.getElementById(id).click();
+const item = (label) => [...document.querySelectorAll("#menu .menu-item")].find((n) => n.querySelector(".label")?.textContent === label);
+const type = (node, value) => { node.value = value; node.dispatchEvent(new Event("input", { bubbles: true })); };
+const openQuick = async (kind) => {
+  click("menu-button");
+  await wait(140);
+  const quick = item("Quick app");
+  quick.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  await wait(80);
+  item(kind).click();
+  await wait(260);
+};
+(async () => {
+  await wait(1000);
+  const toggle = document.querySelector(".toggle");
+  const toggleRect = toggle.getBoundingClientRect();
+  const rowRect = document.querySelector(".svc").getBoundingClientRect();
+  ok("sakelar 34x18 muat di baris 28 px",
+    Math.round(toggleRect.width) === 34 && Math.round(toggleRect.height) === 18 && Math.round(rowRect.height) === 28,
+    Math.round(toggleRect.width) + "x" + Math.round(toggleRect.height) + " di baris " + Math.round(rowRect.height));
+
+  await openQuick("WordPress");
+  const fields = [...document.querySelectorAll("#dialog-body input")];
+  ok("dialog WordPress punya kolom nama dan checksum", fields.length === 2 && fields[1].name === "checksum", fields.map((f) => f.name).join(","));
+  const run = document.getElementById("dialog-ok");
+  type(fields[0], "toko-online");
+  ok("Run aktif dengan nama saja (checksum opsional)", !run.disabled);
+  ok("checksum kosong tidak ditandai salah", !fields[1].getAttribute("aria-invalid"), fields[1].parentElement.querySelector(".field-error").textContent);
+  run.click();
+  await wait(280);
+  const first = window.__CALLS__.filter((c) => c.cmd === "quick_app").pop();
+  ok("checksum tidak dikirim saat kosong", first && !("checksum" in first.args), JSON.stringify(first && first.args));
+  ok("banner pesan sukses bertahan", document.getElementById("banner").textContent.includes("created at"), document.getElementById("banner").textContent.slice(0, 60));
+
+  await openQuick("WordPress");
+  const again = [...document.querySelectorAll("#dialog-body input")];
+  type(again[0], "toko-dua");
+  type(again[1], "c".repeat(64));
+  document.getElementById("dialog-ok").click();
+  await wait(280);
+  const second = window.__CALLS__.filter((c) => c.cmd === "quick_app").pop();
+  ok("checksum dikirim saat diisi", second && second.args.checksum === "c".repeat(64), JSON.stringify(second && second.args));
+
+  await openQuick("Laravel");
+  const laravel = [...document.querySelectorAll("#dialog-body input")];
+  ok("dialog Laravel tetap satu kolom", laravel.length === 1, String(laravel.length));
+  document.getElementById("dialog-cancel").click();
+  await wait(150);
+
+  click("btn-preferences");
+  await wait(320);
+  const tld = document.querySelectorAll("#panel-body input")[0];
+  const save = [...document.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Save");
+  type(tld, "co.uk");
+  ok("TLD bertitik ditolak di kolomnya", save.disabled && tld.getAttribute("aria-invalid") === "true", tld.parentElement.querySelector(".field-error").textContent);
+  type(tld, "local");
+  ok("TLD tanpa titik diterima", !save.disabled);
+  type(tld, "test");
+  const savesBefore = window.__CALLS__.filter((c) => c.cmd === "save_settings").length;
+  save.click();
+  await wait(300);
+  ok("Save tanpa perubahan tidak mengirim apa pun", window.__CALLS__.filter((c) => c.cmd === "save_settings").length === savesBefore);
+
+  const theme = [...document.querySelectorAll("#panel-body select")][1];
+  theme.value = "dark";
+  theme.dispatchEvent(new Event("change", { bubbles: true }));
+  await wait(400);
+  const themeSave = window.__CALLS__.filter((c) => c.cmd === "save_settings").pop();
+  ok("ganti tema mengirim pengaturan lengkap", themeSave && themeSave.args.settings.theme === "dark" && themeSave.args.settings.http_port === 80, JSON.stringify(themeSave && { http_port: themeSave.args.settings.http_port, theme: themeSave.args.settings.theme }));
+  ok("tema gelap terpasang", document.documentElement.dataset.theme === "dark");
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  document.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 1000, clientY: 690 }));
+  await wait(200);
+  const menu = document.getElementById("menu");
+  const menuRect = menu.getBoundingClientRect();
+  ok("menu klik kanan dijepit ke jendela",
+    !menu.classList.contains("hidden") && menuRect.right <= window.innerWidth - 7 && menuRect.bottom <= window.innerHeight - 7,
+    [menuRect.left, menuRect.top, menuRect.right, menuRect.bottom].map(Math.round).join(","));
+  ok("menu punya role dan item bisa difokus",
+    menu.getAttribute("role") === "menu" && menu.querySelector(".menu-item").getAttribute("tabindex") === "-1",
+    menu.getAttribute("role") + "/" + menu.querySelector(".menu-item").getAttribute("tabindex"));
+  document.body.click();
+  await wait(120);
+
+  const php = item("PHP");
+  click("menu-button");
+  await wait(140);
+  item("Log").click();
+  await wait(500);
+  const panelRect = document.getElementById("panel").getBoundingClientRect();
+  const bannerRect = document.getElementById("banner").getBoundingClientRect();
+  ok("panel tidak menutupi banner", Math.max(0, panelRect.bottom - bannerRect.top) === 0,
+    "panel bottom " + Math.round(panelRect.bottom) + ", banner top " + Math.round(bannerRect.top));
+  const pre = document.querySelector("#panel-body pre");
+  ok("teks log memakai warna terang di tema gelap", getComputedStyle(pre).color !== "rgb(0, 0, 0)", getComputedStyle(pre).color);
+  ok("panel log punya tombol Refresh", [...document.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Refresh"));
+
+  document.getElementById("out").textContent = JSON.stringify(results);
+})().catch((error) => {
+  document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);
+});
+`;
+
+const marker = '<script type="module" src="main.js"></script>';
+const html = readFileSync(join(dist, "index.html"), "utf8");
+if (!html.includes(marker)) {
+  console.error("dist/index.html tidak memuat <script type=\"module\" src=\"main.js\">");
+  process.exit(2);
+}
+const page = html
+  .replace(marker, `<pre id="out" style="display:none"></pre><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
+  .replace("</body>", `<pre id="out" style="display:none"></pre></body>`);
+
+const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8" };
+const server = createServer((request, response) => {
+  const path = (request.url || "/").split("?")[0];
+  if (path === "/" || path === "/index.html") {
+    response.writeHead(200, { "content-type": types[".html"] });
+    response.end(html.replace(marker, `<pre id="out" style="display:none"></pre><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`));
+    return;
+  }
+  if (path === "/mock-tauri.js") {
+    response.writeHead(200, { "content-type": types[".js"] });
+    response.end(readFileSync(join(here, "mock-tauri.js")));
+    return;
+  }
+  if (path === "/checks.js") {
+    response.writeHead(200, { "content-type": types[".js"] });
+    response.end(checks);
+    return;
+  }
+  const file = join(dist, path.replace(/^\//, ""));
+  if (existsSync(file)) {
+    response.writeHead(200, { "content-type": types[extname(file)] || "application/octet-stream" });
+    response.end(readFileSync(file));
+    return;
+  }
+  response.writeHead(404);
+  response.end("not found");
+});
+
+server.listen(port, "127.0.0.1", () => {
+  const child = spawn(chrome, [
+    "--headless=new",
+    "--no-sandbox",
+    "--disable-gpu",
+    "--hide-scrollbars",
+    "--window-size=1024,700",
+    "--virtual-time-budget=20000",
+    "--dump-dom",
+    `http://127.0.0.1:${port}/index.html`,
+  ]);
+  let dom = "";
+  child.stdout.on("data", (chunk) => {
+    dom += chunk.toString();
+  });
+  child.on("close", () => {
+    server.close();
+    const match = dom.match(/<pre id="out"[^>]*>([\s\S]*?)<\/pre>/);
+    if (!match) {
+      console.error("halaman tidak menghasilkan keluaran (Chrome gagal atau UI tidak selesai dimuat)");
+      process.exit(1);
+    }
+    let results;
+    try {
+      results = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'"));
+    } catch (error) {
+      console.error("keluaran tidak bisa dibaca:", match[1].slice(0, 400));
+      process.exit(1);
+    }
+    const failed = results.filter((item) => !item.pass);
+    if (asJson) {
+      console.log(JSON.stringify({ results, failed: failed.length }, null, 2));
+    } else {
+      for (const item of results) {
+        console.log(`${item.pass ? "OK  " : "FAIL"} ${item.name}${item.detail ? "  [" + item.detail + "]" : ""}`);
+      }
+      console.log(`\n${results.length - failed.length}/${results.length} pemeriksaan lulus`);
+    }
+    process.exit(failed.length === 0 ? 0 : 1);
+  });
+});

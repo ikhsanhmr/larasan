@@ -944,10 +944,13 @@ function projectNameError(raw: string): string | null {
 // Jenis Quick App yang mengunduh arsip wajib menyertakan SHA-256: engine
 // menolak memasang tanpa checksum. Daftar ini harus sama dengan
 // crates/larasan-core/src/quicksite.rs (WordPress memakai latest.zip).
+// Checksum di sini OPSIONAL: wordpress.org tidak menerbitkan SHA-256 untuk
+// latest.zip (isi berkas itu berubah tiap rilis), jadi Larasan mengunduh dari
+// URL resmi dan memverifikasi sendiri. Kolom ini hanya untuk mengunci versi.
 const QUICK_APP_ARCHIVE: Record<string, { url: string; help: string }> = {
   wordpress: {
     url: "https://wordpress.org/latest.zip",
-    help: "wordpress.org lists the SHA-256 for latest.zip on its release page. Paste the 64-character value here; Larasan will not unpack the archive without it.",
+    help: "Larasan downloads latest.zip from wordpress.org and verifies the archive itself. Fill this in only to pin a specific release: paste the 64-character SHA-256 for that archive, and Larasan will refuse anything else.",
   },
 };
 
@@ -964,10 +967,10 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
   if (archive) {
     fields.push({
       key: "checksum",
-      label: "SHA-256 checksum of the archive",
+      label: "SHA-256 checksum of the archive (optional)",
       hint: archive.help,
-      placeholder: "64 hexadecimal characters",
-      validate: (raw: string) => checksumError(raw, true, "Paste the SHA-256 for latest.zip from wordpress.org."),
+      placeholder: "leave empty to download the newest release",
+      validate: (raw: string) => checksumError(raw, false),
     });
   }
   const values = await askForm(title, fields);
@@ -975,8 +978,10 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
     return;
   }
   const args: Record<string, unknown> = { kind, name: values.name };
-  if (archive) {
-    args.checksum = (values.checksum ?? "").toLowerCase();
+  const checksum = (values.checksum ?? "").toLowerCase();
+  if (archive && checksum !== "") {
+    // String kosong tidak dikirim: backend memakai jalur verifikasinya sendiri.
+    args.checksum = checksum;
   }
   try {
     const plan = await call<{ name: string; dir: string }>("quick_app", args);
