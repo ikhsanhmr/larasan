@@ -32,9 +32,18 @@ jobs:
       - name: Tes
         run: cargo test -p larasan-core
 
+      # Kode yang hanya dikompilasi di Windows tidak pernah dinilai clippy oleh
+      # langkah di atas. Target Windows dikompilasi dari Linux supaya lint yang
+      # sama ikut diperiksa sebelum job Windows berjalan.
+      - name: Clippy untuk kode khusus Windows
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo clippy -p larasan-core --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
@@ -43,6 +52,14 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      - name: Tes UI
+        working-directory: ui
+        run: npm test
+
+      - name: Verifikasi UI di peramban tiruan
+        working-directory: ui
+        run: npm run verify
 
       - name: Dependensi sistem Tauri (Ubuntu)
         if: runner.os == 'Linux'

@@ -135,11 +135,8 @@ pub(crate) mod testutil {
     /// Apakah penjaga folder aman masih akan menolak folder ini.
     #[cfg(windows)]
     fn masih_longgar(path: &Path) -> bool {
-        match crate::platform::users_can_write(path) {
-            Ok(longgar) => longgar,
-            // Tidak bisa diperiksa: anggap gagal, jangan diam-diam lolos.
-            Err(_) => true,
-        }
+        // Tidak bisa diperiksa: anggap gagal, jangan diam-diam lolos.
+        crate::platform::users_can_write(path).unwrap_or(true)
     }
 
     /// Menyisakan Administrator dan SYSTEM saja yang bisa menulis.
