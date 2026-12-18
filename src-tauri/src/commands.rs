@@ -323,7 +323,10 @@ pub async fn composer_run(
     action: String,
     state: State<'_, AppState>,
 ) -> Result<larasan_core::composer::ComposerReport, String> {
-    // Composer bisa berjalan lama; jangan menahan thread UI.
+    // Composer bisa berjalan lama; jangan menahan thread UI. Salinan state
+    // diambil lebih dulu: `State` meminjam aplikasi, sedangkan spawn_blocking
+    // menuntut nilai yang bisa hidup sendiri.
+    let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         state.with(|core| core.composer_run(&name, &action).map_err(error_text))
     })

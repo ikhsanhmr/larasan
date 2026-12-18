@@ -106,6 +106,77 @@ impl ServiceSpec {
     }
 }
 
+/// Apakah program ditulis sebagai nama saja (`node`, `sleep`), bukan path.
+///
+/// Hanya nama saja yang dicari di PATH. Program lain sudah menunjuk satu
+/// berkas tertentu, dan mencarinya di PATH akan menebak-nebak.
+fn nama_saja(program: &Path) -> bool {
+    let mut bagian = program.components();
+    matches!(bagian.next(), Some(std::path::Component::Normal(_))) && bagian.next().is_none()
+}
+
+/// Apakah berkas ini bisa dijalankan sebagai program.
+fn bisa_dijalankan(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
+/// Mencari program bernama saja di PATH.
+///
+/// `path_var` dan `pathext` diterima sebagai parameter supaya bisa diuji tanpa
+/// mengubah environment proses. Di Windows, PATHEXT dipakai seperti yang
+/// dilakukan Windows sendiri, jadi `node` menemukan `node.exe`.
+fn cari_di_path(
+    program: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+    pathext: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let path_var = path_var?;
+    let nama = program.to_string_lossy().to_string();
+    let mut calon: Vec<String> = vec![nama.clone()];
+    if cfg!(windows) && program.extension().is_none() {
+        if let Some(teks) = pathext {
+            for akhiran in teks.to_string_lossy().split(';') {
+                let akhiran = akhiran.trim().trim_start_matches('.');
+                if !akhiran.is_empty() {
+                    calon.push(format!("{nama}.{akhiran}"));
+                }
+            }
+        }
+    }
+    for dir in std::env::split_paths(path_var) {
+        // PATH di Windows kadang memuat tanda kutip di sekeliling folder.
+        let dir = PathBuf::from(dir.to_string_lossy().trim_matches('"'));
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for satu in &calon {
+            let jalur = dir.join(satu);
+            if bisa_dijalankan(&jalur) {
+                return Some(jalur);
+            }
+        }
+    }
+    None
+}
+
+/// `cari_di_path` dengan PATH dan PATHEXT proses ini.
+fn cari_program(program: &Path) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH");
+    let pathext = std::env::var_os("PATHEXT");
+    cari_di_path(program, path_var.as_deref(), pathext.as_deref())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServiceStatus {
     pub id: String,
@@ -361,13 +432,28 @@ impl ServiceManager {
             }
         }
 
-        if !spec.program.exists() {
+        // Perintah Procfile lazim ditulis dengan nama program (`web: node
+        // server.js`), jadi nama saja dicari di PATH. Program lain sudah
+        // berupa path dan dipakai apa adanya.
+        let program = if nama_saja(&spec.program) {
+            match cari_program(&spec.program) {
+                Some(jalur) => jalur,
+                None => {
+                    return Err(Error::process(format!(
+                        "{} was not found in PATH. Write the full path to the program in the Procfile, for example: web: C:\\laragon\\bin\\nodejs\\node.exe server.js",
+                        spec.program.display()
+                    )))
+                }
+            }
+        } else if spec.program.exists() {
+            spec.program.clone()
+        } else {
             return Err(Error::process(format!(
                 "program for {} was not found at {}. Install the component with Quick Add first",
                 spec.display,
                 spec.program.display()
             )));
-        }
+        };
 
         std::fs::create_dir_all(&spec.cwd).map_err(|e| Error::io(&spec.cwd, e))?;
 
@@ -377,7 +463,7 @@ impl ServiceManager {
             .try_clone()
             .map_err(|e| Error::io(self.log_path(&nama_log), e))?;
 
-        let mut command = Command::new(&spec.program);
+        let mut command = Command::new(&program);
         command
             .args(&spec.args)
             .current_dir(&spec.cwd)
@@ -393,7 +479,7 @@ impl ServiceManager {
             Error::process(format!(
                 "{} could not be started ({}): {e}",
                 spec.display,
-                spec.program.display()
+                program.display()
             ))
         })?;
 
@@ -721,6 +807,116 @@ mod tests {
         ServiceSpec::new(id, id, windows_shell(), layout.root())
             .arg("/c")
             .arg("ping -n 30 127.0.0.1 > NUL")
+    }
+
+    /// Berkas yang bisa dijalankan di folder uji.
+    fn program_uji(dir: &Path, nama: &str) -> PathBuf {
+        let path = dir.join(nama);
+        std::fs::write(&path, "").expect("program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        }
+        path
+    }
+
+    #[test]
+    fn nama_saja_dibedakan_dari_path() {
+        assert!(nama_saja(Path::new("node")));
+        assert!(nama_saja(Path::new("node.exe")));
+        assert!(!nama_saja(Path::new("/usr/bin/node")));
+        assert!(!nama_saja(Path::new("bin/node")));
+        assert!(!nama_saja(Path::new("./node")));
+    }
+
+    #[test]
+    fn program_dicari_di_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = program_uji(dir.path(), "node");
+        let path_var = std::ffi::OsString::from(dir.path().to_string_lossy().to_string());
+        let ketemu = cari_di_path(Path::new("node"), Some(path_var.as_os_str()), None);
+        assert_eq!(ketemu.as_deref(), Some(program.as_path()));
+
+        // Folder lain di PATH tidak menghalangi pencarian di folder berikutnya.
+        let kosong = tempfile::tempdir().expect("tempdir");
+        let dua = std::env::join_paths([kosong.path(), dir.path()]).expect("gabung");
+        let ketemu = cari_di_path(Path::new("node"), Some(&dua), None);
+        assert_eq!(ketemu.as_deref(), Some(program.as_path()));
+
+        // Nama yang tidak ada di PATH tidak ditemukan.
+        assert!(cari_di_path(
+            Path::new("program-yang-tidak-ada"),
+            Some(path_var.as_os_str()),
+            None
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn pathext_dipakai_untuk_nama_tanpa_akhiran() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = program_uji(dir.path(), "node.exe");
+        let path_var = std::ffi::OsString::from(dir.path().to_string_lossy().to_string());
+        let pathext = std::ffi::OsString::from(".COM;.EXE;.BAT;.CMD");
+        let ketemu = cari_di_path(
+            Path::new("node"),
+            Some(path_var.as_os_str()),
+            Some(pathext.as_os_str()),
+        );
+        if cfg!(windows) {
+            assert_eq!(ketemu.as_deref(), Some(exe.as_path()));
+        } else {
+            // Di Linux PATHEXT bukan aturan sistem, jadi nama dicari apa adanya.
+            assert!(ketemu.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn perintah_dengan_nama_saja_benar_benar_berjalan() {
+        // P1: `web: sleep 40` bentuk yang lazim, dan harus jalan tanpa path.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(
+            ServiceSpec::new("procfile-uji", "procfile uji", "sleep", layout.root())
+                .arg("40")
+                .log_name("procfile-uji"),
+        );
+        let status = manager
+            .start("procfile-uji")
+            .expect("start dengan nama saja");
+        assert!(status.running, "detail: {}", status.detail);
+        manager.stop_all();
+    }
+
+    #[test]
+    fn nama_yang_tidak_ada_di_path_pesan_menyebut_path_lengkap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(ServiceSpec::new(
+            "procfile-hilang",
+            "procfile hilang",
+            "program-yang-tidak-ada-di-path",
+            layout.root(),
+        ));
+        let pesan = manager
+            .start("procfile-hilang")
+            .expect_err("harus ditolak")
+            .to_string();
+        assert!(pesan.contains("was not found in PATH"), "{pesan}");
+        assert!(
+            pesan.contains("full path"),
+            "pesan harus memberi contoh path lengkap: {pesan}"
+        );
+        assert!(
+            !pesan.contains("Quick Add"),
+            "komponen bukan penyebabnya: {pesan}"
+        );
     }
 
     #[test]

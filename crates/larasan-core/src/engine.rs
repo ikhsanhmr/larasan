@@ -1304,6 +1304,13 @@ impl Larasan {
         for catatan in &catatan_phpmyadmin {
             crate::cleanup::catat(&self.layout, catatan);
         }
+        // Spec dibangun ulang di sini juga, bukan hanya di snapshot: spec
+        // layanan Procfile berasal dari folder www, jadi situs yang dihapus
+        // atau diganti namanya kehilangan spec-nya, dan prosesnya harus
+        // berhenti walaupun UI belum memuat snapshot berikutnya.
+        for catatan in self.rebuild_specs() {
+            crate::cleanup::catat(&self.layout, &catatan);
+        }
         Ok(SyncReport {
             sites: sites
                 .iter()
@@ -1813,7 +1820,20 @@ impl Larasan {
     ) -> Result<crate::composer::ComposerReport> {
         let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
         let aksi = crate::composer::Aksi::dari_teks(aksi)?;
-        crate::composer::jalankan(&self.layout, name, &root, aksi)
+        let versi = self.versi_php_situs(name);
+        crate::composer::jalankan(&self.layout, name, &root, aksi, versi.as_deref())
+    }
+
+    /// Versi PHP yang dipakai satu situs: versi situs itu sendiri, atau versi
+    /// aktif kalau situs tidak memilih. Aturan yang sama dengan penulisan
+    /// vhost, dipakai juga saat menjalankan Composer: Composer yang dijalankan
+    /// dengan versi lain bisa menolak atau memasang paket yang tidak cocok.
+    pub fn versi_php_situs(&self, name: &str) -> Option<String> {
+        self.state
+            .site_state(name)
+            .php_version
+            .clone()
+            .or_else(|| self.state.component("php").active.clone())
     }
 
     /// Membuka phpMyAdmin di peramban.
@@ -1860,13 +1880,21 @@ impl Larasan {
         let plan = crate::profiles::plan(&profile)?;
         let mut report = ActionReport::default();
         for service in plan.services {
+            // Layanan yang memang belum menyala bukan kegagalan, dan bukan
+            // juga "dihentikan": pengguna tidak boleh melihat galat untuk hal
+            // yang bukan salahnya, atau laporan yang mengaku menghentikan
+            // sesuatu yang tidak pernah berjalan.
+            let menyala = self.manager.is_running(&service);
             match self.stop_service(&service) {
-                Ok(status) => {
-                    if status.running {
-                        report.failed.push(format!("{service}: still running"));
-                    } else {
-                        report.started.push(service);
-                    }
+                Ok(status) if status.running => {
+                    report.failed.push(format!("{service}: still running"));
+                }
+                Ok(_) if !menyala => {
+                    report.skipped.push(format!("{service}: was not running"));
+                }
+                Ok(_) => report.started.push(service),
+                Err(Error::NotRunning(_)) => {
+                    report.skipped.push(format!("{service}: was not running"));
                 }
                 Err(err) => report.failed.push(format!("{service}: {err}")),
             }
@@ -2090,6 +2118,17 @@ impl Larasan {
                         settings.mysql_port
                     ));
                 }
+            }
+        }
+
+        // phpMyAdmin membaca port MySQL dari config.inc.php. Port bisa
+        // berpindah tanpa pengguna membuka phpMyAdmin (port lama dipakai
+        // program lain), jadi berkas ini ikut ditulis di sini. Tanpa itu,
+        // membuka phpmyadmin.test dari bookmark mencoba port lama dan gagal
+        // connect.
+        if let Some(folder) = crate::phpmyadmin::terpasang(&self.layout) {
+            if let Err(err) = crate::phpmyadmin::pastikan_config(&folder, settings.mysql_port) {
+                problems.push(format!("phpMyAdmin config.inc.php: {err}"));
             }
         }
 
@@ -3609,6 +3648,116 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn composer_run_memakai_php_versi_situs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Dua versi PHP; masing-masing menandai dirinya kalau dijalankan.
+        for versi in ["8.2.20", "8.3.14"] {
+            let vdir = engine.layout().component_dir("php").join(versi);
+            std::fs::create_dir_all(&vdir).expect("php");
+            let exe = vdir.join("php.exe");
+            std::fs::write(
+                &exe,
+                "#!/bin/sh\nprintf '%s' \"$0\" > \"$0.terpakai\"\nexit 0\n",
+            )
+            .expect("skrip");
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        }
+        {
+            let php = engine
+                .state_mut()
+                .components
+                .entry("php".to_string())
+                .or_default();
+            php.versions = vec!["8.2.20".to_string(), "8.3.14".to_string()];
+            php.active = Some("8.3.14".to_string());
+        }
+        let composer_dir = engine.layout().component_version_dir("composer", "2.7.0");
+        std::fs::create_dir_all(&composer_dir).expect("composer");
+        std::fs::write(composer_dir.join("composer.phar"), "").expect("phar");
+        let situs = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&situs).expect("situs");
+        std::fs::write(situs.join("composer.json"), "{}").expect("json");
+        engine
+            .state_mut()
+            .set_site_php("blog", Some("8.2.20".to_string()));
+
+        let laporan = engine.composer_run("blog", "install").expect("composer");
+        assert!(laporan.success, "laporan: {laporan:?}");
+        let dipakai = engine
+            .layout()
+            .component_dir("php")
+            .join("8.2.20")
+            .join("php.exe.terpakai");
+        let tidak_dipakai = engine
+            .layout()
+            .component_dir("php")
+            .join("8.3.14")
+            .join("php.exe.terpakai");
+        assert!(
+            dipakai.is_file(),
+            "PHP versi situs (8.2.20) harus yang menjalankan Composer"
+        );
+        assert!(
+            !tidak_dipakai.is_file(),
+            "PHP aktif yang lebih baru tidak boleh dipakai"
+        );
+        let log = std::fs::read_to_string(engine.layout().logs().join("blog.log")).expect("log");
+        assert!(log.contains("--no-scripts"), "log: {log}");
+    }
+
+    #[test]
+    fn versi_php_situs_jatuh_ke_versi_aktif() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        {
+            let php = engine
+                .state_mut()
+                .components
+                .entry("php".to_string())
+                .or_default();
+            php.versions = vec!["8.3.14".to_string()];
+            php.active = Some("8.3.14".to_string());
+        }
+        engine
+            .state_mut()
+            .set_site_php("blog", Some("8.2.20".to_string()));
+        assert_eq!(engine.versi_php_situs("blog").as_deref(), Some("8.2.20"));
+        // Situs tanpa versi sendiri memakai versi aktif.
+        assert_eq!(engine.versi_php_situs("toko").as_deref(), Some("8.3.14"));
+    }
+
+    #[test]
+    fn port_mysql_pindah_ikut_menulis_config_phpmyadmin() {
+        // P2: config.inc.php dulu hanya ditulis saat phpMyAdmin dibuka, jadi
+        // bookmark phpmyadmin.test mencoba port lama setelah port pindah.
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let folder = engine.layout().component_dir("phpmyadmin").join("5.2.1");
+        std::fs::create_dir_all(&folder).expect("phpmyadmin");
+        std::fs::write(folder.join("index.php"), "<?php").expect("index");
+        let config = folder.join(crate::phpmyadmin::CONFIG);
+        std::fs::write(&config, crate::phpmyadmin::isi_config(3306)).expect("config lama");
+
+        let mut settings = engine.settings();
+        settings.mysql_port = 3310;
+        engine.apply_settings(settings).expect("simpan pengaturan");
+
+        let isi = std::fs::read_to_string(&config).expect("config");
+        assert!(
+            isi.contains("'port'] = '3310'"),
+            "config.inc.php harus ikut port baru: {isi}"
+        );
+        assert!(
+            !isi.contains("'port'] = '3306'"),
+            "port lama tidak boleh tertinggal: {isi}"
+        );
+    }
+
     #[test]
     fn stop_profile_hanya_menghentikan_layanan_profil_itu() {
         let dir = crate::testutil::tempdir_aman();
@@ -3627,15 +3776,63 @@ mod tests {
             .to_string();
         assert!(pesan.contains("tidak-ada"), "{pesan}");
 
+        // P3: tidak ada layanan yang menyala, jadi semuanya skipped. Yang
+        // penting: tidak ada yang dilaporkan gagal, dan layanan di luar profil
+        // tidak disentuh.
         let laporan = engine.stop_profile("web").expect("stop profile");
         assert!(
-            laporan.started.iter().any(|id| id == "apache")
-                && laporan.started.iter().any(|id| id == "php"),
-            "layanan profil harus dihentikan: {laporan:?}"
+            laporan.failed.is_empty(),
+            "layanan yang belum menyala bukan kegagalan: {laporan:?}"
         );
         assert!(
-            !laporan.started.iter().any(|id| id == "mysql"),
+            laporan
+                .skipped
+                .iter()
+                .any(|baris| baris.starts_with("apache:"))
+                && laporan
+                    .skipped
+                    .iter()
+                    .any(|baris| baris.starts_with("php:")),
+            "layanan yang belum menyala harus masuk skipped: {laporan:?}"
+        );
+        assert!(
+            !laporan
+                .skipped
+                .iter()
+                .chain(laporan.started.iter())
+                .any(|baris| baris.starts_with("mysql")),
             "layanan di luar profil tidak boleh disentuh: {laporan:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_sites_menghentikan_layanan_procfile_situs_yang_foldernya_hilang() {
+        // P2: spec layanan Procfile berasal dari folder www. Situs yang
+        // dihapus harus kehilangan prosesnya walaupun snapshot belum dimuat.
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let situs = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&situs).expect("situs");
+        std::fs::write(situs.join("Procfile"), "web: sleep 40\n").expect("procfile");
+        engine.rebuild_specs();
+        let status = engine
+            .start_service("blog:web")
+            .expect("start layanan procfile");
+        assert!(status.running, "detail: {}", status.detail);
+
+        std::fs::remove_dir_all(&situs).expect("hapus situs");
+        engine.sync_sites().expect("sync tanpa situs");
+
+        let masih_menyala = engine
+            .statuses_uji()
+            .into_iter()
+            .find(|status| status.id == "blog:web")
+            .map(|status| status.running)
+            .unwrap_or(false);
+        assert!(
+            !masih_menyala,
+            "proses situs yang foldernya hilang harus berhenti"
         );
     }
 
