@@ -1201,7 +1201,8 @@ impl Larasan {
         if let Some(dir) = self.active_dir("php") {
             let template = dir.join("php.ini-development");
             if template.exists() {
-                std::fs::copy(&template, &target).map_err(|e| Error::io(&target, e))?;
+                let isi = std::fs::read(&template).map_err(|e| Error::io(&template, e))?;
+                crate::paths::write_atomic(&target, &isi)?;
                 return Ok(target);
             }
         }
@@ -1210,17 +1211,29 @@ impl Larasan {
         ))
     }
 
+    /// Membaca php.ini sebagai teks. Berkas yang bukan UTF-8 ditolak dengan
+    /// pesan yang jelas: menulis ulang berkas seperti itu akan merusak isinya.
+    fn read_php_ini_text(&self, path: &Path) -> Result<String> {
+        let isi = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+        String::from_utf8(isi).map_err(|_| {
+            Error::config(format!(
+                "{} is not valid UTF-8, so it will not be overwritten. Convert the file to UTF-8 or edit it manually.",
+                path.display()
+            ))
+        })
+    }
+
     pub fn read_php_ini(&self) -> Result<String> {
         let path = self.ensure_php_ini()?;
-        std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))
+        self.read_php_ini_text(&path)
     }
 
     pub fn set_php_directive(&self, key: &str, value: &str) -> Result<()> {
         phpini::validate_directive(key, value)?;
         let path = self.ensure_php_ini()?;
-        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let text = self.read_php_ini_text(&path)?;
         let updated = phpini::set_directive(&text, key, value);
-        std::fs::write(&path, updated).map_err(|e| Error::io(&path, e))
+        crate::paths::write_atomic(&path, updated.as_bytes())
     }
 
     pub fn php_extensions(&self) -> Result<Vec<Extension>> {
@@ -1230,9 +1243,9 @@ impl Larasan {
 
     pub fn set_php_extension(&self, name: &str, enabled: bool) -> Result<()> {
         let path = self.ensure_php_ini()?;
-        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let text = self.read_php_ini_text(&path)?;
         let updated = phpini::set_extension(&text, name, enabled)?;
-        std::fs::write(&path, updated).map_err(|e| Error::io(&path, e))
+        crate::paths::write_atomic(&path, updated.as_bytes())
     }
 
     fn ensure_mysql_conf(&self) -> Result<PathBuf> {
@@ -1273,25 +1286,88 @@ impl Larasan {
         logs::tail(&path, lines)
     }
 
-    pub fn backup_now(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
-        let command = match engine {
+    /// Menyusun perintah dump untuk mesin database tertentu.
+    fn dump_command(&self, engine: &str, database: &str) -> Result<backup::BackupCommand> {
+        match engine {
             "mysql" => {
                 let root = self
                     .active_dir("mariadb")
                     .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
-                backup::mysql_dump(&self.layout, &self.state.settings, &root, database)
+                Ok(backup::mysql_dump(
+                    &self.layout,
+                    &self.state.settings,
+                    &root,
+                    database,
+                ))
             }
             "postgres" => {
                 let root = self
                     .active_dir("postgres")
                     .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
-                backup::pg_dump(&self.layout, &self.state.settings, &root, database)
+                Ok(backup::pg_dump(
+                    &self.layout,
+                    &self.state.settings,
+                    &root,
+                    database,
+                ))
             }
-            other => return Err(Error::config(format!("unknown database engine: {other}"))),
-        };
+            other => Err(Error::config(format!("unknown database engine: {other}"))),
+        }
+    }
+
+    pub fn backup_now(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
+        let command = self.dump_command(engine, database)?;
         let path = backup::run(&command)?;
         let _ = backup::prune(&self.layout.backups(), self.state.settings.backup_keep);
         Ok(path)
+    }
+
+    /// Restore database dari berkas backup Larasan. Cadangan pengaman dibuat
+    /// lebih dulu (tanpa prune, supaya berkas yang sedang dipulihkan tidak ikut
+    /// terhapus), jadi isi lama masih bisa dipulihkan kalau restore gagal.
+    pub fn restore_backup(
+        &mut self,
+        engine: &str,
+        database: &str,
+        dump: &Path,
+        confirmed: bool,
+    ) -> Result<backup::RestoreReport> {
+        let plan = backup::plan_restore(&self.layout, engine, database, dump, confirmed)?;
+        let safety = self
+            .dump_command(engine, database)
+            .and_then(|command| backup::run(&command))
+            .ok();
+        let command = match plan.engine.as_str() {
+            "mysql" => {
+                let root = self
+                    .active_dir("mariadb")
+                    .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
+                backup::mysql_restore(&root, &self.state.settings, &plan)
+            }
+            _ => {
+                let root = self
+                    .active_dir("postgres")
+                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
+                backup::pg_restore(&root, &self.state.settings, &plan)
+            }
+        };
+        match backup::restore(&self.layout, &plan, &command) {
+            Ok(()) => Ok(backup::RestoreReport {
+                database: plan.database,
+                engine: plan.engine,
+                dump: plan.dump,
+                safety_backup: safety,
+            }),
+            Err(err) => Err(Error::msg(format!(
+                "{err}. The previous contents were saved to {}",
+                safety
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| {
+                        "nothing: the database could not be dumped before restoring".to_string()
+                    })
+            ))),
+        }
     }
 
     pub fn quick_app(
@@ -1746,6 +1822,135 @@ mod tests {
         engine.set_site_paused("toko", true).expect("jeda");
         let isi = std::fs::read_to_string(&hosts_path).expect("baca hosts");
         assert!(!isi.contains("toko.test"));
+    }
+
+    fn tulis_php_ini(engine: &Larasan, isi: &[u8]) -> std::path::PathBuf {
+        let path = engine.php_ini_path();
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("mkdir");
+        std::fs::write(&path, isi).expect("tulis");
+        path
+    }
+
+    #[test]
+    fn php_ini_bukan_utf8_tidak_ditimpa() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_di(dir.path());
+        let path = tulis_php_ini(&engine, b"memory_limit = 128M\n\xff\xfe\n");
+        let sebelum = std::fs::read(&path).expect("baca");
+
+        let result = engine.set_php_directive("memory_limit", "256M");
+        let pesan = result
+            .expect_err("php.ini yang tidak terbaca sebagai UTF-8 harus ditolak")
+            .to_string();
+        assert!(
+            pesan.contains("UTF-8"),
+            "pesan harus menyebut UTF-8: {pesan}"
+        );
+        assert!(
+            pesan.contains("will not be overwritten"),
+            "pesan harus menjelaskan berkas tidak ditimpa: {pesan}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("baca"),
+            sebelum,
+            "php.ini tidak boleh berubah sedikit pun"
+        );
+    }
+
+    #[test]
+    fn set_php_directive_menulis_tanpa_berkas_sementara() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_di(dir.path());
+        let path = tulis_php_ini(&engine, b"memory_limit = 128M\n");
+
+        engine
+            .set_php_directive("memory_limit", "256M")
+            .expect("set");
+        let isi = std::fs::read_to_string(&path).expect("baca");
+        assert!(isi.contains("memory_limit = 256M"));
+
+        let nama: Vec<String> = std::fs::read_dir(path.parent().expect("folder"))
+            .expect("baca folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            nama,
+            vec!["php.ini".to_string()],
+            "tidak boleh ada berkas sementara yang tertinggal"
+        );
+    }
+
+    #[test]
+    fn ensure_php_ini_menyalin_template_tanpa_berkas_sementara() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.path().join("hosts-uji"));
+        state.set_active("php", "8.3.14");
+        state.save(&layout.state_file()).expect("simpan state");
+        let engine = Larasan::open(layout).expect("buka engine");
+
+        let version_dir = engine.layout().component_version_dir("php", "8.3.14");
+        std::fs::create_dir_all(&version_dir).expect("mkdir");
+        std::fs::write(
+            version_dir.join("php.ini-development"),
+            b"; template resmi\nmemory_limit = 128M\n",
+        )
+        .expect("tulis template");
+
+        let path = engine.ensure_php_ini().expect("salin template");
+        let isi = std::fs::read_to_string(&path).expect("baca");
+        assert!(isi.contains("memory_limit = 128M"));
+
+        let mut nama: Vec<String> = std::fs::read_dir(&version_dir)
+            .expect("baca folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        nama.sort();
+        assert_eq!(
+            nama,
+            vec!["php.ini".to_string(), "php.ini-development".to_string()],
+            "tidak boleh ada berkas sementara yang tertinggal"
+        );
+    }
+    #[test]
+    fn restore_backup_menolak_tanpa_konfirmasi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("mkdir");
+        let dump = backups.join("mysql-blog-1700000000.sql");
+        std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
+        crate::backup::record_backup(&dump, crate::backup::DumpKind::MySql, "blog")
+            .expect("manifest");
+
+        let hasil = engine.restore_backup("mysql", "blog", &dump, false);
+        assert!(hasil.is_err(), "restore tanpa konfirmasi harus ditolak");
+
+        // Konfirmasi benar, tetapi MariaDB belum terpasang: harus gagal dengan
+        // pesan yang menyebut komponennya, dan tanpa meninggalkan penanda.
+        let pesan = engine
+            .restore_backup("mysql", "blog", &dump, true)
+            .expect_err("tanpa MariaDB harus gagal")
+            .to_string();
+        assert!(
+            pesan.contains("MariaDB"),
+            "pesan harus menyebut MariaDB: {pesan}"
+        );
+        assert!(crate::backup::pending_restore(engine.layout()).is_none());
     }
 }
 

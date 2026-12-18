@@ -4,11 +4,84 @@
 //! selalu dibentuk dari root, tidak pernah dari path absolut sistem, supaya
 //! folder bisa dipindah atau disalin ke USB dan tetap jalan.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{Error, Result};
 
 pub const ROOT_ENV: &str = "LARASAN_ROOT";
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Menulis berkas lewat berkas sementara di folder yang sama, lalu rename.
+/// Kalau penulisan gagal, berkas lama tidak tersentuh dan berkas sementara
+/// dibersihkan. Galat selalu menunjuk path tujuan, bukan path sementara, supaya
+/// pesan ke pengguna menyebut berkas yang mereka kenal.
+pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::config(format!("{} has no parent folder", path.display())))?;
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    let urut = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".larasan-{}-{urut}.tmp", std::process::id()));
+    let temp = dir.join(name);
+
+    let hasil = (|| -> Result<()> {
+        let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(path, e))?;
+        file.write_all(contents).map_err(|e| Error::io(path, e))?;
+        file.sync_all().map_err(|e| Error::io(path, e))?;
+        drop(file);
+        std::fs::rename(&temp, path).map_err(|e| Error::io(path, e))
+    })();
+    if hasil.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    hasil
+}
+
+/// Menentukan root folder aplikasi dari nilai `LARASAN_ROOT`. Root relatif
+/// tidak dipakai apa adanya: kalau dibiarkan, `data` dan `www` mengikuti folder
+/// kerja proses dan Apache menerima DocumentRoot relatif. Root relatif
+/// diabsolutkan terhadap folder executable.
+pub fn resolve_root(value: Option<PathBuf>, exe_dir: Option<&Path>) -> Result<PathBuf> {
+    let Some(path) = value else {
+        let dir =
+            exe_dir.ok_or_else(|| Error::config("could not determine the application folder"))?;
+        return Ok(dir.to_path_buf());
+    };
+    if path.as_os_str().is_empty() {
+        return Err(Error::config("LARASAN_ROOT is empty"));
+    }
+    let absolut = if path.is_absolute() {
+        path
+    } else {
+        let dir = exe_dir.ok_or_else(|| {
+            Error::config(format!(
+                "LARASAN_ROOT must be an absolute path; got '{}'",
+                path.display()
+            ))
+        })?;
+        dir.join(path)
+    };
+    let mut bersih = PathBuf::new();
+    for komponen in absolut.components() {
+        match komponen {
+            std::path::Component::CurDir => {}
+            other => bersih.push(other.as_os_str()),
+        }
+    }
+    if !bersih.is_absolute() {
+        return Err(Error::config(format!(
+            "LARASAN_ROOT must be an absolute path; got '{}'",
+            bersih.display()
+        )));
+    }
+    Ok(bersih)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
@@ -23,18 +96,11 @@ impl Layout {
     /// Root folder aplikasi: `LARASAN_ROOT` kalau diset (dipakai tes dan
     /// pemakaian portabel), kalau tidak folder tempat larasan.exe berada.
     pub fn discover() -> Result<Self> {
-        if let Some(value) = std::env::var_os(ROOT_ENV) {
-            let path = PathBuf::from(value);
-            if path.as_os_str().is_empty() {
-                return Err(Error::config("LARASAN_ROOT is empty"));
-            }
-            return Ok(Self::new(path));
-        }
-        let exe = std::env::current_exe().map_err(|e| Error::io("<exe>", e))?;
-        let dir = exe
-            .parent()
-            .ok_or_else(|| Error::config("could not determine the application folder"))?;
-        Ok(Self::new(dir.to_path_buf()))
+        let value = std::env::var_os(ROOT_ENV).map(PathBuf::from);
+        let exe = std::env::current_exe().ok();
+        let exe_dir = exe.as_deref().and_then(Path::parent);
+        let root = resolve_root(value, exe_dir)?;
+        Ok(Self::new(root))
     }
 
     pub fn root(&self) -> &Path {
@@ -179,5 +245,23 @@ mod tests {
         let layout = Layout::new("/srv/larasan");
         let rendered = layout.config_path(&PathBuf::from(r"C:\larasan\www\blog"));
         assert_eq!(rendered, "C:/larasan/www/blog");
+    }
+
+    #[test]
+    fn root_relatif_diabsolutkan_terhadap_folder_exe() {
+        // Satu-satunya tes yang menyentuh variabel lingkungan ini.
+        std::env::set_var(ROOT_ENV, "data");
+        let hasil = Layout::discover();
+        std::env::remove_var(ROOT_ENV);
+
+        let layout = hasil.expect("discover");
+        let exe = std::env::current_exe().expect("exe");
+        let folder = exe.parent().expect("folder exe");
+        assert!(
+            layout.root().is_absolute(),
+            "root relatif harus diabsolutkan, bukan dipakai apa adanya: {:?}",
+            layout.root()
+        );
+        assert_eq!(layout.root(), folder.join("data"));
     }
 }
