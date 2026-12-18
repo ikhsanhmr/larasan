@@ -192,6 +192,13 @@ layar galat: pemulihan yang ditolak backend menampilkan alasannya
 layar galat: pemulihan menyebut berkas state lama yang dipindahkan
 menu Stop: hasilnya tampil dengan kata kerja berhenti dan kegagalan sebagian disebut
 Database: tautan yang mati terlihat mati, bukan sama dengan yang hidup
+Quick app: selama berjalan banner menyebut Working dan sebabnya kalau lama
+Quick app: sesudah selesai ringkasannya menyebut folder dan catatan backend
+Quick app: kegagalan berakhir di banner yang menyebut proyeknya tidak dibuat
+Sites: ikon situs yang dijeda terlihat mati di ketiga tema
+kontrol mati tidak memakai kursor tangan
+Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
+Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya
 Database: sebelum backup, database dan tujuannya disebut
 Database: hasil backup menyebut nama berkas dan ukurannya
 Sites: catatan menyebut nama folder sebagai sebab dilewati, bukan index file
