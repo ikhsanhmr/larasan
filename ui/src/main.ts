@@ -613,9 +613,11 @@ function openSettings(): void {
     const actions = panelActions(grid);
     const status = document.createElement("span");
     status.className = "panel-note";
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
     const save = actionButton("Save", () => void saveSettings());
     const cancel = actionButton("Cancel", closePanel);
-    actions.append(save, status, cancel);
+    actions.append(status, spacer, save, cancel);
 
     function fieldError(spec: FieldSpec): string | null {
       const raw = inputs.get(spec.key)?.value ?? "";
@@ -952,6 +954,13 @@ function buildMenu(nodes: MenuNode[], nested = false): HTMLElement {
         item.classList.remove("open");
         item.setAttribute("aria-expanded", "false");
       });
+      // Fokus saja tidak membuka submenu; kalau sudah dibuka lewat papan tik,
+      // posisinya dihitung ulang saat fokus berpindah.
+      item.addEventListener("focus", () => {
+        if (item.classList.contains("open")) {
+          fitSubmenu(item);
+        }
+      });
     } else if (node.action) {
       const action = node.action;
       item.addEventListener("click", () => {
@@ -976,8 +985,9 @@ function childItems(node: HTMLElement): HTMLElement[] {
   );
 }
 
-// Submenu yang akan melewati tepi kanan dibalik ke kiri item induk, dan
-// tingginya dijepit ke jendela.
+// Submenu memakai posisi fixed dan ditempatkan dari ukuran item induk, jadi
+// tidak terpotong oleh menu yang bisa menggulir, dan bisa dibalik ke kiri bila
+// tidak muat di tepi kanan jendela.
 function fitSubmenu(item: HTMLElement): void {
   const sub = item.querySelector(":scope > .submenu");
   if (!(sub instanceof HTMLElement)) {
@@ -988,20 +998,25 @@ function fitSubmenu(item: HTMLElement): void {
   const measured = sub.getBoundingClientRect();
   sub.classList.remove("measure");
   const itemRect = item.getBoundingClientRect();
-  if (itemRect.right + measured.width > window.innerWidth - 8) {
-    sub.classList.add("flip");
-  } else {
-    sub.classList.remove("flip");
+
+  let left = itemRect.right - 2;
+  const flipped = left + measured.width > window.innerWidth - 8;
+  if (flipped) {
+    left = itemRect.left - measured.width + 2;
   }
-  let relTop = -5;
-  const bottomOverflow = itemRect.top + relTop + measured.height - (window.innerHeight - 8);
-  if (bottomOverflow > 0) {
-    relTop -= bottomOverflow;
+  if (left < 8) {
+    left = 8;
   }
-  if (itemRect.top + relTop < 8) {
-    relTop = 8 - itemRect.top;
+  let top = itemRect.top - 5;
+  if (top + measured.height > window.innerHeight - 8) {
+    top = window.innerHeight - 8 - measured.height;
   }
-  sub.style.top = `${Math.round(relTop)}px`;
+  if (top < 8) {
+    top = 8;
+  }
+  sub.classList.toggle("flip", flipped);
+  sub.style.left = `${Math.round(left)}px`;
+  sub.style.top = `${Math.round(top)}px`;
 }
 
 function placeMenu(x: number, y: number): void {
@@ -1010,17 +1025,20 @@ function placeMenu(x: number, y: number): void {
   menu.style.maxHeight = `${Math.max(120, window.innerHeight - 16)}px`;
   menu.style.left = "0px";
   menu.style.top = "0px";
-  const rect = menu.getBoundingClientRect();
-  let left = x;
-  let top = y;
-  if (left + rect.width > window.innerWidth - 8) {
-    left = window.innerWidth - rect.width - 8;
+  // Dua putaran ukur: tinggi menu bisa berubah setelah lebarnya ditetapkan.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const rect = menu.getBoundingClientRect();
+    let left = x;
+    let top = y;
+    if (left + rect.width > window.innerWidth - 8) {
+      left = window.innerWidth - rect.width - 8;
+    }
+    if (top + rect.height > window.innerHeight - 8) {
+      top = window.innerHeight - rect.height - 8;
+    }
+    menu.style.left = `${Math.max(8, Math.round(left))}px`;
+    menu.style.top = `${Math.max(8, Math.round(top))}px`;
   }
-  if (top + rect.height > window.innerHeight - 8) {
-    top = window.innerHeight - rect.height - 8;
-  }
-  menu.style.left = `${Math.max(8, Math.round(left))}px`;
-  menu.style.top = `${Math.max(8, Math.round(top))}px`;
 }
 
 function focusFirstItem(): void {
@@ -1036,7 +1054,12 @@ function focusFirstItem(): void {
 function openMenuAt(x: number, y: number): void {
   const menu = el<HTMLDivElement>("menu");
   menu.innerHTML = "";
-  menu.appendChild(buildMenu(menuNodes()));
+  // buildMenu mengembalikan wadah; isinya dipindah ke #menu supaya item menu
+  // menjadi anak langsung #menu (dipakai untuk fokus dan navigasi panah).
+  const built = buildMenu(menuNodes());
+  while (built.firstChild) {
+    menu.appendChild(built.firstChild);
+  }
   placeMenu(x, y);
   el("menu-button").setAttribute("aria-expanded", "true");
   focusFirstItem();
@@ -1480,6 +1503,10 @@ function renderFatalError(message: string): void {
   el("service-list").innerHTML = "";
   el("port-list").innerHTML = "";
   el("toggle-label").textContent = "Start";
+  const deadIcon = el("btn-toggle").querySelector(".ico");
+  if (deadIcon) {
+    deadIcon.innerHTML = ICONS.start;
+  }
   const box = el<HTMLDivElement>("dashboard-error");
   box.innerHTML = "";
   box.classList.remove("hidden");
@@ -1583,20 +1610,18 @@ function wire(): void {
   });
 
   document.addEventListener("click", (event) => {
-    const target = event.target as HTMLElement | null;
-    if (!target) {
+    const target = event.target;
+    if (target instanceof Element && (target.closest("#menu") || target.closest("#menu-button"))) {
       return;
     }
-    if (!target.closest("#menu") && !target.closest("#menu-button")) {
-      hideMenu();
-    }
+    hideMenu();
   });
 
   // Laragon membuka menu dengan klik kanan di mana saja di jendela. Di dalam
   // kotak isian dan blok teks, menu bawaan (salin/tempel) yang dipakai.
   document.addEventListener("contextmenu", (event) => {
-    const target = event.target as HTMLElement | null;
-    if (target && target.closest("input, textarea, select, pre, [contenteditable='true']")) {
+    const target = event.target;
+    if (target instanceof Element && target.closest("input, textarea, select, pre, [contenteditable='true']")) {
       return;
     }
     event.preventDefault();
@@ -1704,7 +1729,12 @@ function wire(): void {
 
   window.addEventListener("resize", () => {
     syncBannerSpace();
-    hideMenu();
+    // Menu yang sedang terbuka digeser ulang, bukan ditutup: jendela bisa
+    // berubah ukuran tanpa pengguna menyentuh menu.
+    if (menuVisible()) {
+      const rect = el("menu").getBoundingClientRect();
+      placeMenu(rect.left, rect.top);
+    }
   });
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => syncBannerSpace()).observe(el("banner"));
@@ -2222,6 +2252,9 @@ function openComponents(): void {
         hint.setAttribute("role", "alert");
 
         const checksumRequired = template.checksum_url_template === null;
+        // Pesan validasi baru muncul setelah baris disentuh, supaya panel tidak
+        // langsung penuh galat saat dibuka.
+        let touched = false;
 
         const validate = (): boolean => {
           const problems: string[] = [];
@@ -2233,7 +2266,7 @@ function openComponents(): void {
           if (sumMessage !== null) {
             problems.push(sumMessage);
           }
-          hint.textContent = problems.join(" ");
+          hint.textContent = touched ? problems.join(" ") : "";
           if (problems.length) {
             install.disabled = true;
             install.title = "Fill in the version and checksum first";
@@ -2243,12 +2276,19 @@ function openComponents(): void {
           }
           return problems.length === 0;
         };
-        versionInput.addEventListener("input", validate);
-        checksumInput.addEventListener("input", validate);
+        versionInput.addEventListener("input", () => {
+          touched = true;
+          validate();
+        });
+        checksumInput.addEventListener("input", () => {
+          touched = true;
+          validate();
+        });
         validate();
 
         install.addEventListener("click", () => {
           void (async () => {
+            touched = true;
             if (!validate()) {
               return;
             }

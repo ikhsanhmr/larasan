@@ -195,6 +195,10 @@ html[data-theme="blue"] {
 
 .hidden { display: none !important; }
 
+/* Atribut hidden harus menang atas display milik komponen (.banner flex,
+   progress, dialog), kalau tidak elemen kosong tetap tampil. */
+[hidden] { display: none !important; }
+
 html, body {
   margin: 0;
   height: 100%;
@@ -466,7 +470,7 @@ html, body {
   font-size: 13px; color: var(--btn-fg); cursor: pointer;
 }
 .bar-btn:hover { background: var(--btn-hover-bg); }
-.bar-btn[disabled] { color: var(--muted); cursor: default; }
+.bar-btn[disabled] { color: var(--muted); cursor: default; opacity: 0.55; }
 .bar-btn[disabled]:hover { background: var(--btn-bg); }
 .bar-btn .ico { font-size: 12px; color: inherit; }
 
@@ -505,21 +509,23 @@ html, body {
 .menu-sep { height: 1px; background: var(--menu-sep); margin: 4px 0; }
 .menu .submenu {
   display: none;
-  position: absolute;
-  left: 100%; top: -5px;
+  /* Fixed: submenu tidak boleh terpotong oleh menu yang menggulir. Posisinya
+     dihitung main.ts dari ukuran item induk. */
+  position: fixed;
+  left: 0; top: 0;
   background: var(--menu-bg); color: var(--menu-fg);
   border: 1px solid var(--menu-border); border-radius: 4px;
   box-shadow: var(--shadow);
   padding: 5px 0; min-width: 220px;
   max-height: calc(100vh - 16px); overflow-y: auto;
 }
-/* Submenu dibuka oleh hover dan oleh navigasi papan tik. */
+/* Submenu dibuka oleh hover dan oleh navigasi papan tik (kelas .open),
+   sehingga submenu tidak pernah tampil tanpa posisi yang dihitung. */
 .menu-item:hover > .submenu,
-.menu-item:focus > .submenu,
 .menu-item.open > .submenu { display: block; }
-/* Balik ke kiri bila tidak muat di tepi kanan jendela. */
-.menu .submenu.flip { left: auto; right: 100%; }
-.menu .submenu.measure { display: block; visibility: hidden; left: 0; top: 0; }
+/* Penanda bila submenu dibalik ke kiri item induk (posisi diatur main.ts). */
+.menu .submenu.flip { box-shadow: var(--shadow); }
+.menu .submenu.measure { display: block; visibility: hidden; }
 
 /* ---------- dialog ---------- */
 dialog { border: 1px solid var(--panel-border); border-radius: 6px; padding: 16px; width: min(480px, 92vw); background: var(--panel-bg); color: var(--panel-fg); }

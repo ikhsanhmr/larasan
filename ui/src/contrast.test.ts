@@ -209,9 +209,7 @@ test("menu dan submenu dijepit ke jendela", () => {
   const submenu = ruleBody(".menu .submenu");
   assert.match(submenu["max-height"] ?? "", /100vh/, "submenu butuh max-height");
   assert.equal(submenu["overflow-y"], "auto");
-  const flipped = ruleBody(".menu .submenu.flip");
-  assert.equal(flipped.left, "auto");
-  assert.equal(flipped.right, "100%");
+  assert.equal(submenu.position, "fixed", "submenu fixed supaya tidak terpotong menu yang menggulir");
 });
 
 test("popover pembaruan bisa menggulir", () => {
