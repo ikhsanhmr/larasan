@@ -6,7 +6,7 @@ tiruan, tanpa aplikasi Tauri dan tanpa Windows.
 | Berkas | Isi |
 | --- | --- |
 | `mock-tauri.js` | Jembatan tiruan: `window.__TAURI_INTERNALS__.invoke` dengan snapshot tetap (6 service, 2 situs, komponen, log, ekstensi, katalog, setup, pembaruan). Setiap panggilan dicatat di `window.__CALLS__`. |
-| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 18 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
+| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 20 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
 
 ## Pakai
 

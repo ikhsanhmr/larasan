@@ -63,6 +63,9 @@ const openQuick = async (kind) => {
   const fields = [...document.querySelectorAll("#dialog-body input")];
   ok("dialog WordPress punya kolom nama dan checksum", fields.length === 2 && fields[1].name === "checksum", fields.map((f) => f.name).join(","));
   const run = document.getElementById("dialog-ok");
+  ok("dialog dibuka tanpa pesan galat merah",
+    [...document.querySelectorAll("#dialog-body .field-error")].every((node) => node.textContent === ""),
+    [...document.querySelectorAll("#dialog-body .field-error")].map((node) => node.textContent).join("|"));
   type(fields[0], "toko-online");
   ok("Run aktif dengan nama saja (checksum opsional)", !run.disabled);
   ok("checksum kosong tidak ditandai salah", !fields[1].getAttribute("aria-invalid"), fields[1].parentElement.querySelector(".field-error").textContent);
@@ -100,6 +103,7 @@ const openQuick = async (kind) => {
   save.click();
   await wait(300);
   ok("Save tanpa perubahan tidak mengirim apa pun", window.__CALLS__.filter((c) => c.cmd === "save_settings").length === savesBefore);
+  ok("Save nonaktif berupa tombol, bukan tautan", save.tagName === "BUTTON" && getComputedStyle(save).borderTopWidth !== "0px", save.tagName + " " + getComputedStyle(save).borderTopWidth);
 
   const theme = [...document.querySelectorAll("#panel-body select")][1];
   theme.value = "dark";

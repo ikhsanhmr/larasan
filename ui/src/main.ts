@@ -620,8 +620,14 @@ function openSettings(): void {
     status.className = "panel-note";
     const spacer = document.createElement("span");
     spacer.className = "spacer";
-    const save = actionButton("Save", () => void saveSettings());
-    const cancel = actionButton("Cancel", closePanel);
+    const save = document.createElement("button");
+    save.className = "link-btn panel-btn primary";
+    save.textContent = "Save";
+    save.addEventListener("click", () => void saveSettings());
+    const cancel = document.createElement("button");
+    cancel.className = "link-btn panel-btn";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", closePanel);
     actions.append(status, spacer, save, cancel);
 
     function fieldError(spec: FieldSpec): string | null {
@@ -836,6 +842,9 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
 
   return new Promise<Record<string, string> | null>((resolve) => {
     let settled = false;
+    // Pesan galat baru muncul setelah kolom disentuh atau setelah percobaan
+    // submit, supaya dialog tidak dibuka dengan tulisan merah.
+    let touched = false;
     const finish = (value: Record<string, string> | null): void => {
       if (settled) {
         return;
@@ -860,7 +869,7 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
         const message = field.validate(input?.value ?? "");
         const error = errors.get(field.key);
         if (error) {
-          error.textContent = message ?? "";
+          error.textContent = touched ? (message ?? "") : "";
         }
         if (input) {
           if (message === null) {
@@ -884,10 +893,12 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
       return values;
     };
     const onInput = (): void => {
+      touched = true;
       validate();
     };
     const onSubmit = (event: SubmitEvent): void => {
       event.preventDefault();
+      touched = true;
       if (!validate()) {
         inputs.get(fields[0].key)?.focus();
         return;
@@ -906,6 +917,7 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
           return;
         }
         event.preventDefault();
+        touched = true;
         if (validate()) {
           finish(collect());
         } else {
@@ -950,7 +962,7 @@ function projectNameError(raw: string): string | null {
 const QUICK_APP_ARCHIVE: Record<string, { url: string; help: string }> = {
   wordpress: {
     url: "https://wordpress.org/latest.zip",
-    help: "Larasan downloads latest.zip from wordpress.org and verifies the archive itself. Fill this in only to pin a specific release: paste the 64-character SHA-256 for that archive, and Larasan will refuse anything else.",
+    help: "Larasan downloads the current release from wordpress.org and verifies the archive itself. Fill this in only to pin a specific release: paste the 64-character SHA-256 for that archive, and Larasan will refuse anything else.",
   },
 };
 
