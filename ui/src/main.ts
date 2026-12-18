@@ -468,6 +468,10 @@ function webAddress(service: ServiceStatus): { text: string; url: string } | nul
     ? { text: "localhost", url: "http://localhost" }
     : { text: `localhost:${port}`, url: `http://localhost:${port}` };
 }
+// Kata keadaan yang sudah tertulis sendiri di baris layanan. Keterangan dari
+// backend yang hanya mengulang kata itu tidak perlu ditulis dua kali.
+const SERVICE_STATE_WORDS = new Set(["running", "stopped", "failed"]);
+
 function renderServices(services: ServiceStatus[]): void {
   const list = el<HTMLDivElement>("service-list");
   list.innerHTML = "";
@@ -603,6 +607,23 @@ function renderServices(services: ServiceStatus[]): void {
     row.appendChild(toggle);
 
     list.appendChild(row);
+
+    // Keterangan dari backend ("running, but port 9000 does not answer yet")
+    // menjelaskan kenapa sebuah layanan belum siap. Field ini dulu tidak
+    // pernah dibaca sama sekali, jadi satu-satunya penjelasan yang ada hilang.
+    const detailText = typeof service.detail === "string" ? service.detail.trim() : "";
+    if (detailText) {
+      // Judul baris selalu membawa keterangan penuh, termasuk saat teksnya
+      // hanya mengulang keadaan yang sudah tertulis di baris itu.
+      row.title = detailText;
+      if (!SERVICE_STATE_WORDS.has(detailText.toLowerCase())) {
+        const note = document.createElement("p");
+        note.className = "svc-detail";
+        note.textContent = detailText;
+        note.title = detailText;
+        list.appendChild(note);
+      }
+    }
 
     if (failure) {
       const box = document.createElement("div");
@@ -2236,7 +2257,7 @@ function openSiteDetail(name: string): void {
                   entry.running ? "stop_site_service" : "start_site_service",
                   { name: site.name, service: entry.name },
                 );
-                const text = reportText(report);
+                const text = reportText(report, entry.running ? "stopped" : "started");
                 if (text) {
                   banner(text, report.failed.length ? "error" : "success");
                 }
@@ -3817,7 +3838,7 @@ function openProfiles(): void {
             }
             try {
               const report = await call<ActionReport>("stop_profile", { name: profile.name });
-              const text = reportText(report);
+              const text = reportText(report, "stopped");
               if (text) {
                 banner(text, report.failed.length ? "error" : "success");
               }
@@ -3899,10 +3920,14 @@ function openAbout(): void {
 
 // ---------------------------------------------------------------- refresh
 
-function reportText(report: ActionReport): string {
+// Kata kerja di banner mengikuti aksi yang benar-benar dijalankan. Backend
+// memakai `started` untuk setiap layanan yang disentuh, termasuk yang baru
+// dihentikan, jadi UI tidak boleh menuliskan "started:" untuk aksi stop:
+// "Stop all" pernah melaporkan layanan yang dihentikan sebagai "started".
+function reportText(report: ActionReport, done = "started"): string {
   const parts: string[] = [];
   if (report.started.length) {
-    parts.push(`started: ${report.started.join(", ")}`);
+    parts.push(`${done}: ${report.started.join(", ")}`);
   }
   if (report.skipped.length) {
     parts.push(`skipped: ${report.skipped.join(", ")}`);
@@ -4172,7 +4197,8 @@ function wire(): void {
     try {
       const report = await call<ActionReport>(running ? "stop_all" : "start_all");
       banner(
-        reportText(report) || (running ? "All services stopped" : "All services were asked to start"),
+        reportText(report, running ? "stopped" : "started") ||
+          (running ? "All services stopped" : "All services were asked to start"),
         report.failed.length ? "error" : "success",
       );
       await refresh();

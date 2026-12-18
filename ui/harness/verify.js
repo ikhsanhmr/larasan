@@ -1692,6 +1692,59 @@ const openPath = async (doc, labels) => {
     ofBanner.textContent.slice(0, 90));
   openFailFrame.remove();
 
+  // Banner Stop all / Start all: kata kerjanya mengikuti aksi yang benar-benar
+  // dijalankan. Backend memakai "started" untuk setiap layanan yang disentuh,
+  // termasuk yang baru dihentikan, jadi tanpa pemetaan ini "Stop all"
+  // melaporkan layanan yang dihentikan sebagai "started".
+  const stopFrame = await frame("stopall=sebagian");
+  const stopDoc = stopFrame.contentWindow.document;
+  stopDoc.getElementById("btn-toggle").click();
+  await wait(900);
+  const stopBanner = stopDoc.getElementById("banner-text").textContent;
+  ok("Stop all: layanan yang dihentikan disebut stopped, bukan started",
+    stopBanner.includes("stopped: apache, php") &&
+      !stopBanner.includes("started:") &&
+      stopBanner.includes("failed: mysql: still running"),
+    stopBanner.replace(/\n/g, " / "));
+  stopFrame.remove();
+
+  const startFrame = await frame("norun=1");
+  const startDoc = startFrame.contentWindow.document;
+  startDoc.getElementById("btn-toggle").click();
+  await wait(900);
+  const startBanner = startDoc.getElementById("banner-text").textContent;
+  ok("Start all: layanan yang dinyalakan disebut started",
+    startBanner.includes("started: apache, php") && !startBanner.includes("stopped:"),
+    startBanner.replace(/\n/g, " / "));
+  startFrame.remove();
+
+  // Keterangan per layanan dari backend: dulu tidak dibaca sama sekali, jadi
+  // satu-satunya penjelasan kenapa sebuah layanan belum siap hilang.
+  const detailText = "running, but port 9000 does not answer yet";
+  const detailFrame = await frame("detail=" + encodeURIComponent(detailText));
+  const detailDoc = detailFrame.contentWindow.document;
+  const phpRow = [...detailDoc.querySelectorAll("#service-list .svc")].find((row) => row.textContent.includes("PHP"));
+  const phpNote = phpRow ? phpRow.nextElementSibling : null;
+  ok("service: keterangan dari backend tampil di bawah baris layanannya",
+    !!phpNote && phpNote.className === "svc-detail" &&
+      phpNote.textContent === detailText && phpRow.title === detailText,
+    phpNote ? phpNote.textContent.slice(0, 70) : "tidak ada keterangan");
+  const detailNotes = [...detailDoc.querySelectorAll("#service-list .svc-detail")].map((n) => n.textContent);
+  const svcRow = (name) => [...detailDoc.querySelectorAll("#service-list .svc")].find((row) => row.textContent.includes(name));
+  const duplikat = (row) => !!row && !!row.nextElementSibling && row.nextElementSibling.className === "svc-detail";
+  ok("service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali",
+    !duplikat(svcRow("Apache")) && !duplikat(svcRow("MariaDB")) && detailNotes.includes("not installed"),
+    detailNotes.length + " baris keterangan: " + detailNotes.join(" | "));
+  detailFrame.remove();
+
+  const plainFrame = await frame("detail=");
+  const plainDoc = plainFrame.contentWindow.document;
+  ok("service: keterangan kosong tidak menampilkan apa pun",
+    plainDoc.querySelectorAll("#service-list .svc-detail").length === 0 &&
+      [...plainDoc.querySelectorAll("#service-list .svc")].every((row) => row.title === ""),
+    plainDoc.querySelectorAll("#service-list .svc-detail").length + " baris keterangan");
+  plainFrame.remove();
+
   // Pemeriksaan penutup: selalu yang terakhir. Kalau proses berhenti di
   // tengah, pemeriksaan ini tidak terdaftar dan jumlah hasil tidak lagi sama
   // dengan patokan, jadi pemotongan tidak bisa lolos sebagai hasil yang lebih

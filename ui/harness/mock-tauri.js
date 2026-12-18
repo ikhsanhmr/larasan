@@ -46,6 +46,9 @@
 //   openpathfail=1         open_path menolak (folder tidak bisa dibuka)
 //   defaultsrefuse=1       start_with_defaults ditolak karena state dari versi lebih baru
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
+//   stopall=sebagian        stop_all berhenti sebagian: mysql tetap menyala
+//   detail=<teks>           keterangan satu layanan (php) diisi teks itu;
+//                           detail= (kosong) mengosongkan semua keterangan
 
 (function () {
   const SNAPSHOT = {
@@ -155,6 +158,14 @@
         if (theme) snap.settings.theme = theme;
         if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
         if (PARAMS.get("norun") === "1") snap.services = snap.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
+        // Keterangan per layanan seperti yang dikirim backend: satu baris siap
+        // tampil yang menjelaskan keadaan layanan itu.
+        if (PARAMS.has("detail")) {
+          const teks = PARAMS.get("detail") ?? "";
+          snap.services = snap.services.map((s) =>
+            teks === "" ? { ...s, detail: "" } : s.id === "php" ? { ...s, detail: teks } : s
+          );
+        }
         if (PARAMS.get("autolaunch") === "1") snap.settings.autostart_on_launch = true;
         if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
         if (PARAMS.get("nosites") === "1") snap.sites = [];
@@ -276,6 +287,17 @@
         return null;
       }
       if (cmd === "stop_service") return null;
+      if (cmd === "start_all") {
+        return { started: ["apache", "php"], failed: [], skipped: [], notes: [] };
+      }
+      if (cmd === "stop_all") {
+        // Bentuk laporan backend sama untuk start dan stop: `started` berisi
+        // layanan yang berhasil disentuh, apa pun aksinya.
+        if (PARAMS.get("stopall") === "sebagian") {
+          return { started: ["apache", "php"], failed: ["mysql: still running"], skipped: [], notes: [] };
+        }
+        return { started: ["apache", "php", "mysql"], failed: [], skipped: [], notes: [] };
+      }
       if (cmd === "open_url") return null;
       if (cmd === "autostart") return PARAMS.get("autostart") !== "off";
       if (cmd === "set_autostart") return args.enabled === true;

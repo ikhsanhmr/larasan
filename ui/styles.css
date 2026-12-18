@@ -488,6 +488,16 @@ html, body {
 }
 .port-chip:hover { text-decoration: underline; }
 .svc .spacer { flex: 1; }
+/* Keterangan keadaan dari backend, satu baris kecil di bawah baris layanan.
+   Baris 28 px tidak berubah tinggi; keterangan ini yang turun ke bawahnya,
+   jadi tidak ada yang terpotong walau jendelanya sempit. */
+.svc-detail {
+  margin: -4px 0 0 22px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 .link-btn.svc-address, .svc-address-gap { flex: 0 0 92px; }
 .link-btn.svc-address { font-size: 12px; color: var(--accent); }
 .link-btn.svc-address[disabled] { color: var(--muted); }
