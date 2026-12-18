@@ -1450,11 +1450,28 @@ const openPath = async (doc, labels) => {
     healthyRow ? "blog tanpa lencana" : "baris blog tidak ada");
   if (masalahFrame) { masalahFrame.remove(); }
 
-  document.getElementById("out").textContent = JSON.stringify(results);
+  // Pemeriksaan penutup: selalu yang terakhir. Kalau proses berhenti di
+  // tengah, pemeriksaan ini tidak terdaftar dan jumlah hasil tidak lagi sama
+  // dengan patokan, jadi pemotongan tidak bisa lolos sebagai hasil yang lebih
+  // pendek.
+  ok("penutup: seluruh pemeriksaan dijalankan sampai akhir", true, "selesai");
+  const outNode = document.getElementById("out");
+  outNode.textContent = JSON.stringify(results);
+  // Penanda bahwa halaman benar-benar sampai akhir, bukan berhenti karena
+  // anggaran waktu maya habis.
+  outNode.setAttribute("data-done", "1");
 })().catch((error) => {
   document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);
 });
 `;
+
+// Patokan jumlah pemeriksaan dihitung dari sumber, bukan dari jumlah yang
+// benar-benar jalan: angka yang dijalankan selalu sama dengan dirinya sendiri,
+// jadi tidak bisa dipakai untuk mendeteksi pemeriksaan yang hilang.
+const expectedChecks = (checks.match(/\bok\s*\(/g) || []).length;
+const expectedNames = (checks.match(/\bok\(\s*"((?:[^"\\]|\\.)*)"/g) || []).map((call) =>
+  call.replace(/^ok\(\s*"/, "").replace(/"$/, "").replace(/\\"/g, '"'),
+);
 
 const marker = '<script type="module" src="main.js"></script>';
 const html = readFileSync(join(dist, "index.html"), "utf8");
@@ -1520,7 +1537,22 @@ server.listen(port, "127.0.0.1", () => {
     server.close();
     process.exit(2);
   });
+  // Batas waktu nyata untuk seluruh proses: pemeriksaan yang menggantung tidak
+  // boleh menggantungkan CI tanpa batas.
+  const watchdog = setTimeout(() => {
+    console.error("pemeriksaan tidak selesai dalam 180 detik; proses peramban dihentikan");
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Sudah berhenti.
+    }
+    server.close();
+    process.exit(1);
+  }, 180000);
+  watchdog.unref?.();
+
   child.on("close", () => {
+    clearTimeout(watchdog);
     server.close();
     const match = dom.match(/<pre id="out"[^>]*>([\s\S]*?)<\/pre>/);
     if (!match) {
@@ -1535,13 +1567,43 @@ server.listen(port, "127.0.0.1", () => {
       process.exit(1);
     }
     const failed = results.filter((item) => !item.pass);
+    const done = /data-done="1"/.test(dom);
+    const ranNames = new Set(results.map((item) => item.name));
+    const missing = expectedNames.filter((name) => !ranNames.has(name));
+    const counts = {
+      patokan: expectedChecks,
+      dijalankan: results.length,
+      lulus: results.length - failed.length,
+      selisih: expectedChecks - results.length,
+    };
     if (asJson) {
-      console.log(JSON.stringify({ results, failed: failed.length }, null, 2));
+      console.log(JSON.stringify({ results, failed: failed.length, counts, done, missing }, null, 2));
     } else {
       for (const item of results) {
         console.log(`${item.pass ? "OK  " : "FAIL"} ${item.name}${item.detail ? "  [" + item.detail + "]" : ""}`);
       }
-      console.log(`\n${results.length - failed.length}/${results.length} pemeriksaan lulus`);
+      console.log(
+        `\npatokan ${counts.patokan} · dijalankan ${counts.dijalankan} · lulus ${counts.lulus}` +
+          (counts.selisih === 0 ? "" : ` · selisih ${counts.selisih}`),
+      );
+      if (missing.length > 0) {
+        console.log(`pemeriksaan yang tidak sempat jalan (${missing.length}):`);
+        for (const name of missing) {
+          console.log(`  - ${name}`);
+        }
+      }
+    }
+    if (!done) {
+      console.error(
+        "halaman berhenti sebelum selesai (anggaran waktu maya habis atau UI tidak selesai dimuat): pemeriksaan tidak lengkap",
+      );
+      process.exit(1);
+    }
+    if (counts.selisih !== 0) {
+      console.error(
+        `jumlah pemeriksaan tidak sama dengan patokan: patokan ${counts.patokan}, dijalankan ${counts.dijalankan}, selisih ${counts.selisih}`,
+      );
+      process.exit(1);
     }
     process.exit(failed.length === 0 ? 0 : 1);
   });
