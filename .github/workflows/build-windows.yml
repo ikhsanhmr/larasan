@@ -59,7 +59,8 @@ jobs:
           $tag = "${{ github.ref_name }}".TrimStart("v")
           $v = "${{ steps.versi.outputs.version }}"
           if ($tag -ne $v) {
-            Write-Host "::warning::Tag ${{ github.ref_name }} tidak sama dengan versi $v. Aset akan dinamai $v."
+            Write-Error "Tag ${{ github.ref_name }} tidak sama dengan versi aplikasi v$v. Build dihentikan supaya nama aset, latest.json, dan tag tidak pernah berbeda."
+            exit 1
           }
 
       - name: Build UI
