@@ -104,6 +104,8 @@
     { name: "Minimal", description: "MySQL saja", services: ["mysql"], web_server: null, php_version: null }
   ];
 
+  // Backup yang dibuat selama sesi ini, ditambahkan ke manifest seperti backend.
+  let BARU_DIBUAT = null;
   // Isi manifest backup Larasan (file, engine, database, created_at).
   const BACKUPS = [
     { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 },
@@ -251,6 +253,13 @@
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
       if (cmd === "backup_now") {
         if (PARAMS.get("backupfail") === "1") throw "mysqldump failed (exit 2). The full output is in C:\\larasan\\logs\\mysql.log";
+        BARU_DIBUAT = {
+          file: "mysql-2026-12-18.sql",
+          engine: "mysql",
+          database: args.database,
+          created_at: 1700000200,
+          byte_size: 1048576,
+        };
         return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
       }
       if (cmd === "profiles") return PROFILES;
@@ -349,7 +358,10 @@
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
         if (NOBACKUPS) return [];
-        return PARAMS.get("banyak") === "1" ? BACKUPS_BANYAK : BACKUPS;
+        // Backup yang baru dibuat ikut masuk manifest, seperti backend yang
+        // mencatatnya; tanpa itu panel tidak bisa menyebut ukurannya.
+        const dasar = PARAMS.get("banyak") === "1" ? BACKUPS_BANYAK : BACKUPS;
+        return BARU_DIBUAT === null ? dasar : [...dasar, BARU_DIBUAT];
       }
       if (cmd === "restore_database") {
         if (RESTOREFAIL) throw "the restore was not started because the current contents of blog could not be saved first: could not write C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql: access is denied";

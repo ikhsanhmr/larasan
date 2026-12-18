@@ -192,6 +192,8 @@ layar galat: pemulihan yang ditolak backend menampilkan alasannya
 layar galat: pemulihan menyebut berkas state lama yang dipindahkan
 menu Stop: hasilnya tampil dengan kata kerja berhenti dan kegagalan sebagian disebut
 Database: tautan yang mati terlihat mati, bukan sama dengan yang hidup
+Database: sebelum backup, database dan tujuannya disebut
+Database: hasil backup menyebut nama berkas dan ukurannya
 Sites: catatan menyebut nama folder sebagai sebab dilewati, bukan index file
 Database: database bawaan belum dibuat tidak menawarkan backup
 Database: keterangan database yang belum dibuat sejalan dengan blok status
