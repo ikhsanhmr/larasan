@@ -176,10 +176,19 @@ pub fn decode_icacls_save(bytes: &[u8]) -> String {
 /// S-1-5-4), Power Users (PU, S-1-5-32-547), dan Domain Users (RID 513).
 pub fn sddl_allows_other_users(text: &str) -> bool {
     for baris in text.lines() {
+        if baris.trim().is_empty() {
+            continue;
+        }
         let sddl = match baris.trim().rsplit_once(' ') {
             Some((_, sddl)) => sddl,
-            None => continue,
+            // Baris tanpa SDDL sama saja dengan tidak ada DACL.
+            None => return true,
         };
+        // DACL NULL berarti tidak ada pembatasan sama sekali: semua orang
+        // punya kendali penuh. SDDL tanpa bagian D: juga tidak membatasi.
+        if !sddl.contains("D:") || sddl.to_ascii_uppercase().contains("NO_ACCESS_CONTROL") {
+            return true;
+        }
         for ace in sddl.split('(').skip(1) {
             let Some(isi) = ace.split(')').next() else {
                 continue;
@@ -204,20 +213,18 @@ pub fn sddl_allows_other_users(text: &str) -> bool {
 }
 
 fn hak_menulis(rights: &str) -> bool {
+    const TULIS: u32 = 0x2 | 0x4 | 0x10 | 0x100 | 0x1000_0000 | 0x4000_0000;
     let rights = rights.to_ascii_uppercase();
-    match rights.as_str() {
-        // FA = full, GA = generic all, GW = generic write, FW = file write.
-        "FA" | "GA" | "GW" | "FW" => true,
-        lain => {
-            let hex = lain.trim_start_matches("0X");
-            u32::from_str_radix(hex, 16)
-                .map(|mask| {
-                    const TULIS: u32 = 0x2 | 0x4 | 0x10 | 0x100 | 0x1000_0000 | 0x4000_0000;
-                    mask & TULIS != 0
-                })
-                .unwrap_or(false)
-        }
+    if rights.starts_with("0X") {
+        return u32::from_str_radix(rights.trim_start_matches("0X"), 16)
+            .map(|mask| mask & TULIS != 0)
+            .unwrap_or(false);
     }
+    // Kode boleh gabungan ("FRFW", "FRGW"), jadi dicari sebagai potongan.
+    // FA = full, GA = generic all, GW = generic write, FW = file write.
+    ["FA", "GA", "GW", "FW"]
+        .iter()
+        .any(|kode| rights.contains(kode))
 }
 
 fn trustee_pengguna_lain(trustee: &str) -> bool {
@@ -228,7 +235,10 @@ fn trustee_pengguna_lain(trustee: &str) -> bool {
             | "AU"
             | "IU"
             | "PU"
+            | "BG"
             | "S-1-1-0"
+            | "S-1-5-32-546"
+            | "S-1-5-7"
             | "S-1-5-32-545"
             | "S-1-5-11"
             | "S-1-5-4"
@@ -545,6 +555,22 @@ mod tests_sddl {
         assert!(!sddl_allows_other_users(
             "folder D:AI(D;OICI;FA;;;BU)(A;OICI;FA;;;BA)\n"
         ));
+    }
+
+    #[test]
+    fn dacl_null_dianggap_bisa_ditulisi() {
+        assert!(sddl_allows_other_users("folder D:NO_ACCESS_CONTROL\n"));
+        assert!(sddl_allows_other_users("folder\n"));
+    }
+
+    #[test]
+    fn tamu_dan_hak_gabungan_dikenali() {
+        assert!(sddl_allows_other_users("folder D:AI(A;OICI;FA;;;BG)\n"));
+        assert!(sddl_allows_other_users(
+            "folder D:AI(A;OICI;FA;;;S-1-5-7)\n"
+        ));
+        assert!(sddl_allows_other_users("folder D:AI(A;OICI;FRFW;;;BU)\n"));
+        assert!(sddl_allows_other_users("folder D:AI(A;OICI;FRGW;;;AU)\n"));
     }
 
     #[test]

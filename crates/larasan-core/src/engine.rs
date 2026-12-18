@@ -2520,7 +2520,7 @@ fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
         }
     }
 
-    if let Some(temuan) = reparse_di_dalam(&layout.www(), 0) {
+    if let Some(temuan) = situs_di_luar_www(layout) {
         masalah.push(temuan);
     }
 
@@ -2528,10 +2528,32 @@ fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
         return Ok(());
     }
     let ringkas = masalah.join("; ");
-    if std::env::var_os("LARASAN_ALLOW_UNSAFE_FOLDER").is_some() {
-        notes.push(format!(
+    let lolos = std::env::var("LARASAN_ALLOW_UNSAFE_FOLDER")
+        .map(|nilai| {
+            matches!(
+                nilai.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false);
+    if lolos {
+        let pesan = format!(
             "running as Administrator even though {ringkas} (allowed by LARASAN_ALLOW_UNSAFE_FOLDER)"
-        ));
+        );
+        // Catatan banner hilang saat banner ditutup, jadi alasannya juga
+        // ditulis ke logs/security.log.
+        {
+            use std::io::Write;
+            let path = layout.logs().join("security.log");
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = writeln!(file, "{pesan}");
+            }
+        }
+        notes.push(pesan);
         return Ok(());
     }
     Err(Error::config(format!(
@@ -2539,23 +2561,62 @@ fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
     )))
 }
 
-/// Mencari junction atau symlink di dalam folder situs, sampai tiga tingkat.
-fn reparse_di_dalam(dir: &Path, tingkat: usize) -> Option<String> {
-    if tingkat > 3 {
-        return None;
-    }
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if platform::is_reparse_point(&path) {
+/// Memeriksa akar situs di dalam `www`: setiap folder situs harus benar-benar
+/// berada di dalam `www` setelah seluruh junction/symlink diselesaikan, dan
+/// folder yang tidak bisa dibaca dianggap temuan.
+///
+/// `canonicalize` menyelesaikan reparse point berapa pun kedalamannya, jadi
+/// tidak perlu menelusuri tingkat demi tingkat.
+fn situs_di_luar_www(layout: &Layout) -> Option<String> {
+    let www = layout.www();
+    let kanonik_www = match std::fs::canonicalize(&www) {
+        Ok(path) => path,
+        Err(err) => {
             return Some(format!(
-                "{} is a junction or symlink, so the site root may point outside the Larasan folder",
-                path.display()
-            ));
+                "the site folder {} could not be resolved ({err})",
+                www.display()
+            ))
         }
-        if path.is_dir() {
-            if let Some(temuan) = reparse_di_dalam(&path, tingkat + 1) {
-                return Some(temuan);
+    };
+    let entries = match std::fs::read_dir(&www) {
+        Ok(entries) => entries,
+        Err(err) => {
+            return Some(format!(
+                "the site folder {} could not be read ({err})",
+                www.display()
+            ))
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                return Some(format!(
+                    "an entry in {} could not be read ({err})",
+                    www.display()
+                ))
+            }
+        };
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        match std::fs::canonicalize(&path) {
+            Ok(kanonik) => {
+                if !kanonik.starts_with(&kanonik_www) {
+                    return Some(format!(
+                        "the site root {} points outside {} ({})",
+                        path.display(),
+                        www.display(),
+                        kanonik.display()
+                    ));
+                }
+            }
+            Err(err) => {
+                return Some(format!(
+                    "the site root {} could not be resolved ({err})",
+                    path.display()
+                ))
             }
         }
     }
