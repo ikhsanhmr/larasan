@@ -12,9 +12,9 @@
         <span class="title-icon"></span>
         <span id="window-title" class="title-text">Larasan</span>
         <span class="win-buttons">
-          <button id="win-min" class="win-btn" aria-label="Minimize">&#8211;</button>
-          <button id="win-max" class="win-btn" aria-label="Maximize">&#9633;</button>
-          <button id="win-close" class="win-btn close" aria-label="Close">&#10005;</button>
+          <button id="win-min" class="win-btn" title="Minimize" aria-label="Minimize">&#8211;</button>
+          <button id="win-max" class="win-btn" title="Maximize" aria-label="Maximize">&#9633;</button>
+          <button id="win-close" class="win-btn close" title="Close" aria-label="Close">&#10005;</button>
         </span>
       </div>
 
@@ -25,16 +25,19 @@
         </button>
         <div class="top-right">
           <span class="chip">[default]</span>
-          <button id="btn-help" class="icon-btn help" title="Help">h</button>
-          <button id="btn-question" class="icon-btn" title="About">?</button>
-          <button id="btn-preferences" class="icon-btn" title="Settings">&#9881;</button>
-          <button id="btn-update" class="icon-btn" title="Check for updates">&#8635;</button>
+          <button id="btn-help" class="top-text" title="How Larasan works: menus, keyboard, services and sites" aria-label="Help">Help</button>
+          <button id="btn-question" class="top-text" title="Version, folders and what is installed" aria-label="About Larasan">About</button>
+          <button id="btn-preferences" class="icon-btn" title="Preferences: web server, ports, backups and updates" aria-label="Preferences">&#9881;</button>
+          <button id="btn-update" class="icon-btn" title="Check for updates" aria-label="Check for updates">&#8635;</button>
         </div>
       </div>
 
       <div id="dashboard" class="dashboard">
+        <div class="section-head">
+          <h2>Services</h2>
+          <button id="btn-sync" class="link-btn">Sync sites</button>
+        </div>
         <div class="services" id="service-list"></div>
-        <div class="port-column" id="port-list"></div>
         <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
       </div>
 

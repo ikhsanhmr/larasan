@@ -63,6 +63,11 @@
   --banner-error-border: #f3c9c9;
   --banner-error-fg: #7a1f1f;
 
+  /* Keadaan service: warna hanya penguat, teksnya tetap ada di baris. */
+  --status-ok: #1f8a55;
+  --status-failed: #c42b1c;
+  --status-idle: #9aa2ad;
+
   --overlay: rgba(15, 23, 42, 0.25);
   --danger-bg: #c42b1c;
   --on-danger: #ffffff;
@@ -128,6 +133,10 @@ html[data-theme="dark"] {
   --banner-error-border: #5a3a3a;
   --banner-error-fg: #f3d6d6;
 
+  --status-ok: #45c07a;
+  --status-failed: #f87171;
+  --status-idle: #6b7280;
+
   --overlay: rgba(0, 0, 0, 0.55);
   --danger-bg: #c42b1c;
   --on-danger: #ffffff;
@@ -188,6 +197,10 @@ html[data-theme="blue"] {
   --banner-error-bg: #fdecec;
   --banner-error-border: #f3c9c9;
   --banner-error-fg: #7a1f1f;
+
+  --status-ok: #1f7a4d;
+  --status-failed: #b3261e;
+  --status-idle: #6b7f96;
 
   --overlay: rgba(15, 39, 64, 0.25);
 }
@@ -291,21 +304,68 @@ html, body {
 }
 .icon-btn:hover { background: var(--hover-bg); }
 .icon-btn.help { color: var(--help-accent); font-weight: 700; }
+/* Tombol teks untuk Help dan About: dua ikon "h" dan "?" tidak bisa ditebak.
+   Bentuknya tetap kecil supaya sederet dengan ikon lain. */
+.top-text {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.top-text:hover { background: var(--hover-bg); }
 
 /* ---------- dashboard ---------- */
 .dashboard {
   flex: 1;
-  display: grid;
-  grid-template-columns: 420px 1fr;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding: 2px 20px 0 120px;
   overflow: auto;
 }
-.services { display: flex; flex-direction: column; gap: 0; }
-.svc {
-  display: flex; align-items: center; gap: 9px;
-  height: 28px;
+/* Kepala bagian: satu label kecil dan satu aksi, bukan kotak. */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 4px 4px;
 }
+.dashboard > .section-head,
+.dashboard > .services { max-width: 700px; }
+.section-head h2 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.services { display: flex; flex-direction: column; gap: 4px; }
+.svc {
+  display: flex; align-items: center; gap: 10px;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.svc:hover { background: var(--hover-bg); }
+/* Titik keadaan: hijau menyala, kelabu berhenti, merah gagal. */
+.svc-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--status-idle);
+  flex: none;
+}
+.svc-running .svc-dot { background: var(--status-ok); }
+.svc-failed .svc-dot { background: var(--status-failed); }
+.svc-ports { font-size: 12px; color: var(--muted); min-width: 62px; }
+.svc .spacer { flex: 1; }
+.svc-address { font-size: 12px; }
+.svc-log { font-size: 12px; }
 /* Sakelar harus muat di baris 28 px: 34x18 tanpa padding, kenop di tengah. */
 .toggle {
   width: 34px;
@@ -340,13 +400,33 @@ html, body {
 .toggle.on { background: var(--toggle-track-on); border-color: var(--toggle-track-on); }
 .toggle.on::after { left: 18px; background: var(--toggle-knob-on); }
 .svc-name { font-size: 13px; }
-.svc-version { font-size: 12px; color: var(--fg); }
+.svc-version { font-size: 12px; color: var(--fg); min-width: 58px; }
 .svc-flag { font-size: 12px; color: var(--flag); }
 .svc-idle .svc-name { color: var(--fg); }
+.svc-stopped .svc-name { color: var(--muted); }
+.svc-running .svc-state { color: var(--status-ok); }
+.svc-failed .svc-state { color: var(--status-failed); }
 
-.port-column { display: flex; flex-direction: column; gap: 0; padding-top: 0; }
-.port-row { display: flex; align-items: center; gap: 22px; height: 28px; }
-.port-value { font-size: 13.5px; color: var(--fg); min-width: 96px; }
+/* Baris yang gagal menyalakan service menjelaskan dirinya di tempat:
+   pesan galat, tiga baris log terakhir, dan satu jalan ke log penuh. */
+.svc-failure {
+  margin: 2px 0 10px 22px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--status-failed);
+  border-radius: 4px;
+  background: var(--banner-error-bg);
+}
+.svc-failure-text { margin: 0; font-size: 12px; color: var(--banner-error-fg); }
+.svc-failure-log {
+  margin: 6px 0;
+  max-height: 76px;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  color: var(--banner-error-fg);
+}
+.svc-failure .link-btn { font-size: 12px; }
 .link-btn {
   border: 0; background: transparent; color: var(--link);
   font-size: 13px; cursor: pointer; padding: 0;
@@ -404,13 +484,22 @@ html, body {
   margin: 0; font-family: Consolas, "Cascadia Mono", monospace;
   font-size: 12px; line-height: 1.5; color: var(--panel-fg); white-space: pre-wrap;
 }
-.panel-body .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.panel-body .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: start; }
+/* Satu isian: label, isian, galat, lalu penjelasan satu baris di bawahnya. */
+.panel-body .field { display: grid; gap: 4px; align-content: start; }
 .panel-body label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 .panel-body input, .panel-body select {
   font: inherit; padding: 5px 8px; border: 1px solid var(--control-border); border-radius: 4px;
   background: var(--input-bg); color: var(--fg);
 }
 .panel-body .full { grid-column: 1 / -1; }
+/* Kotak centang tidak ikut melar selebar sel grid. */
+.panel-body label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  justify-self: start;
+}
 .panel-body .panel-note { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
 .panel-body .panel-error {
   margin: 0 0 10px; padding: 6px 8px; border-radius: 4px; font-size: 12px;
@@ -594,6 +683,10 @@ progress {
 .setup-actions input { width: 140px; }
 
 /* Panel yang tingginya mengikuti isi: batas maksimum, lalu menggulir. */
+/* Preferences memuat banyak bagian: mulai lebih tinggi supaya isinya tidak
+   langsung habis di bawah judul. */
+.panel.panel-tall { top: 84px; }
+
 .panel.panel-auto {
   bottom: auto;
   max-height: calc(100% - 200px);
@@ -609,6 +702,7 @@ progress {
   font-size: 11px;
   color: var(--muted);
   margin-left: 2px;
+  min-width: 56px;
 }
 .svc-flag { color: var(--flag); }
 .bar-btn .ico svg, .svc-flag svg, .icon-btn svg { color: inherit; }
@@ -627,6 +721,40 @@ select:focus-visible,
 .setup-row-block .field-error:not(:empty) { display: block; margin-top: 4px; }
 .help-heading { margin: 0 0 2px; font-size: 12.5px; font-weight: 600; color: var(--fg); }
 .panel-body .help-heading:not(:first-child) { margin-top: 12px; }
+
+/* ---------- bagian Preferences ---------- */
+/* Satu bagian: judul, satu baris penjelasan, isian, lalu aksinya sendiri.
+   Bagian dipisah garis tipis supaya tidak semuanya berbobot sama. */
+.settings-section {
+  padding: 0 0 12px;
+  margin: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-section:last-of-type { border-bottom: 0; margin-bottom: 0; }
+.settings-title {
+  margin: 0 0 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.settings-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.settings-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 8px; }
+.field-hint { font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+/* Save dan Cancel tetap terjangkau walau daftar bagian memanjang. */
+.panel-body.settings-body { padding-bottom: 0; }
+.settings-footer {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -14px;
+  padding: 10px 14px;
+  background: var(--panel-bg);
+  border-top: 1px solid var(--border);
+}
 
 /* Tombol aksi di panel (Save, Cancel). Kelas link-btn tetap dipakai supaya
    penguji yang mencari tombol lewat .link-btn tidak perlu diubah; panel-btn

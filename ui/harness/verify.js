@@ -317,7 +317,7 @@ const openPath = async (doc, labels) => {
   const syncBanner = async (query) => {
     const frameNode = await frame(query);
     const doc = frameNode.contentWindow.document;
-    const button = [...doc.querySelectorAll("#port-list .link-btn")].find((node) => node.textContent === "Sync sites");
+    const button = [...doc.querySelectorAll("#btn-sync")].find((node) => node.textContent === "Sync sites");
     button.click();
     await wait(450);
     const node = doc.getElementById("banner");
@@ -634,6 +634,128 @@ const openPath = async (doc, labels) => {
   }
   sslFrame.remove();
 
+  // ---- Perombakan UI tahap 1: header, baris service, bagian Preferences ----
+  // Header: tidak ada ikon yang tidak bisa ditebak. Help dan About memakai
+  // teks; ikon lain punya tooltip dan aria-label yang menyebut aksinya.
+  const labelOf = (id) => {
+    const node = document.getElementById(id);
+    return { text: node.textContent.trim(), title: node.getAttribute("title") || "", aria: node.getAttribute("aria-label") || "" };
+  };
+  const help = labelOf("btn-help");
+  const about = labelOf("btn-question");
+  const prefsBtn = labelOf("btn-preferences");
+  const updBtn = labelOf("btn-update");
+  ok("header: Help dan About berupa teks, bukan ikon tunggal",
+    help.text === "Help" && about.text === "About",
+    help.text + " / " + about.text);
+  ok("header: setiap tombol punya tooltip dan aria-label yang menyebut aksinya",
+    [help, about, prefsBtn, updBtn].every((b) => b.title.length > 3 && b.aria.length > 3) &&
+      /help/i.test(help.aria) && /about/i.test(about.aria) &&
+      /preferences/i.test(prefsBtn.aria) && /update/i.test(updBtn.aria),
+    [help, about, prefsBtn, updBtn].map((b) => b.aria + "|" + b.title.slice(0, 22)).join(" ; "));
+
+  // Baris service: titik keadaan, alamat yang bisa diklik, dan tautan log.
+  const rows = [...document.querySelectorAll("#service-list .svc")];
+  const runningRow = rows.find((r) => r.dataset.state === "running");
+  const stoppedRow = rows.find((r) => r.dataset.state === "stopped");
+  const dotOf = (row) => (row ? getComputedStyle(row.querySelector(".svc-dot")).backgroundColor : "");
+  ok("service: titik keadaan menyala dan berhenti berbeda warna",
+    !!runningRow && !!stoppedRow && rows.every((r) => r.querySelector(".svc-dot")) &&
+      dotOf(runningRow) !== dotOf(stoppedRow),
+    dotOf(runningRow) + " vs " + dotOf(stoppedRow));
+  const apacheRow = rows.find((r) => r.textContent.includes("Apache"));
+  const addr = apacheRow ? apacheRow.querySelector(".svc-address") : null;
+  ok("service: Apache punya alamat yang bisa diklik",
+    !!addr && addr.textContent === "localhost" && !addr.disabled,
+    addr ? addr.textContent : "tidak ada alamat");
+  if (addr) {
+    addr.click();
+    await wait(200);
+  }
+  const opened = window.__CALLS__.filter((c) => c.cmd === "open_url").pop();
+  ok("service: klik alamat membuka peramban", !!opened && opened.args.url === "http://localhost",
+    JSON.stringify(opened && opened.args));
+
+  const logLink = apacheRow ? [...apacheRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Log") : null;
+  if (logLink) {
+    logLink.click();
+    await wait(450);
+  }
+  const tailCall = window.__CALLS__.filter((c) => c.cmd === "tail_log").pop();
+  ok("service: tautan Log membuka log service itu, 200 baris, dengan tombol muat ulang",
+    !!logLink && document.getElementById("panel-title").textContent === "Log" &&
+      !!document.querySelector("#panel-body pre") && !!tailCall &&
+      tailCall.args.service === "apache" && tailCall.args.lines === 200 &&
+      [...document.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Refresh"),
+    tailCall ? JSON.stringify(tailCall.args) : "tidak ada panggilan tail_log");
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Service yang gagal menyala: barisnya sendiri yang menjelaskan, lengkap
+  // dengan tiga baris log terakhir, bukan hanya banner di bawah jendela.
+  const s1Frame = await frame("startfail=1&norun=1");
+  const s1Doc = s1Frame.contentWindow.document;
+  const s1Toggle = [...s1Doc.querySelectorAll("#service-list .svc")]
+    .find((r) => r.textContent.includes("Apache"))
+    .querySelector(".toggle");
+  s1Toggle.click();
+  await wait(900);
+  const s1Box = s1Doc.querySelector("#service-list .svc-failure");
+  const s1Lines = s1Box
+    ? s1Box.querySelector(".svc-failure-log").textContent.trim().split("\n").filter(Boolean)
+    : [];
+  const s1Row = [...s1Doc.querySelectorAll("#service-list .svc")].find((r) => r.textContent.includes("Apache"));
+  ok("service: yang gagal menyala ditandai gagal dan menjelaskan dirinya di barisnya",
+    !!s1Box && s1Row.dataset.state === "failed" &&
+      s1Box.textContent.includes("did not start") && s1Lines.length >= 1 && s1Lines.length <= 3,
+    s1Box ? s1Lines.length + " baris log: " + s1Box.textContent.slice(0, 90) : "tidak ada kotak galat");
+  ok("service: baris gagal menyediakan jalan ke log penuh",
+    !!s1Box && [...s1Box.querySelectorAll(".link-btn")].some((b) => b.textContent === "Show full log"),
+    s1Box ? s1Box.querySelector(".link-btn").textContent : "tidak ada");
+  s1Frame.remove();
+
+  // Preferences: bagian bernama, penjelasan satu baris, dan aksi per bagian.
+  click("btn-preferences");
+  await wait(320);
+  const titles = [...document.querySelectorAll("#panel-body .settings-title")].map((n) => n.textContent);
+  ok("Preferences: bagian bernama, bukan satu daftar datar",
+    ["Web server", "PHP", "Database", "Ports", "Backups", "Updates", "Appearance", "Maintenance"]
+      .every((t) => titles.includes(t)),
+    titles.join(", "));
+  const hintFor = (label) => {
+    const field = [...document.querySelectorAll("#panel-body .field")]
+      .find((n) => (n.querySelector("label")?.textContent || "").startsWith(label));
+    const hint = field ? field.querySelector(".field-hint") : null;
+    return hint ? hint.textContent : "";
+  };
+  ok("Preferences: TLD, Port PHP FastCGI dan Keep backups punya penjelasan satu baris",
+    hintFor("TLD").length > 10 && hintFor("Port PHP FastCGI").length > 10 && hintFor("Keep backups").length > 10,
+    [hintFor("TLD"), hintFor("Port PHP FastCGI"), hintFor("Keep backups")].map((t) => t.slice(0, 26)).join(" | "));
+  const sections = [...document.querySelectorAll("#panel-body .settings-section")].map((s) => [
+    s.querySelector(".settings-title").textContent,
+    [...s.querySelectorAll(".settings-actions .link-btn")].map((b) => b.textContent).join("+"),
+  ]);
+  const hasAction = (title, label) => sections.some(([t, a]) => t === title && a.includes(label));
+  ok("Preferences: tiap bagian yang punya aksi menampilkan tombolnya sendiri",
+    hasAction("Web server", "Sync sites") && hasAction("PHP", "php.ini") && hasAction("PHP", "Extensions") &&
+      hasAction("Database", "Open Database") && hasAction("Backups", "Open data folder") &&
+      hasAction("Updates", "Check for updates"),
+    sections.map(([t, a]) => t + ":" + (a || "-")).join(" | "));
+  const footer = [...document.querySelectorAll("#panel-body .settings-footer .link-btn")].map((b) => b.textContent);
+  ok("Preferences: Save dan Cancel tetap di kaki panel", footer.join(",") === "Save,Cancel", footer.join(","));
+
+  const checkUpdates = [...document.querySelectorAll("#panel-body .settings-section")]
+    .find((s) => s.querySelector(".settings-title").textContent === "Updates")
+    .querySelector(".settings-actions .link-btn");
+  checkUpdates.click();
+  await wait(350);
+  ok("Preferences: Check for updates membuka popover pembaruan",
+    !document.getElementById("update-popover").classList.contains("hidden"),
+    document.getElementById("update-popover").className);
+  document.getElementById("update-popover").classList.add("hidden");
+  document.getElementById("panel-close").click();
+  await wait(120);
+
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {
   document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);
@@ -685,7 +807,7 @@ server.listen(port, "127.0.0.1", () => {
     "--disable-gpu",
     "--hide-scrollbars",
     "--window-size=1024,700",
-    "--virtual-time-budget=45000",
+    "--virtual-time-budget=90000",
     "--dump-dom",
     `http://127.0.0.1:${port}/index.html`,
   ]);
