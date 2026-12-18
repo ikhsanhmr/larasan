@@ -484,7 +484,7 @@ function menuNodes(): MenuNode[] {
       label: "Larasan",
       icon: "m_app",
       submenu: [
-        { label: "About Larasan", action: () => banner(`Larasan 0.1.0\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
+        { label: "About Larasan", action: () => banner(`Larasan 0.1.1\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
       ],
     },
     {
@@ -605,7 +605,7 @@ async function refresh(): Promise<void> {
   applyTheme(next.settings.theme);
 
   const phpVersion = next.components.find((item) => item.id === "php")?.active ?? "";
-  el("window-title").textContent = `Larasan 2026 v0.1.0 [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
+  el("window-title").textContent = `Larasan 2026 v0.1.1 [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
 
   renderServices(next.services);
 

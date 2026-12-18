@@ -31,13 +31,13 @@ Workflow menulis `latest.json` dari tanda tangan artefak dan mengunggahnya bersa
 
 ```json
 {
-  "version": "0.1.0",
-  "notes": "Larasan 0.1.0",
+  "version": "0.1.1",
+  "notes": "Larasan 0.1.1",
   "pub_date": "2026-12-18T00:00:00Z",
   "platforms": {
     "windows-x86_64": {
       "signature": "<isi berkas .sig>",
-      "url": "https://github.com/ikhsanhmr/larasan/releases/download/v0.1.0/Larasan_0.1.0_x64-setup.exe"
+      "url": "https://github.com/ikhsanhmr/larasan/releases/download/v0.1.1/Larasan_0.1.1_x64-setup.exe"
     }
   }
 }

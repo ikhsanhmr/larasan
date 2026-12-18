@@ -22,7 +22,7 @@ Cara pasang:
 Cek checksum (opsional, di PowerShell):
 
 ```powershell
-Get-FileHash .\Larasan_0.1.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Larasan_0.1.1_x64-setup.exe -Algorithm SHA256
 ```
 
 Bandingkan hasilnya dengan isi berkas `.sha256` dari halaman rilis yang sama.
@@ -34,9 +34,9 @@ Sertifikat code signing tidak dibeli untuk proyek ini, dan sertifikat self-signe
 Yang benar-benar bekerja adalah menghapus Mark of the Web pada berkas installer. Setelah diunduh, lakukan salah satu:
 
 - Klik kanan berkas installer, pilih **Properties**, centang **Unblock** di bagian bawah, lalu **OK**.
-- Atau di PowerShell: `Unblock-File .\Larasan_0.1.0_x64-setup.exe`
+- Atau di PowerShell: `Unblock-File .\Larasan_0.1.1_x64-setup.exe`
 
-Cara lain: jalankan installer dari PowerShell (`Start-Process .\Larasan_0.1.0_x64-setup.exe`), pemeriksaan SmartScreen tidak berjalan di jalur ini.
+Cara lain: jalankan installer dari PowerShell (`Start-Process .\Larasan_0.1.1_x64-setup.exe`), pemeriksaan SmartScreen tidak berjalan di jalur ini.
 
 Setelah terpasang, pembaruan lewat updater aplikasi tidak membawa Mark of the Web, jadi peringatan hanya muncul sekali pada instalasi pertama.
 
