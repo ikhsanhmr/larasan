@@ -569,6 +569,85 @@ function renderServices(services: ServiceStatus[]): void {
     log.addEventListener("click", () => openLog(service.id));
     row.appendChild(log);
 
+    // ngrok punya dua hal yang tidak dimiliki layanan lain: token rahasia
+    // dan URL publik yang hanya ada selama tunnel menyala. Jalan masuknya
+    // ditempel di baris layanan itu sendiri, bukan panel baru.
+    if (service.id === "ngrok") {
+      const token = document.createElement("button");
+      token.className = "link-btn svc-log";
+      token.textContent = "Set token...";
+      token.title = "Save your ngrok authtoken. Larasan never shows it again.";
+      const tokenState = document.createElement("span");
+      tokenState.className = "svc-state";
+      tokenState.textContent = "";
+      token.addEventListener("click", () => {
+        void (async () => {
+          const answer = await askForm(
+            "ngrok token",
+            [
+              {
+                key: "token",
+                label: "ngrok authtoken",
+                hint: "Paste the token from your ngrok dashboard. Larasan stores it with owner-only permissions, never writes it to the log, and never shows it again. Saving a new token replaces the old one.",
+                secret: true,
+                validate: (raw) =>
+                  raw.trim().length >= 10 ? null : "That does not look like an ngrok authtoken.",
+              },
+            ],
+            "Save token",
+          );
+          if (answer === null) {
+            return;
+          }
+          try {
+            await call("ngrok_set_token", { token: answer.token.trim() });
+            // Token tidak pernah ditampilkan lagi, hanya keadaannya.
+            banner("ngrok token saved. The tunnel can be started now.", "success");
+          } catch {
+            // call() sudah menampilkan galatnya apa adanya.
+            return;
+          }
+          await refresh();
+        })();
+      });
+      row.appendChild(token);
+      row.appendChild(tokenState);
+      // Keadaan token dibaca dari backend, bukan dari teks yang pernah
+      // diketik: setelah aplikasi dibuka ulang pun penandanya tetap benar.
+      void call<boolean>("ngrok_has_token")
+        .then((ada) => {
+          tokenState.textContent = ada ? "token set" : "no token yet";
+        })
+        .catch(() => {
+          tokenState.textContent = "";
+        });
+
+      if (service.running) {
+        const url = document.createElement("button");
+        url.className = "link-btn svc-log";
+        url.textContent = "Show URL";
+        url.title = "Ask ngrok for the public URL of this tunnel";
+        url.addEventListener("click", () => {
+          void (async () => {
+            url.disabled = true;
+            try {
+              const alamat = await call<string | null>("ngrok_url");
+              if (alamat) {
+                banner(alamat, "success");
+              } else {
+                banner("ngrok has not printed a public URL yet. Check its log in a moment.", "info");
+              }
+            } catch {
+              // call() sudah menampilkan galatnya apa adanya.
+            } finally {
+              url.disabled = false;
+            }
+          })();
+        });
+        row.appendChild(url);
+      }
+    }
+
     const spacer = document.createElement("span");
     spacer.className = "spacer";
     row.appendChild(spacer);
@@ -865,6 +944,33 @@ function openPhpIni(): void {
 
 // ---------------------------------------------------------------- extensions
 
+// Pratinjau blok hosts: pengguna melihat isi yang akan atau sedang dipakai
+// Larasan tanpa membuka berkas hosts sendiri.
+function openHostsPreview(): void {
+  openPanel("Hosts preview", (body) => {
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent =
+      "This is the block Larasan writes to the hosts file: one line per site that is not paused, plus phpMyAdmin. Larasan replaces only its own block and leaves your other lines alone.";
+    body.appendChild(note);
+    const error = document.createElement("p");
+    error.className = "panel-error hidden";
+    body.appendChild(error);
+    const pre = document.createElement("pre");
+    pre.textContent = "Reading the hosts block...";
+    body.appendChild(pre);
+    invoke<string>("hosts_preview")
+      .then((text) => {
+        pre.textContent = text.trim() ? text : "No site is written to the hosts file yet.";
+      })
+      .catch((failure: unknown) => {
+        pre.textContent = "";
+        error.textContent = `Could not read the hosts preview: ${String(failure)}`;
+        error.classList.remove("hidden");
+      });
+  }, true);
+}
+
 async function openExtensions(): Promise<void> {
   let extensions: Extension[] = [];
   try {
@@ -1101,6 +1207,9 @@ function openSettings(): void {
     });
     syncButton.title = "Write the vhost files for every site and update the hosts file";
     webActions.appendChild(syncButton);
+    const hostsButton = actionButton("Preview hosts", () => void openHostsPreview());
+    hostsButton.title = "Show the lines Larasan writes to the hosts file, without opening it";
+    webActions.appendChild(hostsButton);
 
     // --- PHP: satu port, plus jalan pintas ke berkas dan ekstensinya.
     const phpSection = settingsSection(body, "PHP", "The web server hands every PHP request to this port.");
@@ -2573,6 +2682,8 @@ type DialogField = {
   label: string;
   hint?: string;
   placeholder?: string;
+  /** Kolom rahasia: teksnya disamarkan dan tidak disimpan peramban. */
+  secret?: boolean;
   validate: (raw: string) => string | null;
 };
 
@@ -2605,10 +2716,12 @@ function askForm(
     const wrap = document.createElement("label");
     wrap.appendChild(document.createTextNode(field.label));
     const input = document.createElement("input");
-    input.type = "text";
+    // Token dan sandi tidak boleh terbaca di layar: kolom rahasia memakai
+    // type=password, dan peramban tidak diminta mengingatnya.
+    input.type = field.secret ? "password" : "text";
     input.name = field.key;
     input.spellcheck = false;
-    input.autocomplete = "off";
+    input.autocomplete = field.secret ? "new-password" : "off";
     if (field.placeholder) {
       input.placeholder = field.placeholder;
     }

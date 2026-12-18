@@ -500,6 +500,74 @@ const openPath = async (doc, labels) => {
       restoreBanner);
   }
   // Ukuran backup: berkas kecil dan kosong harus terbaca apa adanya.
+  // ngrok: jalan masuk untuk token dan URL publik, dari baris layanannya.
+  const ngrokFrame = await frame("ngrokup=1");
+  const ngrokDoc = ngrokFrame.contentWindow.document;
+  await wait(700);
+  const ngrokRow = [...ngrokDoc.querySelectorAll("#panel-body .svc, .svc")]
+    .find((baris) => baris.textContent.includes("ngrok"));
+  const tombolToken = ngrokRow
+    ? [...ngrokRow.querySelectorAll("button")].find((b) => b.textContent === "Set token...")
+    : null;
+  const keadaanToken = ngrokRow
+    ? [...ngrokRow.querySelectorAll(".svc-state")].map((n) => n.textContent).join(" ")
+    : "";
+  ok("ngrok: baris layanan menampilkan keadaan token dan tombol Set token",
+    !!tombolToken && keadaanToken.includes("no token yet"),
+    String(!!tombolToken) + " " + keadaanToken);
+  if (tombolToken) {
+    tombolToken.click();
+    await wait(250);
+    const kolomToken = ngrokDoc.querySelector("#dialog-body input");
+    const jenis = kolomToken ? kolomToken.type : "";
+    kolomToken.value = "2abcDEF0123456789_ngrok_token";
+    kolomToken.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(80);
+    ngrokDoc.getElementById("dialog-form").requestSubmit();
+    await wait(600);
+    const setCall = ngrokDoc.defaultView.__CALLS__.filter((c) => c.cmd === "ngrok_set_token").pop();
+    const bannerToken = ngrokDoc.getElementById("banner").textContent;
+    const tokenTampil = ngrokDoc.body.textContent.includes("2abcDEF0123456789_ngrok_token");
+    ok("ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi",
+      jenis === "password" && !!setCall && setCall.args.token === "2abcDEF0123456789_ngrok_token" &&
+        !tokenTampil && bannerToken.includes("ngrok token saved"),
+      jenis + " " + JSON.stringify(setCall && setCall.args) + " " + tokenTampil + " " + bannerToken.slice(0, 60));
+    await wait(400);
+    const setelahSimpan = [...ngrokDoc.querySelectorAll(".svc-state")].map((n) => n.textContent).join(" ");
+    ok("ngrok: penanda token berubah jadi token set sesudah disimpan",
+      setelahSimpan.includes("token set"), setelahSimpan);
+  }
+  const tombolUrl = [...ngrokDoc.querySelectorAll("button")].find((b) => b.textContent === "Show URL");
+  if (tombolUrl) {
+    tombolUrl.click();
+    await wait(500);
+  }
+  const bannerUrl = ngrokDoc.getElementById("banner").textContent;
+  ok("ngrok: URL publik tampil saat tunnel menyala",
+    !!tombolUrl && bannerUrl.includes("https://contoh-tunnel.ngrok-free.app"),
+    String(!!tombolUrl) + " " + bannerUrl.slice(0, 80));
+  ngrokFrame.remove();
+
+  // Pratinjau hosts dari Preferences.
+  const hostsFrame = await frame("");
+  const hostsDoc = hostsFrame.contentWindow.document;
+  hostsDoc.getElementById("btn-preferences").click();
+  await wait(350);
+  const tombolHosts = [...hostsDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((b) => b.textContent === "Preview hosts");
+  if (tombolHosts) {
+    tombolHosts.click();
+    await wait(500);
+  }
+  const judulPanel = hostsDoc.getElementById("panel-title").textContent;
+  const isiHosts = hostsDoc.querySelector("#panel-body pre")
+    ? hostsDoc.querySelector("#panel-body pre").textContent
+    : "";
+  ok("hosts: pratinjau hosts bisa dibuka dari Preferences",
+    !!tombolHosts && judulPanel === "Hosts preview" && isiHosts.includes("laravel-app.test"),
+    judulPanel + " | " + isiHosts.slice(0, 80));
+  hostsFrame.remove();
+
   const ukuranFrame = await frame("banyak=1");
   const ukuranDoc = ukuranFrame.contentWindow.document;
   await openPath(ukuranDoc, ["Tools", "Database..."]);

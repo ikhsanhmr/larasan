@@ -17,6 +17,10 @@
 //   mysql=1                 MariaDB menyala (supaya profil "Web klasik" cocok)
 //   nobackups=1             manifest backup kosong
 //   nolist=1                list_backups tidak ada (menguji panel tanpa daftar)
+//   ngroktoken=1            token ngrok sudah tersimpan
+//   ngrokup=1               layanan ngrok menyala (tombol Show URL muncul)
+//   ngrourl=0               ngrok belum mencetak URL publik
+//   hostsempty=1            blok hosts kosong
 //   banyak=1                daftar backup berisi berkas kecil dan kosong juga
 //   restorefail=1           restore_database gagal karena cadangan pengaman gagal
 //   cleanfail=1             clean_postgres_remnants gagal
@@ -51,6 +55,9 @@
 //                           detail= (kosong) mengosongkan semua keterangan
 
 (function () {
+  // PARAMS dibaca sebelum SNAPSHOT: beberapa keadaan snapshot bergantung
+  // pada parameter URL.
+  const PARAMS = new URLSearchParams(location.search);
   const SNAPSHOT = {
     root: "C:\\laragon",
     elevated: false,
@@ -67,7 +74,7 @@
       { id: "nginx", display: "Nginx", running: false, pid: null, ports: [8080], uptime_secs: null, detail: "not installed" },
       { id: "php", display: "PHP", running: true, pid: 4480, ports: [9000], uptime_secs: 930, detail: "running" },
       { id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306], uptime_secs: null, detail: "stopped" },
-      { id: "ngrok", display: "ngrok", running: false, pid: null, ports: [], uptime_secs: null, detail: "not installed" }
+      { id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null, ports: [], uptime_secs: null, detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "not installed" }
     ],
     sites: [
       { name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app", paused: false, tls: false, php: true },
@@ -110,7 +117,6 @@
     { file: "mysql-kosong-1700000050.sql", path: "C:\\larasan\\data\\backups\\mysql-kosong-1700000050.sql", engine: "mysql", database: "kosong", created_at: 1700000050, byte_size: 0 }
   ];
 
-  const PARAMS = new URLSearchParams(location.search);
   // ?sync=reloaded|notrunning|notinstalled|unchanged|nginx|skipped|legacy|fail memilih bentuk
   // SyncReport yang dikembalikan sync_sites dan set_site_paused.
   const SYNC = PARAMS.get("sync") || "reloaded";
@@ -131,6 +137,8 @@
   const MYSQL = PARAMS.get("mysql") === "1";
   const NOBACKUPS = PARAMS.get("nobackups") === "1";
   const NOLIST = PARAMS.get("nolist") === "1";
+  // Keadaan token ngrok selama sesi: hanya keadaan, tokennya tidak disimpan.
+  let NGROK_TOKEN = PARAMS.get("ngroktoken") === "1";
   const RESTOREFAIL = PARAMS.get("restorefail") === "1";
   const PROFILEFAIL = PARAMS.get("profilefail") === "1";
   // Situs yang sudah punya sertifikat dari make_cert.
@@ -345,6 +353,22 @@
           dump: args.dump,
           safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql"
         };
+      }
+      if (cmd === "ngrok_has_token") {
+        return NGROK_TOKEN;
+      }
+      if (cmd === "ngrok_set_token") {
+        if (!args.token || String(args.token).trim().length < 10) throw "that does not look like an ngrok authtoken";
+        NGROK_TOKEN = true;
+        return null;
+      }
+      if (cmd === "ngrok_url") {
+        if (PARAMS.get("ngrourl") === "0") return null;
+        return "https://contoh-tunnel.ngrok-free.app";
+      }
+      if (cmd === "hosts_preview") {
+        if (PARAMS.get("hostsempty") === "1") return "";
+        return "# Larasan\n127.0.0.1 laravel-app.test\n127.0.0.1 phpmyadmin.test\n# End Larasan\n";
       }
       if (cmd === "choose_free_ports") {
         await delay(200);

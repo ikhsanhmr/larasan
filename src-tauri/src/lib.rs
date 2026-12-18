@@ -142,6 +142,7 @@ pub fn run() -> Result<(), String> {
             commands::ngrok_start,
             commands::ngrok_stop,
             commands::ngrok_url,
+            commands::ngrok_has_token,
             commands::port_report,
             commands::hosts_preview,
             commands::save_settings,

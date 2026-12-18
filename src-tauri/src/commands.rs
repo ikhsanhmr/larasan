@@ -485,6 +485,15 @@ pub async fn ngrok_url(state: State<'_, AppState>) -> Result<Option<String>, Str
     state.with(|core| core.ngrok_public_url().map_err(error_text))
 }
 
+/// Apakah token ngrok sudah disimpan.
+///
+/// Hanya keadaannya, bukan tokennya: token tidak pernah dikirim balik ke UI,
+/// tidak ditulis ke log, dan tidak ditampilkan lagi setelah disimpan.
+#[tauri::command]
+pub async fn ngrok_has_token(state: State<'_, AppState>) -> Result<bool, String> {
+    state.with(|core| Ok(larasan_core::ngrok::has_token(core.layout())))
+}
+
 #[tauri::command]
 pub async fn port_report(state: State<'_, AppState>) -> Result<Vec<PortInfo>, String> {
     state.with(|core| {

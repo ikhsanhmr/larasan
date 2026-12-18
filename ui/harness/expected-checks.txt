@@ -191,4 +191,9 @@ layar galat: tombol Try again bisa dipakai lagi setelah gagal
 layar galat: pemulihan yang ditolak backend menampilkan alasannya
 layar galat: pemulihan menyebut berkas state lama yang dipindahkan
 composer: folder log yang tidak bisa dibuka menampilkan alasannya
+ngrok: baris layanan menampilkan keadaan token dan tombol Set token
+ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
+ngrok: penanda token berubah jadi token set sesudah disimpan
+ngrok: URL publik tampil saat tunnel menyala
+hosts: pratinjau hosts bisa dibuka dari Preferences
 penutup: seluruh pemeriksaan dijalankan sampai akhir
