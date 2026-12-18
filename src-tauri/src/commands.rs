@@ -26,6 +26,15 @@ pub async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
     })
 }
 
+/// Dipakai tombol "Start with default settings" saat berkas state tidak bisa
+/// dibaca: berkas lama diganti nama, aplikasi dibuka dengan pengaturan bawaan.
+#[tauri::command]
+pub async fn start_with_defaults(
+    state: State<'_, AppState>,
+) -> Result<larasan_core::engine::Snapshot, String> {
+    state.start_with_defaults()
+}
+
 #[tauri::command]
 pub async fn service_status(
     state: State<'_, AppState>,

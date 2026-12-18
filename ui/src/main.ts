@@ -48,6 +48,19 @@ type Snapshot = {
   elevated: boolean;
   hosts_path: string;
   notes: string[];
+  databases?: DatabaseAccess[];
+};
+
+// Keterangan sambungan database awal yang dibuat engine setelah service
+// database menyala.
+type DatabaseAccess = {
+  engine: string;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password_path: string;
+  ready: boolean;
 };
 
 type ActionReport = { started: string[]; failed: string[]; skipped: string[]; notes: string[] };
@@ -1737,6 +1750,22 @@ function renderFatalError(message: string): void {
     void call("open_path", { kind: "data" }).catch(() => undefined);
   });
   actions.append(retry, open);
+  // Berkas state yang rusak tidak boleh mengunci aplikasi: tawarkan membuka
+  // dengan pengaturan bawaan, yang mengganti nama berkas lama lebih dulu.
+  if (/corrupt|schema/i.test(message)) {
+    const defaults = document.createElement("button");
+    defaults.textContent = "Start with default settings";
+    defaults.addEventListener("click", () => {
+      defaults.disabled = true;
+      call<Snapshot>("start_with_defaults")
+        .then((next) => renderSnapshot(next))
+        .catch((error: unknown) => renderFatalError(String(error)))
+        .finally(() => {
+          defaults.disabled = false;
+        });
+    });
+    actions.append(defaults);
+  }
   const details = document.createElement("details");
   const summary = document.createElement("summary");
   summary.textContent = "Technical details";
@@ -1899,13 +1928,21 @@ function wire(): void {
     const rows = (snapshot?.services ?? []).filter(
       (service) => service.id === "mysql" || service.id === "postgres",
     );
+    const databases = snapshot?.databases ?? [];
     openPanel("Database", (body) => {
       const pre = document.createElement("pre");
       pre.textContent = rows
-        .map(
-          (service) =>
-            `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`,
-        )
+        .map((service) => {
+          const access = databases.find((item) => item.engine === service.id);
+          const state = `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`;
+          if (!access) {
+            return state;
+          }
+          const ready = access.ready
+            ? ""
+            : " (default database not created yet: start the service once)";
+          return `${state}\n  database ${access.database}, user ${access.user} at ${access.host}:${access.port}${ready}\n  password file: ${access.password_path}`;
+        })
         .join("\n");
       body.appendChild(pre);
       const hint = document.createElement("p");

@@ -125,6 +125,38 @@ impl Default for State {
     }
 }
 
+/// Tanggal dan waktu lokal dalam bentuk yang aman untuk nama berkas
+/// (`20261218-193000`).
+fn timestamp_nama_berkas() -> String {
+    let detik = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|delta| delta.as_secs())
+        .unwrap_or(0);
+    let hari = (detik / 86_400) as i64;
+    let sisa = detik % 86_400;
+    let (tahun, bulan, tanggal) = tanggal_dari_hari(hari);
+    format!(
+        "{tahun:04}{bulan:02}{tanggal:02}-{:02}{:02}{:02}",
+        sisa / 3600,
+        (sisa % 3600) / 60,
+        sisa % 60
+    )
+}
+
+/// Tanggal sipil (UTC) dari jumlah hari sejak 1970-01-01.
+fn tanggal_dari_hari(hari: i64) -> (i64, u32, u32) {
+    let z = hari + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let tahun = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let tanggal = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let bulan = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if bulan <= 2 { tahun + 1 } else { tahun }, bulan, tanggal)
+}
+
 /// Membaca berkas state utama. `Ok(None)` berarti berkasnya belum ada, dan
 /// `Err` membawa alasan yang bisa ditampilkan kalau tidak ada cadangan yang
 /// bisa dipakai.
@@ -194,6 +226,19 @@ impl State {
         state.load_notes = notes;
         state.upgrade()?;
         Ok(state)
+    }
+
+    /// Mengganti nama berkas state yang tidak bisa dibaca, supaya aplikasi
+    /// bisa dibuka dengan pengaturan bawaan tanpa pengguna harus menyentuh
+    /// folder data sendiri. Berkas lamanya tidak dihapus, hanya diberi akhiran
+    /// tanggal dan waktu.
+    pub fn quarantine(path: &Path) -> Result<Option<PathBuf>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let target = path.with_extension(format!("json.corrupt-{}", timestamp_nama_berkas()));
+        std::fs::rename(path, &target).map_err(|err| Error::io(path, err))?;
+        Ok(Some(target))
     }
 
     /// Menyesuaikan state yang baru dimuat ke schema sekarang, lalu
@@ -475,6 +520,40 @@ mod tests {
         );
         assert!(loaded.desired_running.is_empty());
         assert!(loaded.load_notes.is_empty(), "migrasi biasa tidak berisik");
+    }
+
+    #[test]
+    fn tanggal_dari_hari_mengikuti_kalender() {
+        assert_eq!(tanggal_dari_hari(0), (1970, 1, 1));
+        assert_eq!(tanggal_dari_hari(365), (1971, 1, 1));
+        // 2026-12-18 adalah 20805 hari setelah 1970-01-01.
+        assert_eq!(tanggal_dari_hari(20_805), (2026, 12, 18));
+    }
+
+    #[test]
+    fn berkas_state_rusak_diganti_nama_bukan_dihapus() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, "{ rusak").expect("tulis");
+
+        let pindah = State::quarantine(&path).expect("pindah").expect("ada");
+        assert!(!path.exists(), "berkas lama harus pindah, bukan tinggal");
+        assert_eq!(
+            std::fs::read_to_string(&pindah).expect("isi"),
+            "{ rusak",
+            "isi berkas lama harus utuh"
+        );
+        assert!(
+            pindah
+                .file_name()
+                .map(|nama| nama.to_string_lossy().starts_with("state.json.corrupt-"))
+                .unwrap_or(false),
+            "nama berkas harus memuat state.json.corrupt-: {:?}",
+            pindah
+        );
+        // Setelah dipindah, Larasan membuka dengan pengaturan bawaan.
+        let state = State::load(&path).expect("bawaan");
+        assert_eq!(state.schema_version, SCHEMA_VERSION);
     }
 
     #[test]

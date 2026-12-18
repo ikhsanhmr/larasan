@@ -8,7 +8,7 @@ Tanggal: 17 Desember 2026.
 
 _Diperbarui 18 Desember 2026._
 
-Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **218 tes lulus**.
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **229 tes lulus**.
 
 | Bagian | Yang diuji |
 | --- | --- |
@@ -24,6 +24,8 @@ Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p laras
 | `phpini` | baca/tulis direktif, daftar ekstensi, aktif/nonaktif ekstensi |
 | `backup` | rotasi backup, menolak hasil dump kosong |
 | `ssl`, `ngrok`, `quicksite`, `profiles` | rencana perintah, validasi, penyimpanan token |
+| `secret` | kata sandi 32 byte dari CSPRNG, berkas rahasia berizin 600, tanpa berkas sementara tertinggal |
+| `dbinit` | SQL user/database awal MySQL dan PostgreSQL, penanda selesai, galat yang menyebut klien yang hilang |
 
 ## Sudah ditulis, belum bisa diuji di sini
 
@@ -44,10 +46,13 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 | Laravel lewat Quick App | butuh Composer dan internet | Quick App |
 | Angka RAM idle dan ukuran installer | tidak bisa diukur di Linux | `scripts/measure-idle-ram.ps1` |
 
+## Sudah ada, belum diuji di Windows
+
+- Pembuatan user dan database awal: setelah service database menyala, Larasan membuat database `larasan` dan user `larasan` dengan kata sandi acak di `data/secrets/`, lalu menandainya selesai di `data/<engine>/.larasan-app-user-ok`. Verifikasi di Windows: Start All, lalu `mariadb -u larasan -p larasan` dan `psql -U larasan -d larasan`.
+
 ## Belum ada sama sekali
 
-- Pembuatan user/database awal MySQL dan PostgreSQL. Data directory sendiri sudah diinisialisasi otomatis (`mysql_install_db.exe` dan `initdb`) sebelum service dinyalakan.
-- Deteksi otomatis versi terbaru dari situs vendor. Versi diisi pengguna, dan katalog hanya menyediakan pola URL resmi.
+- Deteksi otomatis versi terbaru dari situs vendor.
 - Auto-start service saat Windows login.
 - Menu konteks Explorer untuk membuka folder situs.
 - Uninstaller yang membersihkan tray icon dan file hosts. Saat ini uninstall hanya menghapus aplikasi; folder `www/`, `data/`, dan `bin/` tetap ada (dan memang sengaja, supaya data tidak hilang).

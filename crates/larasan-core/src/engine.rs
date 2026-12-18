@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backup;
 use crate::catalog::Component;
+use crate::dbinit;
 use crate::download::{self, Fetcher, InstallReport};
 use crate::error::{Error, Result};
 use crate::hosts;
@@ -77,6 +78,8 @@ pub struct Snapshot {
     pub elevated: bool,
     pub hosts_path: PathBuf,
     pub notes: Vec<String>,
+    /// Keterangan sambungan database awal (user, database, port, berkas sandi).
+    pub databases: Vec<dbinit::Access>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -213,45 +216,58 @@ impl Larasan {
         } else {
             "apache"
         };
-        let web_spec = if web_id == "nginx" {
-            match (
-                self.component_exe("nginx", "nginx.exe"),
-                self.ensure_nginx_conf(),
-            ) {
-                (Some(exe), Ok(conf)) => Some(
-                    ServiceSpec::new("nginx", "Nginx", exe, self.layout.root())
-                        .arg("-c")
-                        .arg(conf.to_string_lossy().to_string())
-                        .arg("-p")
-                        .arg(self.layout.root().to_string_lossy().to_string())
-                        .port(settings.http_port)
-                        .ready_port(settings.http_port, 15),
-                ),
-                _ => None,
-            }
+        // N-27: galat penyusunan konfigurasi tidak boleh ditelan dan diganti
+        // "not installed". Pesan N-26 ("paket nginx tidak punya mime.types")
+        // harus sampai apa adanya, karena itu penyebab sebenarnya.
+        let web_exe = if web_id == "nginx" {
+            self.component_exe("nginx", "nginx.exe")
         } else {
-            match (
-                self.component_exe("apache", "bin/httpd.exe"),
-                self.ensure_apache_conf(),
-            ) {
-                (Some(exe), Ok(conf)) => Some(
-                    ServiceSpec::new("apache", "Apache", exe, self.layout.root())
-                        .arg("-f")
-                        .arg(conf.to_string_lossy().to_string())
-                        .port(settings.http_port)
-                        // B-11: httpd.conf selalu menulis Listen di port HTTPS,
-                        // jadi port itu juga diikat dan harus diperiksa bebas.
-                        .port(settings.https_port)
-                        .ready_port(settings.http_port, 15),
-                ),
-                _ => None,
+            self.component_exe("apache", "bin/httpd.exe")
+        };
+        let web_spec = match web_exe {
+            None => {
+                notes.push(format!(
+                    "{web_id} is not installed, so the web server cannot start yet"
+                ));
+                None
+            }
+            Some(exe) => {
+                let conf = if web_id == "nginx" {
+                    self.ensure_nginx_conf()
+                } else {
+                    self.ensure_apache_conf()
+                };
+                match conf {
+                    Err(err) => {
+                        notes.push(format!(
+                            "{web_id} is installed, but its configuration could not be prepared: {err}"
+                        ));
+                        None
+                    }
+                    Ok(conf) => Some(if web_id == "nginx" {
+                        ServiceSpec::new("nginx", "Nginx", exe, self.layout.root())
+                            .arg("-c")
+                            .arg(conf.to_string_lossy().to_string())
+                            .arg("-p")
+                            .arg(self.layout.root().to_string_lossy().to_string())
+                            .port(settings.http_port)
+                            .ready_port(settings.http_port, 15)
+                    } else {
+                        ServiceSpec::new("apache", "Apache", exe, self.layout.root())
+                            .arg("-f")
+                            .arg(conf.to_string_lossy().to_string())
+                            .port(settings.http_port)
+                            // B-11: httpd.conf selalu menulis Listen di port
+                            // HTTPS, jadi port itu juga diikat dan harus
+                            // diperiksa bebas.
+                            .port(settings.https_port)
+                            .ready_port(settings.http_port, 15)
+                    }),
+                }
             }
         };
-        match web_spec {
-            Some(spec) => specs.push(spec),
-            None => notes.push(format!(
-                "{web_id} is not installed, so the web server cannot start yet"
-            )),
+        if let Some(spec) = web_spec {
+            specs.push(spec);
         }
 
         // Folder PHP sistem dari state.json lama ikut divalidasi: nilai yang
@@ -319,6 +335,12 @@ impl Larasan {
                         )
                         .arg("-p")
                         .arg(settings.postgres_port.to_string())
+                        // listen_addresses hanya ditulis saat init, jadi
+                        // datadir lama tidak pernah mendapatkannya. Argumen
+                        // ini menutup koneksi dari luar mesin apa pun isi
+                        // postgresql.conf.
+                        .arg("-h")
+                        .arg("127.0.0.1")
                         .port(settings.postgres_port)
                         .ready_port(settings.postgres_port, 120)
                         .patient(),
@@ -408,7 +430,42 @@ impl Larasan {
         // PostgreSQL dengan "could not access directory data/postgres", jadi
         // pada instalasi baru kedua service tidak pernah menyala.
         self.ensure_database_initialised(id)?;
-        self.manager.start(id)
+        let mut status = self.manager.start(id)?;
+        if let Some(result) = self.prepare_database_access(id) {
+            match result {
+                Ok(note) => status.detail = format!("{}; {note}", status.detail),
+                Err(err) => {
+                    status.detail = format!(
+                        "{}; the default database and user could not be created: {err}",
+                        status.detail
+                    )
+                }
+            }
+        }
+        Ok(status)
+    }
+
+    /// Membuat user dan database awal setelah service database menyala.
+    ///
+    /// Mengembalikan `None` untuk service yang bukan database. Galatnya tidak
+    /// mematikan service yang sudah jalan; pemanggil menampilkannya apa adanya.
+    fn prepare_database_access(&mut self, id: &str) -> Option<Result<String>> {
+        let (engine, port, component) = match id {
+            "mysql" => ("mysql", self.state.settings.mysql_port, "mariadb"),
+            "postgres" => ("postgres", self.state.settings.postgres_port, "postgres"),
+            _ => return None,
+        };
+        let base = self.active_dir(component)?;
+        Some(
+            dbinit::ensure(&self.layout, engine, &base, port).map(|access| {
+                format!(
+                    "database {} and user {} are ready, the password is in {}",
+                    access.database,
+                    access.user,
+                    access.password_path.display()
+                )
+            }),
+        )
     }
 
     pub fn stop_service(&mut self, id: &str) -> Result<ServiceStatus> {
@@ -528,19 +585,23 @@ impl Larasan {
         let secret = self.layout.secrets().join("postgres-password.txt");
         std::fs::create_dir_all(self.layout.secrets())
             .map_err(|e| Error::io(self.layout.secrets(), e))?;
-        let password = match std::fs::read_to_string(&secret) {
-            Ok(existing) if !existing.trim().is_empty() => existing.trim().to_string(),
-            _ => {
-                let generated = generate_password();
-                std::fs::write(&secret, format!("{generated}\n"))
-                    .map_err(|e| Error::io(&secret, e))?;
-                restrict_permissions(&secret);
+        let password = match crate::secret::read(&secret) {
+            Some(existing) => existing,
+            None => {
+                let generated = crate::secret::generate_password()?;
+                // Berkas rahasia ditulis dengan izin ketat lebih dulu; kalau
+                // izin itu gagal dipasang, init dibatalkan daripada menyimpan
+                // kata sandi superuser tanpa proteksi.
+                crate::secret::write(&secret, &format!("{generated}\n")).map_err(|err| {
+                    Error::process(format!(
+                        "the PostgreSQL superuser password could not be stored safely, so the data directory was not initialised: {err}"
+                    ))
+                })?;
                 generated
             }
         };
         let pwfile = self.layout.tmp().join("postgres-pw.txt");
-        std::fs::create_dir_all(self.layout.tmp()).map_err(|e| Error::io(self.layout.tmp(), e))?;
-        std::fs::write(&pwfile, format!("{password}\n")).map_err(|e| Error::io(&pwfile, e))?;
+        crate::secret::write(&pwfile, &format!("{password}\n"))?;
 
         let mut command = std::process::Command::new(&initdb);
         command
@@ -601,7 +662,17 @@ impl Larasan {
                 continue;
             }
             match self.manager.start(&id) {
-                Ok(_) => report.started.push(id),
+                Ok(_) => {
+                    if let Some(result) = self.prepare_database_access(&id) {
+                        match result {
+                            Ok(note) => report.notes.push(format!("{id}: {note}")),
+                            Err(err) => report.notes.push(format!(
+                                "{id}: the default database and user could not be created: {err}"
+                            )),
+                        }
+                    }
+                    report.started.push(id)
+                }
                 Err(err) => report.failed.push(format!("{id}: {err}")),
             }
         }
@@ -658,7 +729,17 @@ impl Larasan {
                 continue;
             }
             match self.manager.start(&service) {
-                Ok(_) => report.started.push(service),
+                Ok(_) => {
+                    if let Some(result) = self.prepare_database_access(&service) {
+                        match result {
+                            Ok(note) => report.notes.push(format!("{service}: {note}")),
+                            Err(err) => report.notes.push(format!(
+                                "{service}: the default database and user could not be created: {err}"
+                            )),
+                        }
+                    }
+                    report.started.push(service)
+                }
                 Err(err) => report.failed.push(format!("{service}: {err}")),
             }
         }
@@ -923,22 +1004,11 @@ impl Larasan {
         // dijalankan (port, web server, PHP sistem) yang perlu menghentikan
         // service. Mengganti tema tidak boleh mematikan Apache/PHP/MySQL.
         let previous = self.state.settings.clone();
+        let hosts_lama = self.hosts_path.clone();
         let hosts_path_baru = settings
             .hosts_path
             .clone()
             .unwrap_or_else(platform::default_hosts_path);
-        // B-21: kalau berkas hosts dipindah, blok Larasan di berkas lama
-        // dibersihkan lebih dulu. Tanpa ini entri domain tetap tertinggal di
-        // berkas hosts lama, dan pengguna melihat domain yang aplikasi ini
-        // tidak lagi kelola.
-        if hosts_path_baru != self.hosts_path {
-            hosts::sync_file(&self.hosts_path, &[]).map_err(|err| {
-                Error::config(format!(
-                    "the hosts file path was not changed: the Larasan block in {} could not be removed ({err})",
-                    self.hosts_path.display()
-                ))
-            })?;
-        }
         if settings_need_restart(&previous, &settings) {
             // Port bisa berubah di sini. Proses yang masih hidup memegang port
             // lama, jadi ia harus berhenti dulu; kalau tidak, konfigurasi baru
@@ -971,6 +1041,18 @@ impl Larasan {
             return Err(Error::config(format!(
                 "settings were saved, but writing the vhost and hosts files failed: {err}"
             )));
+        }
+        // B-21: blok Larasan di berkas hosts lama dibersihkan setelah berkas
+        // baru benar-benar ditulis. Urutan sebaliknya akan menghapus entri
+        // situs dari berkas lama padahal pengganti belum ada, dan pengguna
+        // kehilangan hosts sampai sync berikutnya.
+        if hosts_lama != self.hosts_path {
+            if let Err(err) = hosts::sync_file(&hosts_lama, &[]) {
+                return Err(Error::config(format!(
+                    "settings were saved and the new hosts file was written, but the Larasan block in the old file {} could not be removed: {err}",
+                    hosts_lama.display()
+                )));
+            }
         }
         Ok(())
     }
@@ -1567,10 +1649,9 @@ impl Larasan {
         confirmed: bool,
     ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore(&self.layout, engine, database, dump, confirmed)?;
-        let safety = self
-            .dump_command(engine, database)
-            .and_then(|command| backup::run(&command))
-            .ok();
+        // Perintah restore disusun lebih dulu: kalau komponennya belum
+        // terpasang, itu penyebab yang harus dilaporkan, bukan kegagalan
+        // cadangan pengaman.
         let command = match plan.engine.as_str() {
             "mysql" => {
                 let root = self
@@ -1585,21 +1666,26 @@ impl Larasan {
                 backup::pg_restore(&self.layout, &root, &self.state.settings, &plan)
             }
         };
+        // Cadangan pengaman wajib berhasil. Kalau gagal, restore dibatalkan:
+        // menimpa isi database yang belum terselamatkan tidak bisa dibatalkan.
+        let safety = self
+            .dump_command(engine, database)
+            .and_then(|command| backup::run(&command))
+            .map_err(|err| {
+                Error::process(format!(
+                    "the restore was not started because the current contents of {database} could not be saved first: {err}"
+                ))
+            })?;
         match backup::restore(&self.layout, &plan, &command) {
             Ok(()) => Ok(backup::RestoreReport {
                 database: plan.database,
                 engine: plan.engine,
                 dump: plan.dump,
-                safety_backup: safety,
+                safety_backup: Some(safety.clone()),
             }),
             Err(err) => Err(Error::msg(format!(
                 "{err}. The previous contents were saved to {}",
-                safety
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| {
-                        "nothing: the database could not be dumped before restoring".to_string()
-                    })
+                safety.display()
             ))),
         }
     }
@@ -1805,6 +1891,10 @@ impl Larasan {
             elevated: self.elevated,
             hosts_path: self.hosts_path.clone(),
             notes,
+            databases: vec![
+                dbinit::access(&self.layout, "mysql", self.state.settings.mysql_port),
+                dbinit::access(&self.layout, "postgres", self.state.settings.postgres_port),
+            ],
         }
     }
 
@@ -2002,6 +2092,70 @@ mod tests {
         assert!(
             isi.contains("blog.test"),
             "berkas hosts baru harus berisi situs, isinya: {isi:?}"
+        );
+    }
+
+    #[test]
+    fn galat_konfigurasi_nginx_tidak_disamarkan_jadi_tidak_terpasang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        engine.state_mut().settings.web_server = "nginx".to_string();
+        // Paket nginx tanpa conf/mime.types: N-26 menolak menyiapkan
+        // konfigurasi, dan pesannya harus sampai apa adanya (N-27).
+        let vdir = engine.layout().component_version_dir("nginx", "1.29.0");
+        std::fs::create_dir_all(vdir.join("conf")).expect("conf");
+        std::fs::write(vdir.join("nginx.exe"), "stub").expect("exe");
+        std::fs::write(vdir.join("conf").join("nginx.conf"), "http {}\n").expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("nginx".to_string())
+                .or_default();
+            component.versions = vec!["1.29.0".to_string()];
+            component.active = Some("1.29.0".to_string());
+        }
+
+        let snapshot = engine.snapshot();
+        let gabungan = snapshot.notes.join(" | ");
+        assert!(
+            gabungan.contains("mime.types"),
+            "pesan N-26 harus sampai: {gabungan}"
+        );
+        assert!(
+            !gabungan.contains("nginx is not installed"),
+            "galat konfigurasi tidak boleh disamarkan jadi 'not installed': {gabungan}"
+        );
+    }
+
+    #[test]
+    fn hosts_lama_dipertahankan_kalau_berkas_baru_gagal_ditulis() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
+        engine.sync_sites().expect("sync");
+        let lama = dir.path().join("hosts-uji");
+        let isi = std::fs::read_to_string(&lama).expect("berkas hosts lama");
+        assert!(isi.contains(crate::hosts::BEGIN), "prasyarat: {isi:?}");
+
+        // Folder vhost dibuat sebagai berkas biasa, supaya penulisan vhost
+        // gagal dan sync_sites tidak pernah menulis berkas hosts baru.
+        let vhost = engine.layout().vhost_dir();
+        std::fs::remove_dir_all(&vhost).expect("hapus folder vhost");
+        std::fs::write(&vhost, "bukan folder").expect("berkas");
+
+        let baru = dir.path().join("hosts-baru");
+        let mut settings = engine.settings();
+        settings.hosts_path = Some(baru);
+        assert!(
+            engine.apply_settings(settings).is_err(),
+            "sync harus gagal karena folder vhost bukan folder"
+        );
+
+        let isi = std::fs::read_to_string(&lama).expect("berkas hosts lama");
+        assert!(
+            isi.contains(crate::hosts::BEGIN),
+            "blok lama tidak boleh hilang kalau penggantinya belum ditulis: {isi:?}"
         );
     }
 
@@ -2535,54 +2689,5 @@ mod tests_quick {
         assert!(validate_tld("-awal").is_err());
         assert!(validate_tld("akhir-").is_err());
         assert!(validate_tld("tanda!").is_err());
-    }
-}
-
-/// Kata sandi acak untuk superuser PostgreSQL. Sumber acaknya adalah
-/// `RandomState` dari pustaka standar, yang di-seed sistem operasi, ditambah
-/// waktu dan PID.
-fn generate_password() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-
-    let mut out = String::new();
-    for round in 0..4u64 {
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u64(round);
-        hasher.write_u32(std::process::id());
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_nanos() as u64)
-            .unwrap_or(0);
-        hasher.write_u64(stamp);
-        out.push_str(&format!("{:016x}", hasher.finish()));
-    }
-    out
-}
-
-/// Membatasi izin berkas rahasia ke pemilik saja (di Windows memakai icacls).
-fn restrict_permissions(path: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        let mut command = std::process::Command::new("icacls");
-        command
-            .arg(path)
-            .arg("/inheritance:r")
-            .arg("/grant:r")
-            .arg(format!(
-                "{}:F",
-                std::env::var("USERNAME").unwrap_or_else(|_| "Administrators".to_string())
-            ));
-        platform::hide_console(&mut command);
-        let _ = command.output();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = std::fs::metadata(path) {
-            let mut permissions = metadata.permissions();
-            permissions.set_mode(0o600);
-            let _ = std::fs::set_permissions(path, permissions);
-        }
     }
 }

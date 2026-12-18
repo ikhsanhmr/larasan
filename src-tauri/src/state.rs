@@ -38,6 +38,42 @@ impl AppState {
         }
     }
 
+    /// Mengganti nama state.json yang rusak lalu membuka Larasan dengan
+    /// pengaturan bawaan. Berkas lama tidak dihapus, hanya diganti nama, jadi
+    /// pengguna tetap bisa memeriksanya nanti.
+    pub fn start_with_defaults(&self) -> Result<larasan_core::engine::Snapshot, String> {
+        let layout = Layout::discover().map_err(|err| err.to_string())?;
+        let pindah = larasan_core::state::State::quarantine(&layout.state_file())
+            .map_err(|err| err.to_string())?;
+        let mut core = Larasan::open(layout).map_err(|err| err.to_string())?;
+        let mut notes: Vec<String> = core
+            .cleanup_orphans()
+            .into_iter()
+            .map(|item| format!("stopped a leftover process from a previous session: {item}"))
+            .collect();
+        if let Some(path) = pindah {
+            notes.push(format!(
+                "the unreadable state file was renamed to {}",
+                path.display()
+            ));
+        }
+        let mut snapshot = core.snapshot();
+        snapshot.notes.extend(notes);
+        {
+            let mut guard = self.core.lock().map_err(|_| {
+                "state aplikasi rusak (mutex poisoned), mulai ulang Larasan".to_string()
+            })?;
+            *guard = Some(core);
+        }
+        if let Ok(mut error) = self.startup_error.lock() {
+            *error = None;
+        }
+        if let Ok(mut startup) = self.startup_notes.lock() {
+            *startup = Vec::new();
+        }
+        Ok(snapshot)
+    }
+
     pub fn with<T>(&self, f: impl FnOnce(&mut Larasan) -> Result<T, String>) -> Result<T, String> {
         let mut guard = self.core.lock().map_err(|_| {
             "state aplikasi rusak (mutex poisoned), mulai ulang Larasan".to_string()
