@@ -75,7 +75,9 @@
   --warn-fg: #6b4400;
 
   /* Keadaan service: warna hanya penguat, teksnya tetap ada di baris. */
-  --status-ok: #1f8a55;
+  /* Hijau status untuk latar terang: #1f8a55 hanya 4,35:1 di atas putih
+     pada teks 11,5 px, di bawah ambang 4,5:1. #1e8149 = 4,89:1. */
+  --status-ok: #1e8149;
   --status-failed: #c42b1c;
   --status-idle: #9aa2ad;
 

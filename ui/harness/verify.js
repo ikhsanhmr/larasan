@@ -259,7 +259,7 @@ const openPath = async (doc, labels) => {
   // Sisa PostgreSQL: tombol manual di Preferences memakai perintah yang sama
   // dengan pembersihan otomatis saat aplikasi dibuka.
   const sisa = [...document.querySelectorAll("#panel-body .link-btn")]
-    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+    .find((button) => button.textContent === "Remove PostgreSQL leftovers");
   ok("Preferences: tombol Bersihkan sisa PostgreSQL ada", !!sisa);
   if (sisa) {
     sisa.click();
@@ -573,7 +573,7 @@ const openPath = async (doc, labels) => {
   noneDoc.getElementById("btn-preferences").click();
   await wait(320);
   const noneButton = [...noneDoc.querySelectorAll("#panel-body .link-btn")]
-    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+    .find((button) => button.textContent === "Remove PostgreSQL leftovers");
   if (noneButton) {
     noneButton.click();
     await wait(450);
@@ -589,7 +589,7 @@ const openPath = async (doc, labels) => {
   failDoc.getElementById("btn-preferences").click();
   await wait(320);
   const failButton = [...failDoc.querySelectorAll("#panel-body .link-btn")]
-    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+    .find((button) => button.textContent === "Remove PostgreSQL leftovers");
   if (failButton) {
     failButton.click();
     await wait(450);

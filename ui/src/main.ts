@@ -1387,20 +1387,20 @@ function openSettings(): void {
     const careSection = settingsSection(body, "Maintenance", "Leftovers from earlier versions of Larasan.");
     const sisaHeading = document.createElement("h3");
     sisaHeading.className = "help-heading";
-    sisaHeading.textContent = "Sisa PostgreSQL";
+    sisaHeading.textContent = "PostgreSQL leftovers";
     const sisaNote = document.createElement("p");
     sisaNote.className = "panel-note";
     sisaNote.textContent =
-      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
+      "Larasan no longer uses PostgreSQL. This button deletes data/postgres and data/secrets/postgres-*.txt if they are still there, and it cannot be undone.";
     const sisaRow = document.createElement("div");
     sisaRow.className = "setup-row";
     const sisaStatus = document.createElement("span");
     sisaStatus.className = "setup-state";
     sisaStatus.setAttribute("role", "status");
-    const sisaButton = actionButton("Bersihkan sisa PostgreSQL", () => {
+    const sisaButton = actionButton("Remove PostgreSQL leftovers", () => {
       void (async () => {
         sisaButton.disabled = true;
-        sisaStatus.textContent = "Membersihkan...";
+        sisaStatus.textContent = "Cleaning up...";
         try {
           const report = await call<CleanupReport>("clean_postgres_remnants");
           const catatan = report.notes.length > 0 ? ` ${report.notes.join(" ")}` : "";
@@ -1408,7 +1408,7 @@ function openSettings(): void {
           banner(report.message, report.removed ? "success" : "info");
         } catch {
           // call() sudah menampilkan galatnya di banner.
-          sisaStatus.textContent = "Gagal membersihkan sisa PostgreSQL.";
+          sisaStatus.textContent = "Could not remove the PostgreSQL leftovers.";
         } finally {
           sisaButton.disabled = false;
         }
@@ -2085,7 +2085,7 @@ function openSiteDetail(name: string): void {
     filesBox.className = "site-card site-detail-card";
     const filesLabel = document.createElement("p");
     filesLabel.className = "site-card-label";
-    filesLabel.textContent = "Berkas";
+    filesLabel.textContent = "Files";
     const filesHint = document.createElement("p");
     filesHint.className = "site-card-hint";
     filesHint.textContent = `One level of ${folderLabel(site)}, sorted by name.`;
@@ -2130,7 +2130,7 @@ function openSiteDetail(name: string): void {
     notesBox.className = "site-card site-detail-card";
     const notesLabel = document.createElement("p");
     notesLabel.className = "site-card-label";
-    notesLabel.textContent = "Catatan";
+    notesLabel.textContent = "Notes";
     const notesHint = document.createElement("p");
     notesHint.className = "site-card-hint";
     notesHint.textContent = `Saved in .larasan-notes.txt inside ${folderLabel(site)}.`;
