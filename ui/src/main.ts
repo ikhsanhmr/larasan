@@ -849,6 +849,10 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
       }
       resolve(value);
     };
+    // Dialog dengan lebih dari satu kolom (Quick App yang mengunduh arsip)
+    // mematikan Run sampai semua kolom valid. Dialog satu kolom tetap membiarkan
+    // Run aktif dan menolak lewat validasi submit, supaya Enter selalu bekerja.
+    const disableUntilValid = fields.length > 1;
     const validate = (): boolean => {
       let valid = true;
       for (const field of fields) {
@@ -869,7 +873,7 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
           valid = false;
         }
       }
-      ok.disabled = !valid;
+      ok.disabled = disableUntilValid ? !valid : false;
       return valid;
     };
     const collect = (): Record<string, string> => {
@@ -895,6 +899,19 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
     };
     for (const input of inputs.values()) {
       input.addEventListener("input", onInput);
+      // Enter divalidasi di sini juga: nilai yang diisi lewat skrip tidak
+      // memicu kejadian input, dan Enter harus tetap menjalankan Run.
+      input.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") {
+          return;
+        }
+        event.preventDefault();
+        if (validate()) {
+          finish(collect());
+        } else {
+          inputs.get(fields[0].key)?.focus();
+        }
+      });
     }
     form.addEventListener("submit", onSubmit);
     cancel.addEventListener("click", onCancel);
