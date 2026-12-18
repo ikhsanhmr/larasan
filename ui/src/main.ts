@@ -1598,36 +1598,38 @@ function openSites(): void {
       list.appendChild(row);
     }
     body.appendChild(list);
+
+    // Tombol sync selalu ada: setelah sync pertama pun pengguna harus bisa
+    // menulis vhost untuk folder yang baru ditambahkan tanpa menjalankan ulang
+    // aplikasi.
+    const note = document.createElement("p");
+    note.className = "panel-note";
     if (lastSkippedFolders === null) {
-      // Belum ada sync pada sesi ini. Daftar folder terlewat tidak ditebak;
-      // pengguna bisa menjalankan sync dari sini tanpa membuka dashboard.
-      const note = document.createElement("p");
-      note.className = "panel-note";
-      note.textContent = "Larasan writes one vhost per folder in www. Folders without an index file are skipped; run Sync sites to see which ones.";
-      const row = document.createElement("div");
-      row.className = "panel-actions";
-      const run = document.createElement("button");
-      run.className = "link-btn panel-btn";
-      run.textContent = "Sync sites now";
-      run.addEventListener("click", () => {
-        void (async () => {
-          run.disabled = true;
-          try {
-            await runSyncSites();
-          } finally {
-            run.disabled = false;
-          }
-          openSites();
-        })();
-      });
-      row.appendChild(run);
-      body.append(note, row);
+      note.textContent =
+        "Larasan writes one vhost per folder in www. Folders without an index file are skipped; run Sync sites to see which ones.";
     } else if (lastSkippedFolders.length > 0) {
-      const note = document.createElement("p");
-      note.className = "panel-note";
       note.textContent = `Skipped in the last sync: ${lastSkippedFolders.join(", ")}. A folder needs an index file (index.php or index.html) to become a site.`;
-      body.appendChild(note);
+    } else {
+      note.textContent = "Every folder in www was written on the last sync.";
     }
+    const row = document.createElement("div");
+    row.className = "panel-actions";
+    const run = document.createElement("button");
+    run.className = "link-btn panel-btn";
+    run.textContent = "Sync sites now";
+    run.addEventListener("click", () => {
+      void (async () => {
+        run.disabled = true;
+        try {
+          await runSyncSites();
+        } finally {
+          run.disabled = false;
+        }
+        openSites();
+      })();
+    });
+    row.appendChild(run);
+    body.append(note, row);
   });
 }
 

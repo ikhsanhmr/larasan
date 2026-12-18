@@ -213,6 +213,8 @@ const openQuick = async (kind) => {
     const afterSync = freshDoc.getElementById("banner").textContent;
     ok("Sites: tombol Sync sites now memakai laporan yang sama",
       afterSync.includes("vhost files written"), afterSync);
+    const stillThere = [...freshDoc.querySelectorAll("#panel-body .panel-btn")].find((node) => node.textContent === "Sync sites now");
+    ok("Sites: tombol sync tetap ada setelah sync pertama", !!stillThere);
   }
   freshFrame.remove();
 
