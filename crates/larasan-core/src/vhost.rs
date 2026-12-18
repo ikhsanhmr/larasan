@@ -19,6 +19,8 @@ pub struct Site {
     pub paused: bool,
     /// Versi PHP yang dipakai situs ini; `None` berarti versi aktif.
     pub php_version: Option<String>,
+    /// Port FastCGI versi PHP situs ini; `None` berarti port bawaan pengaturan.
+    pub php_port: Option<u16>,
 }
 
 impl Site {
@@ -30,6 +32,7 @@ impl Site {
             tls: false,
             paused: false,
             php_version: None,
+            php_port: None,
         }
     }
 
@@ -156,17 +159,24 @@ pub fn discover_sites(www: &Path) -> Result<Discovery> {
                 tls: false,
                 paused: false,
                 php_version: None,
+                php_port: None,
             }
         })
         .collect();
     Ok(discovery)
 }
 
-fn apache_php_block(settings: &Settings, indent: &str) -> String {
+fn apache_php_block(port: u16, indent: &str) -> String {
     format!(
         "{indent}<FilesMatch \"\\.php$\">\n{indent}    SetHandler \"proxy:fcgi://127.0.0.1:{port}\"\n{indent}</FilesMatch>\n",
-        port = settings.php_fastcgi_port
+        port = port
     )
+}
+
+/// Port FastCGI satu situs: port versinya kalau ada, kalau tidak port bawaan
+/// dari `settings.php_fastcgi_port`.
+fn php_port_situs(site: &Site, settings: &Settings) -> u16 {
+    site.php_port.unwrap_or(settings.php_fastcgi_port)
 }
 
 pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String {
@@ -201,7 +211,7 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str("    Header always set Strict-Transport-Security \"max-age=31536000\"\n");
     }
     if site.php {
-        out.push_str(&apache_php_block(settings, "    "));
+        out.push_str(&apache_php_block(php_port_situs(site, settings), "    "));
         out.push_str("    DirectoryIndex index.php index.html\n");
     } else {
         out.push_str("    DirectoryIndex index.html index.htm\n");
@@ -229,7 +239,7 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str(&format!("    SSLCertificateFile \"{cert}\"\n"));
         out.push_str(&format!("    SSLCertificateKeyFile \"{key}\"\n"));
         if site.php {
-            out.push_str(&apache_php_block(settings, "    "));
+            out.push_str(&apache_php_block(php_port_situs(site, settings), "    "));
         }
         out.push_str("</VirtualHost>\n");
     }
@@ -270,7 +280,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str("    location ~ \\.php$ {\n");
         out.push_str(&format!(
             "        fastcgi_pass 127.0.0.1:{};\n",
-            settings.php_fastcgi_port
+            php_port_situs(site, settings)
         ));
         out.push_str("        fastcgi_index index.php;\n");
         // B-08: fastcgi_params disalin ke etc/nginx oleh engine, dan include
@@ -304,7 +314,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             out.push_str("    location ~ \\.php$ {\n");
             out.push_str(&format!(
                 "        fastcgi_pass 127.0.0.1:{};\n",
-                settings.php_fastcgi_port
+                php_port_situs(site, settings)
             ));
             // B-08: include relatif dicari dari prefix nginx, bukan dari folder
             // conf, sehingga nginx menolak start. Pakai path absolut.
@@ -565,6 +575,7 @@ mod tests {
             tls: false,
             paused: false,
             php_version: None,
+            php_port: None,
         }
     }
 

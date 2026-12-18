@@ -1,14 +1,18 @@
 //! State yang dibagi ke seluruh command Tauri.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use larasan_core::engine::Larasan;
 use larasan_core::Layout;
 
+/// State aplikasi. Bisa di-clone: isinya `Arc`, jadi perintah yang menjalankan
+/// pekerjaan panjang di thread lain (mis. Composer) bisa memindahkan satu
+/// salinan ke closure tanpa meminjam aplikasi.
+#[derive(Clone)]
 pub struct AppState {
-    core: Mutex<Option<Larasan>>,
-    startup_error: Mutex<Option<String>>,
-    startup_notes: Mutex<Vec<String>>,
+    core: Arc<Mutex<Option<Larasan>>>,
+    startup_error: Arc<Mutex<Option<String>>>,
+    startup_notes: Arc<Mutex<Vec<String>>>,
 }
 
 impl AppState {
@@ -48,15 +52,15 @@ impl AppState {
                     );
                 }
                 Self {
-                    core: Mutex::new(Some(core)),
-                    startup_error: Mutex::new(None),
-                    startup_notes: Mutex::new(notes),
+                    core: Arc::new(Mutex::new(Some(core))),
+                    startup_error: Arc::new(Mutex::new(None)),
+                    startup_notes: Arc::new(Mutex::new(notes)),
                 }
             }
             Err(err) => Self {
-                core: Mutex::new(None),
-                startup_error: Mutex::new(Some(err.to_string())),
-                startup_notes: Mutex::new(Vec::new()),
+                core: Arc::new(Mutex::new(None)),
+                startup_error: Arc::new(Mutex::new(Some(err.to_string()))),
+                startup_notes: Arc::new(Mutex::new(Vec::new())),
             },
         }
     }
