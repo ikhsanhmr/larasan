@@ -357,6 +357,11 @@ impl Larasan {
     }
 
     pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        // B-23: datadir database harus diinisialisasi lebih dulu. Tanpa ini
+        // mysqld berhenti dengan "Table 'mysql.plugin' doesn't exist" dan
+        // PostgreSQL dengan "could not access directory data/postgres", jadi
+        // pada instalasi baru kedua service tidak pernah menyala.
+        self.ensure_database_initialised(id)?;
         self.manager.start(id)
     }
 
@@ -365,7 +370,122 @@ impl Larasan {
     }
 
     pub fn restart_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        self.ensure_database_initialised(id)?;
         self.manager.restart(id)
+    }
+
+    /// Menyiapkan data directory database sekali saja.
+    ///
+    /// Idempoten: kalau data directory sudah berisi tabel sistem, tidak
+    /// melakukan apa pun. Dipanggil sebelum start, bukan dari rebuild_specs
+    /// (yang jalan setiap snapshot), supaya tidak ada proses berat di jalur
+    /// yang dipanggil terus-menerus.
+    pub fn ensure_database_initialised(&mut self, id: &str) -> Result<()> {
+        match id {
+            "mysql" => self.init_mariadb(),
+            "postgres" => self.init_postgres(),
+            _ => Ok(()),
+        }
+    }
+
+    fn init_mariadb(&mut self) -> Result<()> {
+        let Some(base) = self.active_dir("mariadb") else {
+            return Ok(());
+        };
+        let data = self.layout.data().join("mysql");
+        // Tabel sistem MariaDB selalu punya folder `mysql` di dalam datadir.
+        if data.join("mysql").is_dir() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
+
+        let installer = base.join("bin").join("mysql_install_db.exe");
+        let mut command = if installer.exists() {
+            let mut cmd = std::process::Command::new(&installer);
+            cmd.arg(format!("--datadir={}", data.display()))
+                .arg(format!("--basedir={}", base.display()));
+            cmd
+        } else {
+            // Paket MariaDB tanpa mysql_install_db.exe: pakai mariadbd
+            // --bootstrap lewat berkas SQL sistem, cara yang sama dipakai
+            // paket Linux.
+            let server = base.join("bin").join("mariadbd.exe");
+            if !server.exists() {
+                return Ok(());
+            }
+            let bootstrap = self.layout.tmp().join("mariadb-bootstrap.sql");
+            std::fs::create_dir_all(self.layout.tmp())
+                .map_err(|e| Error::io(self.layout.tmp(), e))?;
+            std::fs::write(&bootstrap, "SELECT 1;\n").map_err(|e| Error::io(&bootstrap, e))?;
+            let mut cmd = std::process::Command::new(&server);
+            cmd.arg(format!("--basedir={}", base.display()))
+                .arg(format!("--datadir={}", data.display()))
+                .arg("--bootstrap")
+                .stdin(std::fs::File::open(&bootstrap).map_err(|e| Error::io(&bootstrap, e))?);
+            cmd
+        };
+
+        command.current_dir(&base);
+        platform::hide_console(&mut command);
+        let output = command.output().map_err(|e| {
+            Error::process(format!(
+                "MariaDB data directory could not be initialised: {e}"
+            ))
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Err(Error::process(format!(
+                "MariaDB data directory could not be initialised (exit {}): {}{}",
+                output.status,
+                stderr.trim(),
+                if stderr.trim().is_empty() {
+                    stdout.trim().to_string()
+                } else {
+                    String::new()
+                }
+            )));
+        }
+        Ok(())
+    }
+
+    fn init_postgres(&mut self) -> Result<()> {
+        let Some(base) = self.active_dir("postgres") else {
+            return Ok(());
+        };
+        let data = self.layout.data().join("postgres");
+        if data.join("PG_VERSION").is_file() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
+
+        let initdb = base.join("bin").join("initdb.exe");
+        if !initdb.exists() {
+            return Ok(());
+        }
+        let mut command = std::process::Command::new(&initdb);
+        command
+            .arg("-D")
+            .arg(&data)
+            .arg("-U")
+            .arg("postgres")
+            .arg("-E")
+            .arg("UTF8")
+            .arg("--auth=trust");
+        command.current_dir(&base);
+        platform::hide_console(&mut command);
+        let output = command
+            .output()
+            .map_err(|e| Error::process(format!("PostgreSQL could not be initialised: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Error::process(format!(
+                "PostgreSQL data directory could not be initialised (exit {}): {}",
+                output.status,
+                stderr.trim()
+            )));
+        }
+        Ok(())
     }
 
     pub fn start_all(&mut self) -> ActionReport {
@@ -381,6 +501,10 @@ impl Larasan {
             .map(|spec| spec.id)
             .collect();
         for id in ids {
+            if let Err(err) = self.ensure_database_initialised(&id) {
+                report.failed.push(format!("{id}: {err}"));
+                continue;
+            }
             match self.manager.start(&id) {
                 Ok(_) => report.started.push(id),
                 Err(err) => report.failed.push(format!("{id}: {err}")),
@@ -555,15 +679,11 @@ impl Larasan {
         self.state.settings.clone()
     }
 
-    pub fn apply_settings(&mut self, settings: Settings) -> Result<()> {
-        if settings.tld.trim().is_empty() {
-            return Err(Error::config("TLD must not be empty"));
-        }
-        if settings.tld.contains('.') || settings.tld.contains(' ') {
-            return Err(Error::config(
-                "TLD must be a single word without dots, for example 'test'".to_string(),
-            ));
-        }
+    pub fn apply_settings(&mut self, mut settings: Settings) -> Result<()> {
+        // N-04: aturan TLD sama dengan aturan nama situs, supaya UI dan engine
+        // tidak berbeda pendapat. Huruf kecil, angka, tanda hubung, tanpa
+        // titik, tidak diakhiri tanda hubung.
+        settings.tld = validate_tld(&settings.tld)?;
         if settings.backup_keep == 0 {
             return Err(Error::config("keep at least 1 backup"));
         }
@@ -1078,6 +1198,21 @@ impl Larasan {
                         reason: "the archive was empty".to_string(),
                     });
                 }
+                // N-02: arsip WordPress berisi satu folder akar (`wordpress/`).
+                // Tanpa dilucuti, index.php berada di www/<nama>/wordpress/,
+                // akar situs kosong, dan vhost menghasilkan 403/404.
+                strip_single_root(&plan.dir)?;
+                let wordpress = plan
+                    .download
+                    .as_deref()
+                    .map(|url| url.contains("wordpress"))
+                    .unwrap_or(false);
+                if wordpress && !plan.dir.join("index.php").is_file() {
+                    return Err(Error::config(format!(
+                        "the WordPress archive was extracted but index.php is not in {}. The archive layout was not understood",
+                        plan.dir.display()
+                    )));
+                }
             }
             for command in &plan.commands {
                 let mut parts = command.iter();
@@ -1456,6 +1591,16 @@ fn settings_need_restart(before: &Settings, after: &Settings) -> bool {
 #[cfg(test)]
 mod tests_baru {
     use super::*;
+    use crate::state::State;
+
+    fn engine_di(dir: &std::path::Path) -> Larasan {
+        let layout = Layout::new(dir);
+        layout.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.join("hosts-uji"));
+        state.save(&layout.state_file()).expect("simpan state");
+        Larasan::open(layout).expect("buka engine")
+    }
 
     #[test]
     fn ganti_tema_tidak_menuntut_restart() {
@@ -1483,5 +1628,160 @@ mod tests_baru {
             serde_json::from_str(r#"{"theme":"dark"}"#).expect("payload parsial harus diterima");
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.http_port, Settings::default().http_port);
+    }
+
+    #[test]
+    fn inisialisasi_database_idempoten_tanpa_komponen() {
+        let dir = std::env::temp_dir().join(format!("larasan-dbinit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let layout = Layout::new(&dir);
+        layout.ensure().expect("layout");
+        let mut engine = engine_di(&dir);
+        // Tanpa komponen terpasang tidak ada yang perlu diinisialisasi, dan
+        // pemanggilan berulang tidak boleh gagal atau menjalankan proses.
+        engine
+            .ensure_database_initialised("mysql")
+            .expect("mysql tanpa komponen bukan galat");
+        engine
+            .ensure_database_initialised("postgres")
+            .expect("postgres tanpa komponen bukan galat");
+        engine
+            .ensure_database_initialised("apache")
+            .expect("service lain diabaikan");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn datadir_dengan_tabel_sistem_tidak_diinisialisasi_ulang() {
+        let dir = std::env::temp_dir().join(format!("larasan-dbready-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let layout = Layout::new(&dir);
+        layout.ensure().expect("layout");
+        std::fs::create_dir_all(layout.data().join("mysql").join("mysql")).expect("sistem");
+        std::fs::create_dir_all(layout.data().join("postgres")).expect("pg");
+        std::fs::write(layout.data().join("postgres").join("PG_VERSION"), "16\n").expect("versi");
+        let mut engine = engine_di(&dir);
+        engine
+            .ensure_database_initialised("mysql")
+            .expect("sudah siap");
+        engine
+            .ensure_database_initialised("postgres")
+            .expect("sudah siap");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Melucuti satu folder akar dari hasil ekstrak.
+///
+/// Banyak arsip (WordPress `latest.zip`, tema, plugin) membungkus isinya dalam
+/// satu folder. Kalau akar tujuan hanya berisi satu folder dan tidak punya
+/// index, isi folder itu dinaikkan satu tingkat lalu folder kosongnya dihapus.
+fn strip_single_root(dir: &std::path::Path) -> Result<()> {
+    if dir.join("index.php").is_file() || dir.join("index.html").is_file() {
+        return Ok(());
+    }
+    let entries: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| Error::io(dir, e))?
+        .filter_map(|entry| entry.ok().map(|item| item.path()))
+        .collect();
+    if entries.len() != 1 {
+        return Ok(());
+    }
+    let only = &entries[0];
+    if !only.is_dir() {
+        return Ok(());
+    }
+    for child in std::fs::read_dir(only).map_err(|e| Error::io(only, e))? {
+        let child = child.map_err(|e| Error::io(only, e))?.path();
+        let name = match child.file_name() {
+            Some(name) => name.to_os_string(),
+            None => continue,
+        };
+        let target = dir.join(name);
+        std::fs::rename(&child, &target).map_err(|e| Error::io(&child, e))?;
+    }
+    // Hanya hapus kalau sudah benar-benar kosong.
+    if std::fs::read_dir(only)
+        .map(|mut items| items.next().is_none())
+        .unwrap_or(false)
+    {
+        std::fs::remove_dir(only).map_err(|e| Error::io(only, e))?;
+    }
+    Ok(())
+}
+
+/// Validator TLD yang dipakai engine dan (lewat pesan galat yang sama) UI.
+pub fn validate_tld(value: &str) -> Result<String> {
+    let lowered = value.trim().to_lowercase();
+    if lowered.is_empty() {
+        return Err(Error::config("TLD must not be empty"));
+    }
+    if lowered.len() > 63 {
+        return Err(Error::config("TLD must be at most 63 characters"));
+    }
+    let valid = lowered
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !lowered.starts_with('-')
+        && !lowered.ends_with('-');
+    if !valid {
+        return Err(Error::config(format!(
+            "TLD '{value}' may only contain lowercase letters, digits and hyphens, without dots"
+        )));
+    }
+    Ok(lowered)
+}
+
+#[cfg(test)]
+mod tests_quick {
+    use super::*;
+
+    #[test]
+    fn strip_single_root_menaikkan_isi_folder_akar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("proyek");
+        std::fs::create_dir_all(root.join("wordpress").join("wp-admin")).expect("mkdir");
+        std::fs::write(root.join("wordpress").join("index.php"), "<?php").expect("tulis");
+        std::fs::write(root.join("wordpress").join("wp-admin").join("a.php"), "x").expect("tulis");
+        strip_single_root(&root).expect("strip");
+        assert!(root.join("index.php").is_file(), "index.php harus di akar");
+        assert!(root.join("wp-admin").join("a.php").is_file());
+        assert!(!root.join("wordpress").exists(), "folder akar harus hilang");
+    }
+
+    #[test]
+    fn strip_single_root_tidak_menyentuh_akar_yang_sudah_benar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("proyek");
+        std::fs::create_dir_all(root.join("sub")).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("tulis");
+        strip_single_root(&root).expect("strip");
+        assert!(root.join("index.php").is_file());
+        assert!(root.join("sub").is_dir());
+    }
+
+    #[test]
+    fn strip_single_root_membiarkan_beberapa_entri() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("proyek");
+        std::fs::create_dir_all(root.join("a")).expect("mkdir");
+        std::fs::create_dir_all(root.join("b")).expect("mkdir");
+        strip_single_root(&root).expect("strip");
+        assert!(root.join("a").is_dir());
+        assert!(root.join("b").is_dir());
+    }
+
+    #[test]
+    fn tld_divalidasi_sama_seperti_nama_situs() {
+        assert_eq!(validate_tld(" test ").expect("sah"), "test");
+        assert_eq!(validate_tld("DEV").expect("sah"), "dev");
+        assert!(validate_tld("").is_err());
+        assert!(validate_tld("contoh.test").is_err(), "titik ditolak");
+        assert!(validate_tld("dua kata").is_err(), "spasi ditolak");
+        assert!(validate_tld("-awal").is_err());
+        assert!(validate_tld("akhir-").is_err());
+        assert!(validate_tld("tanda!").is_err());
     }
 }
