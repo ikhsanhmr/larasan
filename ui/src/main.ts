@@ -336,15 +336,61 @@ function megabytes(bytes: number): string {
 
 // ---------------------------------------------------------------- dashboard
 
+// Kegagalan terakhir per service: pesan galat dan tiga baris log terakhir.
+// Baris yang gagal harus bisa menjelaskan dirinya sendiri, bukan hanya
+// mengandalkan banner di bawah jendela.
+const serviceFailures = new Map<string, { message: string; lines: string[] }>();
+
+async function lastLogLines(serviceId: string, count = 3): Promise<string[]> {
+  try {
+    const lines = await invoke<string[]>("tail_log", { service: serviceId, lines: count });
+    return Array.isArray(lines) ? lines.slice(-count) : [];
+  } catch {
+    // Log yang tidak terbaca bukan alasan menyembunyikan kegagalan.
+    return [];
+  }
+}
+
+// Alamat yang bisa dibuka peramban untuk web server; hanya Apache dan Nginx
+// yang melayani HTTP.
+function webAddress(service: ServiceStatus): { text: string; url: string } | null {
+  if (service.id !== "apache" && service.id !== "nginx") {
+    return null;
+  }
+  const port = Number(snapshot?.settings.http_port ?? 80);
+  return port === 80
+    ? { text: "localhost", url: "http://localhost" }
+    : { text: `localhost:${port}`, url: `http://localhost:${port}` };
+}
 function renderServices(services: ServiceStatus[]): void {
   const list = el<HTMLDivElement>("service-list");
-  const ports = el<HTMLDivElement>("port-list");
   list.innerHTML = "";
-  ports.innerHTML = "";
 
-  services.forEach((service, index) => {
+  services.forEach((service) => {
+    // Service yang sudah menyala lagi tidak lagi dihitung gagal: kegagalan
+    // lama hanya berlaku sampai keadaannya berubah.
+    if (service.running) {
+      serviceFailures.delete(service.id);
+    }
+    const failure = serviceFailures.get(service.id);
+    const state = service.running ? "running" : failure ? "failed" : "stopped";
+
     const row = document.createElement("div");
-    row.className = service.running ? "svc" : "svc svc-idle";
+    row.className = `svc svc-${state}`;
+    row.dataset.state = state;
+
+    // Warna hanya penguat: keadaan yang sama juga tertulis sebagai teks di
+    // baris ini, jadi titik hijau/merah bukan satu-satunya penanda.
+    const dot = document.createElement("span");
+    dot.className = "svc-dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.title =
+      state === "running"
+        ? `${service.display} is running`
+        : state === "failed"
+          ? `${service.display} failed to start`
+          : `${service.display} is stopped`;
+    row.appendChild(dot);
 
     const toggle = document.createElement("button");
     toggle.className = service.running ? "toggle on" : "toggle";
@@ -354,11 +400,23 @@ function renderServices(services: ServiceStatus[]): void {
     toggle.title = service.running ? `Stop ${service.display}` : `Start ${service.display}`;
     toggle.addEventListener("click", async () => {
       toggle.disabled = true;
+      const starting = !service.running;
       try {
         if (service.running) {
           await call("stop_service", { id: service.id });
+          serviceFailures.delete(service.id);
         } else {
           await call("start_service", { id: service.id });
+          serviceFailures.delete(service.id);
+        }
+      } catch (error) {
+        // Gagal menyalakan: simpan pesannya dan tiga baris log terakhir,
+        // supaya barisnya bisa menjelaskan diri sendiri tanpa membuka log.
+        if (starting) {
+          serviceFailures.set(service.id, {
+            message: String(error),
+            lines: await lastLogLines(service.id),
+          });
         }
       } finally {
         toggle.disabled = false;
@@ -378,44 +436,64 @@ function renderServices(services: ServiceStatus[]): void {
     row.appendChild(version);
 
     // Keadaan tidak boleh hanya dibawa oleh warna.
-    const state = document.createElement("span");
-    state.className = "svc-state";
-    state.textContent = service.running ? "running" : "stopped";
-    row.appendChild(state);
+    const stateText = document.createElement("span");
+    stateText.className = "svc-state";
+    stateText.textContent = state;
+    row.appendChild(stateText);
 
-    if (service.running && service.pid) {
-      const flag = document.createElement("span");
-      flag.className = "svc-flag";
-      flag.innerHTML = ICONS.lock;
-      flag.title = `Running as Administrator, PID ${service.pid}`;
-      row.appendChild(flag);
+    const ports = document.createElement("span");
+    ports.className = "svc-ports";
+    ports.textContent = service.ports.length ? service.ports.join(" / ") : "";
+    row.appendChild(ports);
+
+    const address = webAddress(service);
+    if (address) {
+      const open = document.createElement("button");
+      open.className = "link-btn svc-address";
+      open.textContent = address.text;
+      if (service.running) {
+        open.title = `Open ${address.url} in the browser`;
+        open.addEventListener("click", () => {
+          void call("open_url", { url: address.url }).catch(() => undefined);
+        });
+      } else {
+        open.disabled = true;
+        open.title = `Start ${service.display} to open ${address.url}`;
+      }
+      row.appendChild(open);
     }
+
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
+    row.appendChild(spacer);
+
+    // Jalan pintas ke log: jendela yang sama dengan menu Tools > Log, sudah
+    // terisi service ini dan 200 baris terakhir.
+    const log = document.createElement("button");
+    log.className = "link-btn svc-log";
+    log.textContent = "Log";
+    log.title = `Read the last 200 lines of the ${service.display} log`;
+    log.addEventListener("click", () => openLog(service.id));
+    row.appendChild(log);
+
     list.appendChild(row);
 
-    const portRow = document.createElement("div");
-    portRow.className = "port-row";
-    const value = document.createElement("span");
-    value.className = "port-value";
-    value.textContent = service.ports.length ? service.ports.join("/") : "-";
-    portRow.appendChild(value);
-    if (index === 0) {
-      // Tombol ini menulis ulang berkas vhost dan hosts, bukan sekadar
-      // memuat ulang tampilan: labelnya harus menyebut aksinya.
-      const sync = document.createElement("button");
-      sync.className = "link-btn";
-      sync.textContent = "Sync sites";
-      sync.title = "Write the vhost files for every site and update the hosts file";
-      sync.addEventListener("click", async () => {
-        sync.disabled = true;
-        try {
-          await runSyncSites();
-        } finally {
-          sync.disabled = false;
-        }
-      });
-      portRow.appendChild(sync);
+    if (failure) {
+      const box = document.createElement("div");
+      box.className = "svc-failure";
+      const text = document.createElement("p");
+      text.className = "svc-failure-text";
+      text.textContent = `${service.display} did not start: ${failure.message}`;
+      box.appendChild(text);
+      const pre = document.createElement("pre");
+      pre.className = "svc-failure-log";
+      pre.textContent = failure.lines.length
+        ? failure.lines.join("\n")
+        : "The log has no new lines. Open the full log for the reason.";
+      box.appendChild(pre);
+      box.appendChild(actionButton("Show full log", () => openLog(service.id)));
+      list.appendChild(box);
     }
-    ports.appendChild(portRow);
   });
 }
 
@@ -425,8 +503,12 @@ function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHei
   el("panel-title").textContent = title;
   const body = el<HTMLDivElement>("panel-body");
   body.innerHTML = "";
-  build(body);
+  // Ukuran panel kembali ke bawaan sebelum isinya dibangun; panel yang butuh
+  // lebih tinggi (Preferences) menambah kelasnya sendiri di dalam build().
   const panel = el("panel");
+  panel.classList.remove("panel-tall");
+  body.classList.remove("settings-body");
+  build(body);
   panel.classList.toggle("panel-auto", autoHeight);
   panel.classList.remove("hidden");
   syncBannerSpace();
@@ -700,26 +782,62 @@ const SETTINGS_FIELDS: FieldSpec[] = [
   { key: "backup_keep", label: "Keep backups", type: "number", validate: countError },
 ];
 
+// Satu bagian Preferences: judul, satu baris penjelasan, isian, lalu tombol
+// aksi bagian itu sendiri. Bagian dipisah garis tipis, bukan kotak, supaya
+// tiap kelompok terbaca sebagai satu hal dan tidak semua elemen berbobot sama.
+function settingsSection(body: HTMLDivElement, title: string, hint: string): HTMLElement {
+  const section = document.createElement("section");
+  section.className = "settings-section";
+  const heading = document.createElement("h3");
+  heading.className = "settings-title";
+  heading.textContent = title;
+  const note = document.createElement("p");
+  note.className = "settings-hint";
+  note.textContent = hint;
+  section.append(heading, note);
+  body.appendChild(section);
+  return section;
+}
+
+function sectionGrid(section: HTMLElement): HTMLDivElement {
+  const grid = document.createElement("div");
+  grid.className = "grid";
+  section.appendChild(grid);
+  return grid;
+}
+
+function sectionActions(section: HTMLElement): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className = "settings-actions";
+  section.appendChild(row);
+  return row;
+}
+
 function openSettings(): void {
   if (!snapshot) {
     return;
   }
   openPanel("Preferences", (body) => {
-    const grid = document.createElement("div");
-    grid.className = "grid";
-    body.appendChild(grid);
-
+    el("panel").classList.add("panel-tall");
+    // Kaki panel menempel di dasar: padding bawah badan panel dilepas supaya
+    // tidak ada baris isi yang menyembul di bawah tombol Save.
+    el("panel-body").classList.add("settings-body");
     const inputs = new Map<FieldKey, HTMLInputElement>();
     const errors = new Map<FieldKey, HTMLSpanElement>();
 
-    for (const spec of SETTINGS_FIELDS) {
+    const addField = (target: HTMLElement, spec: FieldSpec, hint?: string): void => {
+      // Label hanya memuat nama, isian dan galatnya. Penjelasan satu baris
+      // duduk di bawah label: kalau ikut di dalam label, tinggi selnya
+      // berubah dan isian di sebelahnya ikut melar.
+      const field = document.createElement("div");
+      field.className = "field";
       const wrap = document.createElement("label");
       wrap.appendChild(document.createTextNode(spec.label));
       const input = document.createElement("input");
       input.type = spec.type;
       input.value = String(snapshot?.settings[spec.key] ?? "");
       if (spec.type === "number") {
-        input.min = spec.key === "backup_keep" ? "1" : "1";
+        input.min = "1";
         input.max = spec.key === "backup_keep" ? "365" : "65535";
         input.step = "1";
         input.inputMode = "numeric";
@@ -730,10 +848,21 @@ function openSettings(): void {
       input.addEventListener("input", update);
       inputs.set(spec.key, input);
       errors.set(spec.key, error);
-      wrap.appendChild(input);
-      wrap.appendChild(error);
-      grid.appendChild(wrap);
-    }
+      wrap.append(input, error);
+      field.appendChild(wrap);
+      if (hint) {
+        const note = document.createElement("span");
+        note.className = "field-hint";
+        note.textContent = hint;
+        field.appendChild(note);
+      }
+      target.appendChild(field);
+    };
+
+    // --- Web server: TLD, jenis server, dan port HTTP/HTTPS.
+    const webSection = settingsSection(body, "Web server", "How Larasan serves your sites on this machine.");
+    const webGrid = sectionGrid(webSection);
+    addField(webGrid, SETTINGS_FIELDS[0], "Sites open as name.<tld>, for example blog.test.");
 
     const webWrap = document.createElement("label");
     webWrap.appendChild(document.createTextNode("Web server"));
@@ -750,67 +879,56 @@ function openSettings(): void {
     web.value = snapshot?.settings.web_server ?? "apache";
     web.addEventListener("change", update);
     webWrap.appendChild(web);
-    grid.appendChild(webWrap);
+    webGrid.appendChild(webWrap);
 
-    const themeWrap = document.createElement("label");
-    themeWrap.appendChild(document.createTextNode("Theme"));
-    const themeSelect = document.createElement("select");
-    for (const [value, label] of THEMES) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      themeSelect.appendChild(option);
-    }
-    themeSelect.value = snapshot?.settings.theme ?? "light";
-    themeWrap.appendChild(themeSelect);
-    grid.appendChild(themeWrap);
+    addField(webGrid, SETTINGS_FIELDS[1]);
+    addField(webGrid, SETTINGS_FIELDS[2]);
 
-    const autoWrap = document.createElement("label");
-    autoWrap.appendChild(document.createTextNode("Download updates automatically"));
-    const autoBox = document.createElement("input");
-    autoBox.type = "checkbox";
-    autoBox.checked = snapshot?.settings.auto_download_updates ?? true;
-    autoBox.addEventListener("change", update);
-    autoWrap.appendChild(autoBox);
-    grid.appendChild(autoWrap);
-    // Sisa PostgreSQL dari versi sebelumnya. Pembersihan yang sama berjalan
-    // sekali saat aplikasi dibuka; tombol ini untuk menjalankannya lagi dan
-    // melihat hasilnya sendiri.
-    const sisaHeading = document.createElement("h3");
-    sisaHeading.className = "help-heading";
-    sisaHeading.textContent = "Sisa PostgreSQL";
-    const sisaNote = document.createElement("p");
-    sisaNote.className = "panel-note";
-    sisaNote.textContent =
-      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
-    const sisaRow = document.createElement("div");
-    sisaRow.className = "setup-row";
-    const sisaStatus = document.createElement("span");
-    sisaStatus.className = "setup-state";
-    sisaStatus.setAttribute("role", "status");
-    const sisaButton = actionButton("Bersihkan sisa PostgreSQL", () => {
+    // Tombol ini menulis ulang berkas vhost dan hosts, bukan sekadar memuat
+    // ulang tampilan: labelnya harus menyebut aksinya.
+    const webActions = sectionActions(webSection);
+    const syncButton = actionButton("Sync sites", () => {
       void (async () => {
-        sisaButton.disabled = true;
-        sisaStatus.textContent = "Membersihkan...";
+        syncButton.disabled = true;
         try {
-          const report = await call<CleanupReport>("clean_postgres_remnants");
-          const catatan = report.notes.length > 0 ? ` ${report.notes.join(" ")}` : "";
-          sisaStatus.textContent = `${report.message}${catatan}`;
-          banner(report.message, report.removed ? "success" : "info");
-        } catch {
-          // call() sudah menampilkan galatnya di banner.
-          sisaStatus.textContent = "Gagal membersihkan sisa PostgreSQL.";
+          await runSyncSites();
         } finally {
-          sisaButton.disabled = false;
+          syncButton.disabled = false;
         }
       })();
     });
-    sisaRow.append(sisaButton, sisaStatus);
-    body.append(sisaHeading, sisaNote, sisaRow);
-    // Port yang dipakai program lain bisa dipindahkan dari panel ini tanpa
-    // menutup Preferences. Hanya port yang benar-benar dipakai yang berubah;
-    // port yang kosong dibiarkan. Service yang menyala tidak boleh dipindah,
-    // karena portnya memang sedang dipegang prosesnya sendiri.
+    syncButton.title = "Write the vhost files for every site and update the hosts file";
+    webActions.appendChild(syncButton);
+
+    // --- PHP: satu port, plus jalan pintas ke berkas dan ekstensinya.
+    const phpSection = settingsSection(body, "PHP", "The web server hands every PHP request to this port.");
+    const phpGrid = sectionGrid(phpSection);
+    addField(phpGrid, SETTINGS_FIELDS[4], "Leave it unless another program already uses it.");
+    const phpActions = sectionActions(phpSection);
+    const iniButton = actionButton("php.ini", openPhpIni);
+    iniButton.title = "Show the php.ini that Larasan uses";
+    const extButton = actionButton("Extensions", openExtensions);
+    extButton.title = "Turn PHP extensions on or off";
+    phpActions.append(iniButton, extButton);
+
+    // --- Database
+    const dbSection = settingsSection(body, "Database", "MariaDB keeps every site's database on this machine.");
+    const dbGrid = sectionGrid(dbSection);
+    addField(dbGrid, SETTINGS_FIELDS[3], "MariaDB listens on 127.0.0.1 only.");
+    const dbActions = sectionActions(dbSection);
+    const dbButton = actionButton("Open Database", openDatabase);
+    dbButton.title = "Show the databases, users and backups";
+    dbActions.appendChild(dbButton);
+
+    // --- Ports: port yang dipakai program lain bisa dipindahkan dari panel
+    // ini tanpa menutup Preferences. Hanya port yang benar-benar dipakai yang
+    // berubah; port yang kosong dibiarkan. Service yang menyala tidak boleh
+    // dipindah, karena portnya memang sedang dipegang prosesnya sendiri.
+    const portsSection = settingsSection(
+      body,
+      "Ports",
+      "If another program already uses one of these ports, let Larasan move it.",
+    );
     const portRow = document.createElement("div");
     portRow.className = "panel-actions full ports-row";
     const choosePorts = document.createElement("button");
@@ -822,7 +940,7 @@ function openSettings(): void {
     portsStatus.id = "ports-status";
     portsStatus.setAttribute("role", "status");
     portRow.append(choosePorts, portsStatus);
-    grid.appendChild(portRow);
+    portsSection.appendChild(portRow);
 
     const runningServices = (snapshot?.services ?? [])
       .filter((service) => service.running)
@@ -880,7 +998,96 @@ function openSettings(): void {
       })();
     });
 
-    const actions = panelActions(grid);
+    // --- Backups
+    const backupSection = settingsSection(
+      body,
+      "Backups",
+      "Every database backup Larasan makes stays in the data folder.",
+    );
+    const backupGrid = sectionGrid(backupSection);
+    addField(backupGrid, SETTINGS_FIELDS[5], "The oldest backup is removed when a new one would go over this number.");
+    const backupActions = sectionActions(backupSection);
+    const folderButton = actionButton("Open data folder", () => {
+      void call("open_path", { kind: "data" }).catch(() => undefined);
+    });
+    folderButton.title = "Open the folder that holds the backups";
+    backupActions.appendChild(folderButton);
+
+    // --- Updates
+    const updateSection = settingsSection(
+      body,
+      "Updates",
+      "Larasan can fetch a new version in the background and install it when you restart.",
+    );
+    const updateGrid = sectionGrid(updateSection);
+    const autoWrap = document.createElement("label");
+    autoWrap.appendChild(document.createTextNode("Download updates automatically"));
+    const autoBox = document.createElement("input");
+    autoBox.type = "checkbox";
+    autoBox.checked = snapshot?.settings.auto_download_updates ?? true;
+    autoBox.addEventListener("change", update);
+    autoWrap.appendChild(autoBox);
+    updateGrid.appendChild(autoWrap);
+    const updateActions = sectionActions(updateSection);
+    const checkButton = actionButton("Check for updates", () => el("btn-update").click());
+    checkButton.title = "Ask GitHub for the newest release";
+    updateActions.appendChild(checkButton);
+
+    // --- Appearance
+    const themeSection = settingsSection(body, "Appearance", "The colours of this window.");
+    const themeGrid = sectionGrid(themeSection);
+    const themeWrap = document.createElement("label");
+    themeWrap.appendChild(document.createTextNode("Theme"));
+    const themeSelect = document.createElement("select");
+    for (const [value, label] of THEMES) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      themeSelect.appendChild(option);
+    }
+    themeSelect.value = snapshot?.settings.theme ?? "light";
+    themeWrap.appendChild(themeSelect);
+    themeGrid.appendChild(themeWrap);
+
+    // --- Maintenance: sisa PostgreSQL dari versi sebelumnya. Pembersihan yang
+    // sama berjalan sekali saat aplikasi dibuka; tombol ini untuk menjalankannya
+    // lagi dan melihat hasilnya sendiri.
+    const careSection = settingsSection(body, "Maintenance", "Leftovers from earlier versions of Larasan.");
+    const sisaHeading = document.createElement("h3");
+    sisaHeading.className = "help-heading";
+    sisaHeading.textContent = "Sisa PostgreSQL";
+    const sisaNote = document.createElement("p");
+    sisaNote.className = "panel-note";
+    sisaNote.textContent =
+      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
+    const sisaRow = document.createElement("div");
+    sisaRow.className = "setup-row";
+    const sisaStatus = document.createElement("span");
+    sisaStatus.className = "setup-state";
+    sisaStatus.setAttribute("role", "status");
+    const sisaButton = actionButton("Bersihkan sisa PostgreSQL", () => {
+      void (async () => {
+        sisaButton.disabled = true;
+        sisaStatus.textContent = "Membersihkan...";
+        try {
+          const report = await call<CleanupReport>("clean_postgres_remnants");
+          const catatan = report.notes.length > 0 ? ` ${report.notes.join(" ")}` : "";
+          sisaStatus.textContent = `${report.message}${catatan}`;
+          banner(report.message, report.removed ? "success" : "info");
+        } catch {
+          // call() sudah menampilkan galatnya di banner.
+          sisaStatus.textContent = "Gagal membersihkan sisa PostgreSQL.";
+        } finally {
+          sisaButton.disabled = false;
+        }
+      })();
+    });
+    sisaRow.append(sisaButton, sisaStatus);
+    careSection.append(sisaHeading, sisaNote, sisaRow);
+
+    const actions = document.createElement("div");
+    actions.className = "panel-actions full settings-footer";
+    body.appendChild(actions);
     const status = document.createElement("span");
     status.className = "panel-note";
     const spacer = document.createElement("span");
@@ -2216,7 +2423,6 @@ function renderFatalError(message: string): void {
   snapshot = null;
   stopLogTimer();
   el("service-list").innerHTML = "";
-  el("port-list").innerHTML = "";
   el("toggle-label").textContent = "Start";
   const deadIcon = el("btn-toggle").querySelector(".ico");
   if (deadIcon) {
@@ -2366,6 +2572,20 @@ function wire(): void {
   el("btn-help").addEventListener("click", openHelp);
   el("btn-question").addEventListener("click", openAbout);
   el("btn-preferences").addEventListener("click", openSettings);
+
+  // Tombol Sync sites di kepala daftar service: menulis ulang vhost dan hosts.
+  const syncAll = el<HTMLButtonElement>("btn-sync");
+  syncAll.title = "Write the vhost files for every site and update the hosts file";
+  syncAll.addEventListener("click", () => {
+    void (async () => {
+      syncAll.disabled = true;
+      try {
+        await runSyncSites();
+      } finally {
+        syncAll.disabled = false;
+      }
+    })();
+  });
 
   for (const [id, action] of [
     ["win-min", "minimize"],

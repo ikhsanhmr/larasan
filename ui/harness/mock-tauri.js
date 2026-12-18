@@ -22,6 +22,7 @@
 //   cleannone=1             clean_postgres_remnants tidak menemukan sisa
 //   profilefail=1           start_profile melaporkan service yang gagal
 //   norun=1                 semua service berhenti (tombol pilih port hidup)
+//   startfail=1             start_service gagal (baris service menjelaskan diri)
 //   ports=free              choose_free_ports tidak memindahkan port apa pun
 //   portfail=1              choose_free_ports gagal
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
@@ -132,7 +133,12 @@
         }
         return snap;
       }
-      if (cmd === "service_status") return SNAPSHOT.services;
+      if (cmd === "service_status") {
+        if (PARAMS.get("norun") === "1") {
+          return SNAPSHOT.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
+        }
+        return SNAPSHOT.services;
+      }
       if (cmd === "sync_sites") return syncReport();
       if (cmd === "set_site_paused") return syncReport();
       if (cmd === "tail_log") {
@@ -179,6 +185,12 @@
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
         return { started: profile.services, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
       }
+      if (cmd === "start_service") {
+        if (PARAMS.get("startfail") === "1") throw "could not start apache: httpd.exe exited with code 1";
+        return null;
+      }
+      if (cmd === "stop_service") return null;
+      if (cmd === "open_url") return null;
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
         return NOBACKUPS ? [] : BACKUPS;
