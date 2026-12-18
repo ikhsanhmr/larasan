@@ -38,6 +38,14 @@ pub struct ServiceSpec {
     /// Service database: proses yang lambat siap tidak dibunuh saat timeout.
     #[serde(default)]
     pub never_kill_on_timeout: bool,
+    /// Nama berkas log, kalau berbeda dari id.
+    ///
+    /// Service dari Procfile memakai nama situs, supaya keluarannya masuk ke
+    /// log situs itu. Ini juga menghindari id berbentuk `situs:nama` dipakai
+    /// sebagai nama berkas: titik dua bukan karakter yang sah di nama berkas
+    /// Windows.
+    #[serde(default)]
+    pub log_name: Option<String>,
 }
 
 impl ServiceSpec {
@@ -58,11 +66,18 @@ impl ServiceSpec {
             ready_port: None,
             ready_timeout_secs: 20,
             never_kill_on_timeout: false,
+            log_name: None,
         }
     }
 
     pub fn arg(mut self, value: impl Into<String>) -> Self {
         self.args.push(value.into());
+        self
+    }
+
+    /// Menyimpan log service ini ke `logs/<nama>.log`, bukan ke id-nya.
+    pub fn log_name(mut self, value: impl Into<String>) -> Self {
+        self.log_name = Some(value.into());
         self
     }
 
@@ -89,6 +104,77 @@ impl ServiceSpec {
         self.env.push((key.into(), value.into()));
         self
     }
+}
+
+/// Apakah program ditulis sebagai nama saja (`node`, `sleep`), bukan path.
+///
+/// Hanya nama saja yang dicari di PATH. Program lain sudah menunjuk satu
+/// berkas tertentu, dan mencarinya di PATH akan menebak-nebak.
+fn nama_saja(program: &Path) -> bool {
+    let mut bagian = program.components();
+    matches!(bagian.next(), Some(std::path::Component::Normal(_))) && bagian.next().is_none()
+}
+
+/// Apakah berkas ini bisa dijalankan sebagai program.
+fn bisa_dijalankan(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
+/// Mencari program bernama saja di PATH.
+///
+/// `path_var` dan `pathext` diterima sebagai parameter supaya bisa diuji tanpa
+/// mengubah environment proses. Di Windows, PATHEXT dipakai seperti yang
+/// dilakukan Windows sendiri, jadi `node` menemukan `node.exe`.
+fn cari_di_path(
+    program: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+    pathext: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let path_var = path_var?;
+    let nama = program.to_string_lossy().to_string();
+    let mut calon: Vec<String> = vec![nama.clone()];
+    if cfg!(windows) && program.extension().is_none() {
+        if let Some(teks) = pathext {
+            for akhiran in teks.to_string_lossy().split(';') {
+                let akhiran = akhiran.trim().trim_start_matches('.');
+                if !akhiran.is_empty() {
+                    calon.push(format!("{nama}.{akhiran}"));
+                }
+            }
+        }
+    }
+    for dir in std::env::split_paths(path_var) {
+        // PATH di Windows kadang memuat tanda kutip di sekeliling folder.
+        let dir = PathBuf::from(dir.to_string_lossy().trim_matches('"'));
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for satu in &calon {
+            let jalur = dir.join(satu);
+            if bisa_dijalankan(&jalur) {
+                return Some(jalur);
+            }
+        }
+    }
+    None
+}
+
+/// `cari_di_path` dengan PATH dan PATHEXT proses ini.
+fn cari_program(program: &Path) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH");
+    let pathext = std::env::var_os("PATHEXT");
+    cari_di_path(program, path_var.as_deref(), pathext.as_deref())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -177,19 +263,52 @@ impl ServiceManager {
         self.specs.insert(spec.id.clone(), spec);
     }
 
-    /// Mengganti daftar spec tanpa melepas proses yang sedang berjalan.
+    /// Mengganti daftar spec, dan menghentikan lebih dulu proses yang spec-nya
+    /// akan hilang.
     ///
     /// `rebuild_specs()` dulu membuat `ServiceManager` baru, dan itu membuat
     /// aplikasi melupakan Child yang sedang dipegangnya sendiri. Sekarang peta
-    /// spec diganti di tempat; catatan proses hanya dibuang untuk service yang
-    /// memang sudah tidak ada.
-    pub fn replace_specs(&mut self, specs: Vec<ServiceSpec>) {
-        self.specs = specs
+    /// spec diganti di tempat.
+    ///
+    /// Proses yang spec-nya hilang (mis. situs terakhir yang memakai satu versi
+    /// PHP berganti versi) tidak boleh sekadar dilupakan: Child yang di-drop
+    /// tidak membunuh apa pun, jadi prosesnya tetap hidup, memegang portnya, dan
+    /// tidak terlihat di UI. Karena itu proses seperti itu dihentikan dengan
+    /// urutan yang sama seperti stop biasa. Kalau penghentiannya gagal, spec dan
+    /// catatannya dipertahankan supaya masalahnya tetap terlihat.
+    ///
+    /// Hasilnya catatan untuk banner dan log.
+    pub fn replace_specs(&mut self, specs: Vec<ServiceSpec>) -> Vec<String> {
+        let mut baru: BTreeMap<String, ServiceSpec> = specs
             .into_iter()
             .map(|spec| (spec.id.clone(), spec))
             .collect();
-        let ids: Vec<String> = self.specs.keys().cloned().collect();
-        self.running.retain(|id, _| ids.contains(id));
+        let hilang: Vec<String> = self
+            .running
+            .keys()
+            .filter(|id| !baru.contains_key(*id))
+            .cloned()
+            .collect();
+
+        let mut notes = Vec::new();
+        for id in hilang {
+            let alasan = "its configuration is gone".to_string();
+            match self.stop(&id) {
+                Ok(_) => notes.push(format!("stopped {id} because {alasan}")),
+                Err(err) => {
+                    notes.push(format!(
+                        "{id} is still running and could not be stopped: {err}"
+                    ));
+                    // Spec lama dipertahankan: tanpa spec, layanannya hilang
+                    // dari daftar padahal prosesnya masih hidup.
+                    if let Some(lama) = self.specs.get(&id) {
+                        baru.insert(id.clone(), lama.clone());
+                    }
+                }
+            }
+        }
+        self.specs = baru;
+        notes
     }
 
     pub fn register_all(&mut self, specs: Vec<ServiceSpec>) {
@@ -256,11 +375,19 @@ impl ServiceManager {
             let _ = std::fs::remove_file(&rotated);
             let _ = std::fs::rename(&path, &rotated);
         }
-        OpenOptions::new()
+        // Log service memuat keluaran proses luar apa adanya (Apache, PHP,
+        // proses Procfile situs), dan keluaran itu bisa memuat apa saja.
+        // Izinnya dibatasi seperti berkas sandi saat berkas dibuat.
+        let baru = !path.exists();
+        let berkas = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-            .map_err(|e| Error::io(&path, e))
+            .map_err(|e| Error::io(&path, e))?;
+        if baru {
+            crate::secret::restrict_acl(&path)?;
+        }
+        Ok(berkas)
     }
 
     pub fn start(&mut self, id: &str) -> Result<ServiceStatus> {
@@ -313,22 +440,38 @@ impl ServiceManager {
             }
         }
 
-        if !spec.program.exists() {
+        // Perintah Procfile lazim ditulis dengan nama program (`web: node
+        // server.js`), jadi nama saja dicari di PATH. Program lain sudah
+        // berupa path dan dipakai apa adanya.
+        let program = if nama_saja(&spec.program) {
+            match cari_program(&spec.program) {
+                Some(jalur) => jalur,
+                None => {
+                    return Err(Error::process(format!(
+                        "{} was not found in PATH. Write the full path to the program in the Procfile, for example: web: C:\\laragon\\bin\\nodejs\\node.exe server.js",
+                        spec.program.display()
+                    )))
+                }
+            }
+        } else if spec.program.exists() {
+            spec.program.clone()
+        } else {
             return Err(Error::process(format!(
                 "program for {} was not found at {}. Install the component with Quick Add first",
                 spec.display,
                 spec.program.display()
             )));
-        }
+        };
 
         std::fs::create_dir_all(&spec.cwd).map_err(|e| Error::io(&spec.cwd, e))?;
 
-        let log = self.open_log(id)?;
+        let nama_log = spec.log_name.clone().unwrap_or_else(|| id.to_string());
+        let log = self.open_log(&nama_log)?;
         let log_err = log
             .try_clone()
-            .map_err(|e| Error::io(self.log_path(id), e))?;
+            .map_err(|e| Error::io(self.log_path(&nama_log), e))?;
 
-        let mut command = Command::new(&spec.program);
+        let mut command = Command::new(&program);
         command
             .args(&spec.args)
             .current_dir(&spec.cwd)
@@ -344,7 +487,7 @@ impl ServiceManager {
             Error::process(format!(
                 "{} could not be started ({}): {e}",
                 spec.display,
-                spec.program.display()
+                program.display()
             ))
         })?;
 
@@ -674,6 +817,178 @@ mod tests {
             .arg("ping -n 30 127.0.0.1 > NUL")
     }
 
+    /// Berkas yang bisa dijalankan di folder uji.
+    fn program_uji(dir: &Path, nama: &str) -> PathBuf {
+        let path = dir.join(nama);
+        std::fs::write(&path, "").expect("program");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        }
+        path
+    }
+
+    #[test]
+    fn nama_saja_dibedakan_dari_path() {
+        assert!(nama_saja(Path::new("node")));
+        assert!(nama_saja(Path::new("node.exe")));
+        assert!(!nama_saja(Path::new("/usr/bin/node")));
+        assert!(!nama_saja(Path::new("bin/node")));
+        assert!(!nama_saja(Path::new("./node")));
+    }
+
+    #[test]
+    fn program_dicari_di_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = program_uji(dir.path(), "node");
+        let path_var = std::ffi::OsString::from(dir.path().to_string_lossy().to_string());
+        let ketemu = cari_di_path(Path::new("node"), Some(path_var.as_os_str()), None);
+        let jalur = ketemu.expect("program harus ditemukan di PATH");
+        // Lewat testutil: Windows bisa memberi nama pendek 8.3 atau bentuk
+        // kanonik yang berbeda untuk folder yang sama.
+        assert!(
+            crate::testutil::sama_path(&jalur, &program),
+            "yang ditemukan harus berkas yang sama: {} vs {}",
+            jalur.display(),
+            program.display()
+        );
+
+        // Folder lain di PATH tidak menghalangi pencarian di folder berikutnya.
+        let kosong = tempfile::tempdir().expect("tempdir");
+        let dua = std::env::join_paths([kosong.path(), dir.path()]).expect("gabung");
+        let ketemu = cari_di_path(Path::new("node"), Some(&dua), None);
+        let jalur = ketemu.expect("program harus ditemukan di PATH");
+        // Lewat testutil: Windows bisa memberi nama pendek 8.3 atau bentuk
+        // kanonik yang berbeda untuk folder yang sama.
+        assert!(
+            crate::testutil::sama_path(&jalur, &program),
+            "yang ditemukan harus berkas yang sama: {} vs {}",
+            jalur.display(),
+            program.display()
+        );
+
+        // Nama yang tidak ada di PATH tidak ditemukan.
+        assert!(cari_di_path(
+            Path::new("program-yang-tidak-ada"),
+            Some(path_var.as_os_str()),
+            None
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn pathext_dipakai_untuk_nama_tanpa_akhiran() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = program_uji(dir.path(), "node.exe");
+        let path_var = std::ffi::OsString::from(dir.path().to_string_lossy().to_string());
+        let pathext = std::ffi::OsString::from(".COM;.EXE;.BAT;.CMD");
+        let ketemu = cari_di_path(
+            Path::new("node"),
+            Some(path_var.as_os_str()),
+            Some(pathext.as_os_str()),
+        );
+        if cfg!(windows) {
+            let jalur = ketemu.expect("nama tanpa akhiran harus ditemukan lewat PATHEXT");
+            // Huruf besar/kecil tidak dibandingkan: Windows mengembalikan nama
+            // seperti yang ada di disk, dan nama berkas di sana tidak peduli
+            // huruf besar/kecil.
+            assert!(
+                jalur.is_file(),
+                "yang dikembalikan harus berkas yang ada: {}",
+                jalur.display()
+            );
+            assert!(
+                crate::testutil::sama_path(&jalur, &exe),
+                "harus node.exe yang dibuat tes: {} vs {}",
+                jalur.display(),
+                exe.display()
+            );
+            let nama = jalur
+                .file_name()
+                .map(|nama| nama.to_string_lossy().to_string())
+                .unwrap_or_default();
+            assert!(
+                nama.eq_ignore_ascii_case("node.exe"),
+                "akhiran PATHEXT harus dipakai: {nama}"
+            );
+        } else {
+            // Di Linux PATHEXT bukan aturan sistem, jadi nama dicari apa adanya.
+            assert!(ketemu.is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_service_hanya_bisa_dibaca_pemiliknya() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+        manager.start("uji").expect("start");
+        manager.stop_all();
+        let log_path = layout.logs().join("uji.log");
+        let mode = std::fs::metadata(&log_path)
+            .expect("log")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "log service hanya boleh dibaca pemiliknya, mode: {mode:o}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn perintah_dengan_nama_saja_benar_benar_berjalan() {
+        // P1: `web: sleep 40` bentuk yang lazim, dan harus jalan tanpa path.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(
+            ServiceSpec::new("procfile-uji", "procfile uji", "sleep", layout.root())
+                .arg("40")
+                .log_name("procfile-uji"),
+        );
+        let status = manager
+            .start("procfile-uji")
+            .expect("start dengan nama saja");
+        assert!(status.running, "detail: {}", status.detail);
+        manager.stop_all();
+    }
+
+    #[test]
+    fn nama_yang_tidak_ada_di_path_pesan_menyebut_path_lengkap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(ServiceSpec::new(
+            "procfile-hilang",
+            "procfile hilang",
+            "program-yang-tidak-ada-di-path",
+            layout.root(),
+        ));
+        let pesan = manager
+            .start("procfile-hilang")
+            .expect_err("harus ditolak")
+            .to_string();
+        assert!(pesan.contains("was not found in PATH"), "{pesan}");
+        assert!(
+            pesan.contains("full path"),
+            "pesan harus memberi contoh path lengkap: {pesan}"
+        );
+        assert!(
+            !pesan.contains("Quick Add"),
+            "komponen bukan penyebabnya: {pesan}"
+        );
+    }
+
     #[test]
     fn start_dan_stop_mengubah_status() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -764,16 +1079,80 @@ mod tests {
     }
 
     #[test]
-    fn replace_specs_membuang_catatan_untuk_service_yang_hilang() {
+    fn replace_specs_menghentikan_proses_yang_spec_nya_hilang() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
         layout.ensure().expect("ensure");
         let mut manager = ServiceManager::new(layout.clone());
         manager.register(sleeper("uji", &layout));
         manager.start("uji").expect("start");
+        let pid = manager.running.get("uji").map(|running| running.child.id());
 
-        manager.replace_specs(Vec::new());
-        assert!(!manager.is_running("uji"));
+        // Spec hilang (mis. situs terakhir yang memakai versi ini berganti
+        // versi): prosesnya harus benar-benar dihentikan, bukan dilupakan.
+        let notes = manager.replace_specs(Vec::new());
+        assert!(
+            notes.iter().any(|note| note.contains("stopped uji")),
+            "penghentian harus dicatat: {notes:?}"
+        );
+        assert!(
+            !manager.is_running("uji"),
+            "proses harus benar-benar berhenti"
+        );
+        if let Some(pid) = pid {
+            assert!(
+                !crate::platform::pid_alive(pid),
+                "proses {pid} masih hidup sesudah spec-nya dibuang"
+            );
+        }
+        manager.stop_all();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn port_proses_yang_spec_nya_hilang_bisa_diikat_lagi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+
+        // Port bebas yang benar-benar dipegang proses lain, seperti php-cgi
+        // versi yang tidak dipakai lagi.
+        let port = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port");
+            listener.local_addr().expect("alamat").port()
+        };
+        let skrip = format!(
+            "import socket,time\ns=socket.socket()\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\ns.bind(('127.0.0.1',{port}))\ns.listen(1)\ntime.sleep(30)"
+        );
+        // Jalur absolut: ServiceSpec menolak program yang tidak ada di disk.
+        let python = ["/usr/bin/python3", "/usr/local/bin/python3", "/bin/python3"]
+            .iter()
+            .find(|jalur| std::path::Path::new(jalur).is_file())
+            .copied()
+            .unwrap_or("python3");
+        manager.register(
+            ServiceSpec::new("php-8.2.20", "PHP 8.2.20", python, layout.root())
+                .arg("-c")
+                .arg(skrip)
+                .port(port)
+                .ready_port(port, 10),
+        );
+        manager.start("php-8.2.20").expect("start");
+        assert!(
+            crate::ports::is_listening(port),
+            "proses uji harus benar-benar memegang port {port}"
+        );
+
+        let notes = manager.replace_specs(Vec::new());
+        assert!(
+            notes.iter().any(|note| note.contains("stopped php-8.2.20")),
+            "penghentian harus dicatat: {notes:?}"
+        );
+        assert!(
+            crate::ports::wait_until_free(port, std::time::Duration::from_secs(10)),
+            "port {port} harus bebas lagi sesudah prosesnya dihentikan"
+        );
         manager.stop_all();
     }
 

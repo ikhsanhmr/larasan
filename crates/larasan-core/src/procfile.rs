@@ -20,6 +20,12 @@ pub fn parse(text: &str) -> Result<Vec<ProcfileEntry>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        if tanpa_nama(line) {
+            return Err(Error::config(format!(
+                "Procfile line {} has no service name. Write it as 'name: command', for example 'web: {line}'",
+                index + 1
+            )));
+        }
         let (name, command) = line.split_once(':').ok_or_else(|| {
             Error::config(format!(
                 "Procfile line {} is not in the form 'name: command'",
@@ -36,7 +42,12 @@ pub fn parse(text: &str) -> Result<Vec<ProcfileEntry>> {
         }
         validate_service_name(name)
             .map_err(|err| Error::config(format!("Procfile line {}: {err}", index + 1)))?;
-        if entries.iter().any(|e: &ProcfileEntry| e.name == name) {
+        // Nama berkas di Windows tidak peduli huruf besar/kecil, jadi dua
+        // layanan "Web" dan "web" akan memakai berkas log dan pid yang sama.
+        if entries
+            .iter()
+            .any(|e: &ProcfileEntry| e.name.eq_ignore_ascii_case(name))
+        {
             return Err(Error::config(format!(
                 "Procfile has a duplicate service name: {name}"
             )));
@@ -47,6 +58,26 @@ pub fn parse(text: &str) -> Result<Vec<ProcfileEntry>> {
         });
     }
     Ok(entries)
+}
+
+/// Apakah baris ini lupa menulis nama layanan.
+///
+/// `C:\php\php.exe -S localhost:8000` tidak punya nama. Tanpa pemeriksaan
+/// ini baris itu terbaca sebagai layanan bernama "C" dengan perintah
+/// `\php\php.exe -S localhost:8000`, dan galat yang muncul tidak menjelaskan
+/// salah tulisnya.
+fn tanpa_nama(line: &str) -> bool {
+    let Some((depan, belakang)) = line.split_once(':') else {
+        return false;
+    };
+    let depan = depan.trim();
+    if depan.contains('/') || depan.contains('\\') {
+        return true;
+    }
+    // Huruf drive Windows: satu huruf, titik dua, lalu pemisah path.
+    depan.len() == 1
+        && depan.chars().all(|huruf| huruf.is_ascii_alphabetic())
+        && belakang.starts_with('\\')
 }
 
 /// Nama service dari `Procfile` dipakai sebagai id service dan bagian nama
@@ -151,6 +182,30 @@ mod tests {
         assert_eq!(entries[0].name, "web");
         assert_eq!(entries[0].command, "node server.js");
         assert_eq!(entries[1].command, "php artisan queue:work");
+    }
+
+    #[test]
+    fn nama_ganda_tanpa_peduli_huruf_besar_kecil_ditolak() {
+        // Windows tidak membedakan huruf besar/kecil di nama berkas, jadi
+        // "Web" dan "web" akan memakai berkas log dan pid yang sama.
+        let pesan = parse("Web: node a.js\nweb: node b.js\n")
+            .expect_err("harus ditolak")
+            .to_string();
+        assert!(pesan.contains("duplicate service name"), "{pesan}");
+    }
+
+    #[test]
+    fn baris_tanpa_nama_layanan_ditolak_dengan_jelas() {
+        // Tanpa pemeriksaan ini baris tersebut menjadi layanan bernama "C".
+        let pesan = parse("C:\\php\\php.exe -S localhost:8000\n")
+            .expect_err("harus ditolak")
+            .to_string();
+        assert!(pesan.contains("has no service name"), "{pesan}");
+        assert!(pesan.contains("name: command"), "{pesan}");
+
+        // Perintah yang memang memuat path tetap diterima.
+        let entries = parse("web: C:\\php\\php.exe -S localhost:8000\n").expect("baris sah");
+        assert_eq!(entries[0].name, "web");
     }
 
     #[test]
