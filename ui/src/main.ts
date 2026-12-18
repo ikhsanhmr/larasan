@@ -59,7 +59,7 @@ type SyncReport = {
   hosts_changed: boolean;
   skipped_folders?: string[];
   reloaded?: "apache" | "nginx" | null;
-  reload_skipped?: "not-running" | "not-installed" | null;
+  reload_skipped?: "not-running" | "not-installed" | "unchanged" | null;
 };
 type Extension = { name: string; enabled: boolean };
 
@@ -160,7 +160,7 @@ function clearBanner(): void {
 
 // Folder www yang tidak bisa ditulis pada sync terakhir, ditampilkan lagi di
 // panel Sites.
-let lastSkippedFolders: string[] = [];
+let lastSkippedFolders: string[] | null = null;
 
 function webServerLabel(id: string | null | undefined): string {
   if (id === "nginx") {
@@ -170,6 +170,16 @@ function webServerLabel(id: string | null | undefined): string {
     return "Apache";
   }
   return "The web server";
+}
+
+function webServerName(id: string | null | undefined): string {
+  if (id === "nginx") {
+    return "Nginx";
+  }
+  if (id === "apache") {
+    return "Apache";
+  }
+  return "the web server";
 }
 
 // Satu kalimat yang menyebut apa yang benar-benar terjadi: berkas ditulis,
@@ -183,12 +193,18 @@ function syncReportText(report: SyncReport): string {
 
   let text: string;
   if (reloaded !== null) {
-    text = `${files}, ${hosts}, ${webServerLabel(reloaded)} reloaded`;
+    // Apache dihentikan lalu dinyalakan ulang (stop+start), bukan reload:
+    // semua koneksi putus dan PID berubah. Nginx memang memakai -s reload.
+    const verb = reloaded === "nginx" ? "reloaded" : "restarted";
+    text = `${files}, ${hosts}, ${webServerLabel(reloaded)} ${verb}`;
   } else if (reloadSkipped === "not-running") {
     const server = webServerLabel(snapshot?.settings.web_server ?? null);
     text = `${files}, ${hosts}. ${server} is not running, so the change applies the next time it starts`;
   } else if (reloadSkipped === "not-installed") {
     text = `${files}. No web server is installed yet, so nothing was reloaded`;
+  } else if (reloadSkipped === "unchanged") {
+    const server = webServerName(snapshot?.settings.web_server ?? null);
+    text = `${files}, ${hosts}. No site configuration changed, so ${server} was left running`;
   } else {
     text = `${files}, ${hosts}`;
   }
@@ -209,6 +225,17 @@ function syncReportDetail(report: SyncReport): string {
 function showSyncReport(report: SyncReport, prefix = ""): void {
   lastSkippedFolders = report.skipped_folders ?? [];
   banner(`${prefix}${syncReportText(report)}`, "success", syncReportDetail(report));
+}
+
+// Dipakai tombol Sync sites di dashboard dan tombol di panel Sites, supaya
+// keduanya melaporkan hal yang sama.
+async function runSyncSites(): Promise<void> {
+  try {
+    showSyncReport(await call<SyncReport>("sync_sites"));
+  } catch {
+    // Galat dari engine ditampilkan apa adanya oleh call().
+  }
+  await refresh();
 }
 
 // ---------------------------------------------------------------- helpers
@@ -324,14 +351,10 @@ function renderServices(services: ServiceStatus[]): void {
       sync.addEventListener("click", async () => {
         sync.disabled = true;
         try {
-          const report = await call<SyncReport>("sync_sites");
-          showSyncReport(report);
-        } catch {
-          // Galat dari engine ditampilkan apa adanya oleh call().
+          await runSyncSites();
         } finally {
           sync.disabled = false;
         }
-        await refresh();
       });
       portRow.appendChild(sync);
     }
@@ -1575,7 +1598,31 @@ function openSites(): void {
       list.appendChild(row);
     }
     body.appendChild(list);
-    if (lastSkippedFolders.length > 0) {
+    if (lastSkippedFolders === null) {
+      // Belum ada sync pada sesi ini. Daftar folder terlewat tidak ditebak;
+      // pengguna bisa menjalankan sync dari sini tanpa membuka dashboard.
+      const note = document.createElement("p");
+      note.className = "panel-note";
+      note.textContent = "Larasan writes one vhost per folder in www. Folders without an index file are skipped; run Sync sites to see which ones.";
+      const row = document.createElement("div");
+      row.className = "panel-actions";
+      const run = document.createElement("button");
+      run.className = "link-btn panel-btn";
+      run.textContent = "Sync sites now";
+      run.addEventListener("click", () => {
+        void (async () => {
+          run.disabled = true;
+          try {
+            await runSyncSites();
+          } finally {
+            run.disabled = false;
+          }
+          openSites();
+        })();
+      });
+      row.appendChild(run);
+      body.append(note, row);
+    } else if (lastSkippedFolders.length > 0) {
       const note = document.createElement("p");
       note.className = "panel-note";
       note.textContent = `Skipped in the last sync: ${lastSkippedFolders.join(", ")}. A folder needs an index file (index.php or index.html) to become a site.`;
