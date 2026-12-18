@@ -317,7 +317,7 @@ const openPath = async (doc, labels) => {
   const syncBanner = async (query) => {
     const frameNode = await frame(query);
     const doc = frameNode.contentWindow.document;
-    const button = [...doc.querySelectorAll("#port-list .link-btn")].find((node) => node.textContent === "Sync sites");
+    const button = doc.getElementById("btn-sync");
     button.click();
     await wait(450);
     const node = doc.getElementById("banner");
@@ -458,7 +458,7 @@ const openPath = async (doc, labels) => {
   portFailFrame.remove();
 
   // ---- B-26: tombol Restore di panel Database
-  click("btn-database");
+  await openPath(document, ["Tools", "Database..."]);
   await wait(450);
   const dbSelect = document.querySelector("#panel-body select");
   ok("Database: daftar backup dari manifest tampil",
@@ -502,7 +502,7 @@ const openPath = async (doc, labels) => {
 
   const restoreFailFrame = await frame("restorefail=1");
   const rfDoc = restoreFailFrame.contentWindow.document;
-  rfDoc.getElementById("btn-database").click();
+  await openPath(rfDoc, ["Tools", "Database..."]);
   await wait(500);
   [...rfDoc.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Restore...").click();
   await wait(250);
@@ -517,7 +517,7 @@ const openPath = async (doc, labels) => {
 
   const noListFrame = await frame("nolist=1");
   const nlDoc = noListFrame.contentWindow.document;
-  nlDoc.getElementById("btn-database").click();
+  await openPath(nlDoc, ["Tools", "Database..."]);
   await wait(500);
   const nlText = [...nlDoc.querySelectorAll("#panel-body .panel-note")].map((n) => n.textContent).join(" | ");
   const nlButton = [...nlDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
@@ -527,7 +527,7 @@ const openPath = async (doc, labels) => {
 
   const emptyFrame = await frame("nobackups=1");
   const emptyDoc = emptyFrame.contentWindow.document;
-  emptyDoc.getElementById("btn-database").click();
+  await openPath(emptyDoc, ["Tools", "Database..."]);
   await wait(500);
   const emptyText = [...emptyDoc.querySelectorAll("#panel-body .panel-note")].map((n) => n.textContent).join(" | ");
   const emptyButton = [...emptyDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
@@ -634,6 +634,403 @@ const openPath = async (doc, labels) => {
   }
   sslFrame.remove();
 
+  // ---- Perombakan UI tahap 1: header, baris service, bagian Preferences ----
+  // Header: tidak ada ikon yang tidak bisa ditebak. Help dan About memakai
+  // teks; ikon lain punya tooltip dan aria-label yang menyebut aksinya.
+  const labelOf = (id) => {
+    const node = document.getElementById(id);
+    return { text: node.textContent.trim(), title: node.getAttribute("title") || "", aria: node.getAttribute("aria-label") || "" };
+  };
+  const help = labelOf("btn-help");
+  const about = labelOf("btn-question");
+  const prefsBtn = labelOf("btn-preferences");
+  const updBtn = labelOf("btn-update");
+  ok("header: Help dan About berupa teks, bukan ikon tunggal",
+    help.text === "Help" && about.text === "About",
+    help.text + " / " + about.text);
+  ok("header: setiap tombol punya tooltip dan aria-label yang menyebut aksinya",
+    [help, about, prefsBtn, updBtn].every((b) => b.title.length > 3 && b.aria.length > 3) &&
+      /help/i.test(help.aria) && /about/i.test(about.aria) &&
+      /preferences/i.test(prefsBtn.aria) && /update/i.test(updBtn.aria),
+    [help, about, prefsBtn, updBtn].map((b) => b.aria + "|" + b.title.slice(0, 22)).join(" ; "));
+
+  // Baris service: titik keadaan, alamat yang bisa diklik, dan tautan log.
+  const rows = [...document.querySelectorAll("#service-list .svc")];
+  const runningRow = rows.find((r) => r.dataset.state === "running");
+  const stoppedRow = rows.find((r) => r.dataset.state === "stopped");
+  const dotOf = (row) => (row ? getComputedStyle(row.querySelector(".svc-dot")).backgroundColor : "");
+  ok("service: titik keadaan menyala dan berhenti berbeda warna",
+    !!runningRow && !!stoppedRow && rows.every((r) => r.querySelector(".svc-dot")) &&
+      dotOf(runningRow) !== dotOf(stoppedRow),
+    dotOf(runningRow) + " vs " + dotOf(stoppedRow));
+  const apacheRow = rows.find((r) => r.textContent.includes("Apache"));
+  const addr = apacheRow ? apacheRow.querySelector(".svc-address") : null;
+  ok("service: Apache punya alamat yang bisa diklik",
+    !!addr && addr.textContent === "localhost" && !addr.disabled,
+    addr ? addr.textContent : "tidak ada alamat");
+  if (addr) {
+    addr.click();
+    await wait(200);
+  }
+  const opened = window.__CALLS__.filter((c) => c.cmd === "open_url").pop();
+  ok("service: klik alamat membuka peramban", !!opened && opened.args.url === "http://localhost",
+    JSON.stringify(opened && opened.args));
+
+  const logLink = apacheRow ? [...apacheRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "View log") : null;
+  if (logLink) {
+    logLink.click();
+    await wait(450);
+  }
+  const tailCall = window.__CALLS__.filter((c) => c.cmd === "tail_log").pop();
+  ok("service: tautan View log membuka log service itu, 200 baris, dengan tombol muat ulang",
+    !!logLink && document.getElementById("panel-title").textContent === "Log" &&
+      !!document.querySelector("#panel-body pre") && !!tailCall &&
+      tailCall.args.service === "apache" && tailCall.args.lines === 200 &&
+      [...document.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Refresh"),
+    tailCall ? JSON.stringify(tailCall.args) : "tidak ada panggilan tail_log");
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Service yang gagal menyala: barisnya sendiri yang menjelaskan, lengkap
+  // dengan tiga baris log terakhir, bukan hanya banner di bawah jendela.
+  const s1Frame = await frame("startfail=1&norun=1");
+  const s1Doc = s1Frame.contentWindow.document;
+  const s1Toggle = [...s1Doc.querySelectorAll("#service-list .svc")]
+    .find((r) => r.textContent.includes("Apache"))
+    .querySelector(".toggle");
+  s1Toggle.click();
+  await wait(900);
+  const s1Box = s1Doc.querySelector("#service-list .svc-failure");
+  const s1Lines = s1Box
+    ? s1Box.querySelector(".svc-failure-log").textContent.trim().split("\n").filter(Boolean)
+    : [];
+  const s1Row = [...s1Doc.querySelectorAll("#service-list .svc")].find((r) => r.textContent.includes("Apache"));
+  ok("service: yang gagal menyala ditandai gagal dan menjelaskan dirinya di barisnya",
+    !!s1Box && s1Row.dataset.state === "failed" &&
+      s1Box.textContent.includes("did not start") && s1Lines.length >= 1 && s1Lines.length <= 3,
+    s1Box ? s1Lines.length + " baris log: " + s1Box.textContent.slice(0, 90) : "tidak ada kotak galat");
+  ok("service: baris gagal menyediakan jalan ke log penuh",
+    !!s1Box && [...s1Box.querySelectorAll(".link-btn")].some((b) => b.textContent === "Show full log"),
+    s1Box ? s1Box.querySelector(".link-btn").textContent : "tidak ada");
+  s1Frame.remove();
+
+  // Preferences: bagian bernama, penjelasan satu baris, dan aksi per bagian.
+  click("btn-preferences");
+  await wait(320);
+  const titles = [...document.querySelectorAll("#panel-body .settings-title")].map((n) => n.textContent);
+  ok("Preferences: bagian bernama, bukan satu daftar datar",
+    ["Web server", "PHP", "Database", "Ports", "Backups", "Updates", "Appearance", "Maintenance"]
+      .every((t) => titles.includes(t)),
+    titles.join(", "));
+  const hintFor = (label) => {
+    const field = [...document.querySelectorAll("#panel-body .field")]
+      .find((n) => (n.querySelector("label")?.textContent || "").startsWith(label));
+    const hint = field ? field.querySelector(".field-hint") : null;
+    return hint ? hint.textContent : "";
+  };
+  ok("Preferences: TLD, Port PHP FastCGI dan Keep backups punya penjelasan satu baris",
+    hintFor("TLD").length > 10 && hintFor("Port PHP FastCGI").length > 10 && hintFor("Keep backups").length > 10,
+    [hintFor("TLD"), hintFor("Port PHP FastCGI"), hintFor("Keep backups")].map((t) => t.slice(0, 26)).join(" | "));
+  const sections = [...document.querySelectorAll("#panel-body .settings-section")].map((s) => [
+    s.querySelector(".settings-title").textContent,
+    [...s.querySelectorAll(".settings-actions .link-btn")].map((b) => b.textContent).join("+"),
+  ]);
+  const hasAction = (title, label) => sections.some(([t, a]) => t === title && a.includes(label));
+  ok("Preferences: tiap bagian yang punya aksi menampilkan tombolnya sendiri",
+    hasAction("Web server", "Sync sites") && hasAction("PHP", "php.ini") && hasAction("PHP", "Extensions") &&
+      hasAction("Database", "Open Database") && hasAction("Backups", "Open data folder") &&
+      hasAction("Updates", "Check for updates"),
+    sections.map(([t, a]) => t + ":" + (a || "-")).join(" | "));
+  const footer = [...document.querySelectorAll("#panel-body .settings-footer .link-btn")].map((b) => b.textContent);
+  ok("Preferences: Save dan Cancel tetap di kaki panel", footer.join(",") === "Save,Cancel", footer.join(","));
+
+  const checkUpdates = [...document.querySelectorAll("#panel-body .settings-section")]
+    .find((s) => s.querySelector(".settings-title").textContent === "Updates")
+    .querySelector(".settings-actions .link-btn");
+  checkUpdates.click();
+  await wait(350);
+  ok("Preferences: Check for updates membuka popover pembaruan",
+    !document.getElementById("update-popover").classList.contains("hidden"),
+    document.getElementById("update-popover").className);
+  document.getElementById("update-popover").classList.add("hidden");
+  document.getElementById("panel-close").click();
+  await wait(120);
+
+  // ---- Tahap 2: daftar situs, dialog Situs baru, panduan pertama kali ----
+  const s2Rows = [...document.querySelectorAll("#site-list .site-row")];
+  ok("situs: satu baris per situs dengan nama, alamat, folder, PHP dan HTTPS",
+    s2Rows.length === 2 && s2Rows.every((row) =>
+      row.querySelector(".site-name") && row.querySelector(".site-address") &&
+      row.querySelector(".site-folder") && row.querySelector(".site-php") && row.querySelector(".site-https")),
+    s2Rows.length + " baris");
+  ok("situs: ringkasan menyebut jumlah situs dan layanan yang berjalan",
+    /^2 sites · \d+ of \d+ services running/.test(document.getElementById("page-summary").textContent),
+    document.getElementById("page-summary").textContent);
+  ok("situs: tiap baris punya tombol peramban dan folder",
+    s2Rows.every((row) => row.querySelectorAll(".site-actions .site-icon").length === 2),
+    s2Rows.map((row) => row.querySelectorAll(".site-actions .site-icon").length).join(","));
+
+  const s2Address = s2Rows[0].querySelector(".site-address");
+  const s2OpenBefore = window.__CALLS__.filter((c) => c.cmd === "open_url").length;
+  s2Address.click();
+  await wait(220);
+  const s2Opened = window.__CALLS__.filter((c) => c.cmd === "open_url").pop();
+  ok("situs: alamat membuka peramban",
+    window.__CALLS__.filter((c) => c.cmd === "open_url").length === s2OpenBefore + 1 &&
+      !!s2Opened && s2Opened.args.url === "http://laravel-app.test",
+    JSON.stringify(s2Opened && s2Opened.args));
+  ok("situs: situs yang dijeda tidak bisa dibuka",
+    s2Rows[1].querySelector(".site-address").disabled === true &&
+      s2Rows[1].querySelectorAll(".site-actions .site-icon")[0].disabled === true,
+    s2Rows[1].querySelector(".site-address").title);
+
+  const s2Search = document.getElementById("site-search");
+  s2Search.value = "blog";
+  s2Search.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(150);
+  ok("situs: pencarian menyaring daftar", document.querySelectorAll("#site-list .site-row").length === 1,
+    document.querySelectorAll("#site-list .site-row").length + " baris");
+  s2Search.value = "zzz";
+  s2Search.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(150);
+  const s2NoMatch = document.getElementById("sites-empty");
+  ok("situs: pencarian tanpa hasil menyebut cara membersihkannya",
+    !s2NoMatch.classList.contains("hidden") && s2NoMatch.textContent.includes("No site matches") &&
+      !!s2NoMatch.querySelector(".link-btn"),
+    s2NoMatch.textContent.slice(0, 60));
+  const s2Clear = s2NoMatch.querySelector(".link-btn");
+  if (s2Clear) {
+    s2Clear.click();
+    await wait(200);
+  }
+  ok("situs: Clear search mengembalikan daftar", document.querySelectorAll("#site-list .site-row").length === 2,
+    document.querySelectorAll("#site-list .site-row").length + " baris");
+
+  // Lencana HTTPS: gembok dan teks, bukan warna saja.
+  const tlsFrame = await frame("tls=laravel-app");
+  const tlsDoc = tlsFrame.contentWindow.document;
+  const s2TlsRow = [...tlsDoc.querySelectorAll("#site-list .site-row")].find((row) => row.textContent.includes("laravel-app"));
+  const s2Badge = s2TlsRow ? s2TlsRow.querySelector(".badge") : null;
+  const s2OffRow = [...tlsDoc.querySelectorAll("#site-list .site-row")].find((row) => row.textContent.includes("blog"));
+  ok("situs: HTTPS menyala tampil sebagai lencana bergembok dan berteks",
+    !!s2Badge && s2Badge.textContent.trim() === "On" && !!s2Badge.querySelector("svg"),
+    s2Badge ? s2Badge.textContent.trim() : "tidak ada lencana");
+  ok("situs: HTTPS mati ditulis apa adanya",
+    !!s2OffRow && s2OffRow.querySelector(".site-off")?.textContent === "Off",
+    s2OffRow && s2OffRow.querySelector(".site-https") ? s2OffRow.querySelector(".site-https").textContent : "tidak ada");
+  tlsFrame.remove();
+
+  // Chip port membuka keadaan port.
+  const s2Chip = document.querySelector("#service-list .port-chip");
+  if (s2Chip) {
+    s2Chip.click();
+    await wait(350);
+  }
+  ok("layanan: chip port membuka keadaan port",
+    !!s2Chip && document.getElementById("panel-title").textContent === "Ports" &&
+      document.querySelectorAll("#panel-body .port-row").length >= 4 &&
+      !!document.querySelector("#panel-body .port-row.current"),
+    document.getElementById("panel-title").textContent);
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Dialog Situs baru: satu dialog, langkah berurutan, hasil akhirnya terlihat.
+  document.getElementById("btn-new-site").click();
+  await wait(250);
+  const s2Dialog = document.getElementById("dialog");
+  const s2Name = s2Dialog.querySelector("#dialog-body input[name=name]");
+  const s2Tld = s2Dialog.querySelector("#dialog-body input[name=tld]");
+  const s2Https = s2Dialog.querySelector("#dialog-body input[name=https]");
+  ok("situs baru: satu dialog dengan nama, TLD dan HTTPS",
+    s2Dialog.open === true && !!s2Name && !!s2Tld && !!s2Https &&
+      s2Dialog.querySelector("#dialog-body").textContent.includes("www/"),
+    s2Dialog.querySelector("#dialog-title").textContent);
+  s2Name.value = "Bad Name";
+  s2Name.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(80);
+  ok("situs baru: nama tidak sah menahan tombol", document.getElementById("dialog-ok").disabled === true,
+    s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "");
+  s2Name.value = "laravel-app";
+  s2Name.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(80);
+  ok("situs baru: nama yang sudah dipakai ditolak",
+    document.getElementById("dialog-ok").disabled === true &&
+      (s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "").includes("already exists"),
+    s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "");
+  s2Name.value = "toko-online";
+  s2Name.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(80);
+  ok("situs baru: nama sah membuka tombol Create site", document.getElementById("dialog-ok").disabled === false);
+  const s2CallsBefore = window.__CALLS__.length;
+  document.getElementById("dialog-form").requestSubmit();
+  await wait(1500);
+  const s2Calls = window.__CALLS__.slice(s2CallsBefore).map((call) => call.cmd);
+  const s2App = window.__CALLS__.slice(s2CallsBefore).filter((call) => call.cmd === "quick_app").pop();
+  const s2Open = window.__CALLS__.slice(s2CallsBefore).filter((call) => call.cmd === "open_url").pop();
+  ok("situs baru: folder, vhost, hosts lalu peramban dijalankan berurutan",
+    s2Calls.includes("quick_app") && s2Calls.includes("sync_sites") && s2Calls.includes("open_url") &&
+      s2Calls.indexOf("quick_app") < s2Calls.indexOf("sync_sites") &&
+      s2Calls.indexOf("sync_sites") < s2Calls.indexOf("open_url") &&
+      !!s2App && s2App.args.name === "toko-online" && s2App.args.kind === "blank" &&
+      !!s2Open && s2Open.args.url === "http://toko-online.test",
+    s2Calls.join(" -> "));
+  const s2Steps = [...document.querySelectorAll("#dialog-body .steps li")].map((node) => node.dataset.state);
+  ok("situs baru: setiap langkah selesai atau dilewati dengan alasannya",
+    s2Steps.length === 5 && s2Steps.every((state) => state === "done" || state === "skipped"),
+    s2Steps.join(","));
+  ok("situs baru: hasil akhirnya disebut di banner",
+    document.getElementById("banner").textContent.includes("toko-online is ready at http://toko-online.test"),
+    document.getElementById("banner").textContent.slice(0, 70));
+  ok("situs baru: dialog tertutup setelah selesai", document.getElementById("dialog").open === false);
+
+  // Panduan pertama kali: www kosong.
+  const s2EmptyFrame = await frame("nosites=1");
+  const s2EmptyDoc = s2EmptyFrame.contentWindow.document;
+  const s2First = [...s2EmptyDoc.querySelectorAll(".first-step")];
+  ok("pertama kali: tiga langkah panduan, bukan daftar kosong",
+    s2First.length === 3 && s2EmptyDoc.getElementById("site-head").classList.contains("hidden") &&
+      s2EmptyDoc.querySelectorAll("#site-list .site-row").length === 0,
+    s2First.length + " langkah");
+  ok("pertama kali: langkahnya web server, PHP, lalu situs pertama",
+    s2First[0].textContent.includes("web server") && s2First[1].textContent.includes("PHP") &&
+      s2First[2].textContent.includes("first site") &&
+      !!s2EmptyDoc.querySelector(".first-step .link-btn"),
+    s2First.map((node) => node.querySelector("strong").textContent).join(" | "));
+  s2EmptyFrame.remove();
+
+  // Backup dari panel Database: tombol Back up now memakai database yang
+  // dilaporkan engine, bukan nama yang diketik ulang.
+  await openPath(document, ["Tools", "Database..."]);
+  const backupButton = [...document.querySelectorAll("#panel-body .link-btn")].find((node) => node.textContent === "Back up now");
+  const backupBefore = window.__CALLS__.filter((call) => call.cmd === "backup_now").length;
+  if (backupButton) {
+    backupButton.click();
+    await wait(400);
+  }
+  const backupCall = window.__CALLS__.filter((call) => call.cmd === "backup_now").pop();
+  ok("Database: tombol Back up now membuat backup database yang dipakai",
+    !!backupButton && backupCall && backupCall.args.engine === "mysql" && backupCall.args.database === "larasan" &&
+      window.__CALLS__.filter((call) => call.cmd === "backup_now").length === backupBefore + 1,
+    JSON.stringify(backupCall && backupCall.args));
+  ok("Database: hasil backup disebut di banner",
+    document.getElementById("banner").textContent.includes("Backup written"),
+    document.getElementById("banner").textContent.slice(0, 60));
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Bar bawah hilang; aksinya pindah ke menu.
+  ok("bar bawah diganti ringkasan halaman",
+    !document.getElementById("btn-web") && !document.getElementById("btn-terminal") &&
+      !document.getElementById("btn-root") && !document.getElementById("btn-database"),
+    "tombol bar bawah: " + ["btn-web", "btn-terminal", "btn-root", "btn-database"].filter((id) => !!document.getElementById(id)).join(","));
+  click("menu-button");
+  await wait(200);
+  const s2ToolLabels = [...document.querySelectorAll("#menu .menu-item .label")].map((node) => node.textContent);
+  ok("menu memuat aksi yang dulu di bar bawah",
+    s2ToolLabels.includes("Terminal") && s2ToolLabels.includes("Root folder") && s2ToolLabels.includes("Database..."),
+    s2ToolLabels.join(","));
+  document.body.click();
+  await wait(150);
+
+  // ---- Startup, SQLsan, halaman detail situs ----
+  click("btn-preferences");
+  await wait(400);
+  const startupTitle = [...document.querySelectorAll("#panel-body .settings-title")].find((n) => n.textContent === "Startup");
+  const startupBoxes = startupTitle
+    ? [...startupTitle.closest(".settings-section").querySelectorAll("input[type=checkbox]")]
+    : [];
+  await wait(300);
+  ok("Startup: dua centang terpisah dan yang pertama dibaca dari autostart()",
+    !!startupTitle && startupBoxes.length === 2 && startupBoxes[0].checked === true &&
+      window.__CALLS__.some((call) => call.cmd === "autostart"),
+    startupBoxes.map((box) => box.id + "=" + box.checked).join(","));
+  const beforeAuto = window.__CALLS__.filter((call) => call.cmd === "set_autostart").length;
+  if (startupBoxes[0]) {
+    startupBoxes[0].checked = false;
+    startupBoxes[0].dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(350);
+  }
+  const autoCall = window.__CALLS__.filter((call) => call.cmd === "set_autostart").pop();
+  ok("Startup: mengubah centang memanggil set_autostart dengan nilai barunya",
+    window.__CALLS__.filter((call) => call.cmd === "set_autostart").length === beforeAuto + 1 &&
+      !!autoCall && autoCall.args.enabled === false,
+    JSON.stringify(autoCall && autoCall.args));
+  const matrixCurrent = [...document.querySelectorAll("#panel-body .startup-matrix td.current")].map((n) => n.textContent);
+  ok("Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku",
+    matrixCurrent.length === 1, matrixCurrent.join(" | "));
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Halaman detail situs dibuka dari nama situs.
+  const firstName = document.querySelector("#site-list .site-name");
+  if (firstName) {
+    firstName.click();
+    await wait(400);
+  }
+  const detailTitle = document.getElementById("panel-title").textContent;
+  const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
+  const detailCards = [...document.querySelectorAll("#panel-body .site-card-label")].map((n) => n.textContent);
+  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tiga kartu",
+    detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,PHP,HTTPS",
+    detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
+  ok("detail situs: PHP ditampilkan sebagai teks, bukan pemilih",
+    !document.querySelector("#panel-body .site-cards select"),
+    String(!!document.querySelector("#panel-body .site-cards select")));
+  const detailOpenBefore = window.__CALLS__.filter((call) => call.cmd === "open_url").length;
+  const openBrowserBtn = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
+    .find((b) => b.textContent === "Open in browser");
+  if (openBrowserBtn) {
+    openBrowserBtn.click();
+    await wait(250);
+  }
+  ok("detail situs: Open in browser membuka alamat situs",
+    window.__CALLS__.filter((call) => call.cmd === "open_url").length === detailOpenBefore + 1,
+    window.__CALLS__.filter((call) => call.cmd === "open_url").pop()?.args.url ?? "");
+  ok("detail situs: SQLsan mati dengan alasan saat MariaDB berhenti",
+    (() => {
+      const sqlsan = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
+        .find((b) => b.textContent === "Open in SQLsan");
+      return !!sqlsan && sqlsan.disabled === true && sqlsan.title.includes("Start MariaDB");
+    })(),
+    "");
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Backend yang menyalakan layanan saat aplikasi dibuka (src-tauri/src/state.rs),
+  // bukan UI. UI tidak boleh memanggil start_all sendiri, kalau tidak layanan
+  // dicoba dinyalakan dua kali.
+  const autoFrame = await frame("autolaunch=1");
+  await wait(900);
+  const autoCalls = autoFrame.contentWindow.__CALLS__;
+  const autoStarted = autoCalls.filter((call) => call.cmd === "start_all").length;
+  ok("Startup: layanan tidak dinyalakan dua kali dari UI saat autostart_on_launch menyala",
+    autoCalls.some((call) => call.cmd === "snapshot") && autoStarted === 0,
+    "start_all dipanggil " + autoStarted + " kali dari UI");
+  autoFrame.remove();
+
+  // Di jendela lebar, isi halaman berhenti di batas maksimum.
+  const dashWidth = document.querySelector("#dashboard").getBoundingClientRect().width;
+  ok("lebar: isi halaman berbatas, tidak melar mengikuti jendela",
+    dashWidth <= 1241, Math.round(dashWidth) + " px");
+
+  // SQLsan dari panel Database saat MariaDB menyala.
+  const sqlFrame = await frame("mysql=1");
+  const sqlDoc = sqlFrame.contentWindow.document;
+  await openPath(sqlDoc, ["Tools", "Database..."]);
+  const sqlBtn = [...sqlDoc.querySelectorAll("#panel-body .panel-btn")].find((b) => b.textContent === "Open in SQLsan");
+  ok("Database: tombol Open in SQLsan hidup saat MariaDB menyala",
+    !!sqlBtn && sqlBtn.disabled === false, sqlBtn ? sqlBtn.title : "tidak ada tombol");
+  if (sqlBtn) {
+    sqlBtn.click();
+    await wait(400);
+  }
+  const sqlCall = sqlFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "open_sqlsan").pop();
+  ok("Database: Open in SQLsan mengirim host, port, user dan database",
+    !!sqlCall && sqlCall.args.host === "127.0.0.1" && sqlCall.args.port === 3306 &&
+      sqlCall.args.user === "larasan" && sqlCall.args.database === "larasan",
+    JSON.stringify(sqlCall && sqlCall.args));
+  sqlFrame.remove();
+
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {
   document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);
@@ -685,7 +1082,7 @@ server.listen(port, "127.0.0.1", () => {
     "--disable-gpu",
     "--hide-scrollbars",
     "--window-size=1024,700",
-    "--virtual-time-budget=45000",
+    "--virtual-time-budget=90000",
     "--dump-dom",
     `http://127.0.0.1:${port}/index.html`,
   ]);

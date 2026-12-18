@@ -21,6 +21,8 @@ type ServiceStatus = {
   detail: string;
 };
 
+type PortInfo = { port: number; free: boolean; state: string };
+
 type SiteView = { name: string; url: string; root: string; paused: boolean; tls: boolean; php: boolean };
 
 type ComponentView = { id: string; display: string; installed: string[]; active: string | null };
@@ -96,6 +98,9 @@ type BackupEntry = {
   engine: string;
   database: string;
   created_at: number;
+  // Belum dikirim backend. Kalau nanti ada, ukuran berkas langsung tampil
+  // di daftar; selama tidak ada, daftar tetap terbaca tanpa baris kosong.
+  byte_size?: number | null;
 };
 
 // Hasil restore_database: database yang dipulihkan dan berkas cadangan pengaman
@@ -289,6 +294,7 @@ function showSyncReport(report: SyncReport, prefix = ""): void {
 async function runSyncSites(): Promise<void> {
   try {
     showSyncReport(await call<SyncReport>("sync_sites"));
+    lastSyncAt = new Date();
   } catch {
     // Galat dari engine ditampilkan apa adanya oleh call().
   }
@@ -336,15 +342,132 @@ function megabytes(bytes: number): string {
 
 // ---------------------------------------------------------------- dashboard
 
+// Kegagalan terakhir per service: pesan galat dan tiga baris log terakhir.
+// Baris yang gagal harus bisa menjelaskan dirinya sendiri, bukan hanya
+// mengandalkan banner di bawah jendela.
+const serviceFailures = new Map<string, { message: string; lines: string[] }>();
+
+async function lastLogLines(serviceId: string, count = 3): Promise<string[]> {
+  try {
+    const lines = await invoke<string[]>("tail_log", { service: serviceId, lines: count });
+    return Array.isArray(lines) ? lines.slice(-count) : [];
+  } catch {
+    // Log yang tidak terbaca bukan alasan menyembunyikan kegagalan.
+    return [];
+  }
+}
+
+// Alamat yang bisa dibuka peramban untuk web server; hanya Apache dan Nginx
+// yang melayani HTTP.
+function webAddress(service: ServiceStatus): { text: string; url: string } | null {
+  if (service.id !== "apache" && service.id !== "nginx") {
+    return null;
+  }
+  const port = Number(snapshot?.settings.http_port ?? 80);
+  return port === 80
+    ? { text: "localhost", url: "http://localhost" }
+    : { text: `localhost:${port}`, url: `http://localhost:${port}` };
+}
 function renderServices(services: ServiceStatus[]): void {
   const list = el<HTMLDivElement>("service-list");
-  const ports = el<HTMLDivElement>("port-list");
   list.innerHTML = "";
-  ports.innerHTML = "";
 
-  services.forEach((service, index) => {
+  services.forEach((service) => {
+    // Service yang sudah menyala lagi tidak lagi dihitung gagal: kegagalan
+    // lama hanya berlaku sampai keadaannya berubah.
+    if (service.running) {
+      serviceFailures.delete(service.id);
+    }
+    const failure = serviceFailures.get(service.id);
+    const state = service.running ? "running" : failure ? "failed" : "stopped";
+
     const row = document.createElement("div");
-    row.className = service.running ? "svc" : "svc svc-idle";
+    row.className = `svc svc-${state}`;
+    row.dataset.state = state;
+
+    // Warna hanya penguat: keadaan yang sama juga terbaca dari teks di
+    // barisnya (untuk yang berhenti atau gagal) dan dari label titiknya.
+    const dot = document.createElement("span");
+    dot.className = "svc-dot";
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", `${service.display} is ${state}`);
+    dot.title = `${service.display} is ${state}`;
+    row.appendChild(dot);
+
+    const name = document.createElement("span");
+    name.className = "svc-name";
+    name.textContent = service.display;
+    // Keadaan menyala sudah terbaca dari titik dan sakelar; yang berhenti
+    // atau gagal menyebut keadaannya dengan kata.
+    if (state !== "running") {
+      const stateText = document.createElement("span");
+      stateText.className = "svc-state";
+      stateText.textContent = state;
+      name.appendChild(stateText);
+    }
+    row.appendChild(name);
+
+    const version = document.createElement("span");
+    version.className = "svc-version";
+    version.textContent = serviceVersion(service.id);
+    row.appendChild(version);
+
+    // Port sebagai chip: diklik untuk melihat keadaan port itu.
+    const ports = document.createElement("span");
+    ports.className = "svc-ports";
+    for (const port of service.ports) {
+      const chip = document.createElement("button");
+      chip.className = "port-chip";
+      chip.textContent = String(port);
+      chip.title = `Show what Larasan knows about port ${port}`;
+      chip.setAttribute("aria-label", `Port ${port}`);
+      chip.addEventListener("click", () => openPortInfo(port));
+      ports.appendChild(chip);
+    }
+    if (service.ports.length === 0) {
+      const none = document.createElement("span");
+      none.className = "svc-noport";
+      none.textContent = "-";
+      ports.appendChild(none);
+    }
+    row.appendChild(ports);
+
+    // Alamat web server tetap ada di baris layanan: satu klik untuk memastikan
+    // servernya menjawab, tanpa harus memilih salah satu situs.
+    const address = webAddress(service);
+    if (!address) {
+      const blank = document.createElement("span");
+      blank.className = "svc-address-gap";
+      row.appendChild(blank);
+    }
+    if (address) {
+      const open = document.createElement("button");
+      open.className = "link-btn svc-address";
+      open.textContent = address.text;
+      if (service.running) {
+        open.title = `Open ${address.url} in the browser`;
+        open.addEventListener("click", () => {
+          void call("open_url", { url: address.url }).catch(() => undefined);
+        });
+      } else {
+        open.disabled = true;
+        open.title = `Start ${service.display} to open ${address.url}`;
+      }
+      row.appendChild(open);
+    }
+
+    // Jalan pintas ke log: jendela yang sama dengan menu Tools > Log, sudah
+    // terisi service ini dan 200 baris terakhir.
+    const log = document.createElement("button");
+    log.className = "link-btn svc-log";
+    log.textContent = "View log";
+    log.title = `Read the last 200 lines of the ${service.display} log`;
+    log.addEventListener("click", () => openLog(service.id));
+    row.appendChild(log);
+
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
+    row.appendChild(spacer);
 
     const toggle = document.createElement("button");
     toggle.className = service.running ? "toggle on" : "toggle";
@@ -354,11 +477,23 @@ function renderServices(services: ServiceStatus[]): void {
     toggle.title = service.running ? `Stop ${service.display}` : `Start ${service.display}`;
     toggle.addEventListener("click", async () => {
       toggle.disabled = true;
+      const starting = !service.running;
       try {
         if (service.running) {
           await call("stop_service", { id: service.id });
+          serviceFailures.delete(service.id);
         } else {
           await call("start_service", { id: service.id });
+          serviceFailures.delete(service.id);
+        }
+      } catch (error) {
+        // Gagal menyalakan: simpan pesannya dan tiga baris log terakhir,
+        // supaya barisnya bisa menjelaskan diri sendiri tanpa membuka log.
+        if (starting) {
+          serviceFailures.set(service.id, {
+            message: String(error),
+            lines: await lastLogLines(service.id),
+          });
         }
       } finally {
         toggle.disabled = false;
@@ -367,66 +502,94 @@ function renderServices(services: ServiceStatus[]): void {
     });
     row.appendChild(toggle);
 
-    const name = document.createElement("span");
-    name.className = "svc-name";
-    name.textContent = service.display;
-    row.appendChild(name);
-
-    const version = document.createElement("span");
-    version.className = "svc-version";
-    version.textContent = serviceVersion(service.id);
-    row.appendChild(version);
-
-    // Keadaan tidak boleh hanya dibawa oleh warna.
-    const state = document.createElement("span");
-    state.className = "svc-state";
-    state.textContent = service.running ? "running" : "stopped";
-    row.appendChild(state);
-
-    if (service.running && service.pid) {
-      const flag = document.createElement("span");
-      flag.className = "svc-flag";
-      flag.innerHTML = ICONS.lock;
-      flag.title = `Running as Administrator, PID ${service.pid}`;
-      row.appendChild(flag);
-    }
     list.appendChild(row);
 
-    const portRow = document.createElement("div");
-    portRow.className = "port-row";
-    const value = document.createElement("span");
-    value.className = "port-value";
-    value.textContent = service.ports.length ? service.ports.join("/") : "-";
-    portRow.appendChild(value);
-    if (index === 0) {
-      // Tombol ini menulis ulang berkas vhost dan hosts, bukan sekadar
-      // memuat ulang tampilan: labelnya harus menyebut aksinya.
-      const sync = document.createElement("button");
-      sync.className = "link-btn";
-      sync.textContent = "Sync sites";
-      sync.title = "Write the vhost files for every site and update the hosts file";
-      sync.addEventListener("click", async () => {
-        sync.disabled = true;
-        try {
-          await runSyncSites();
-        } finally {
-          sync.disabled = false;
-        }
-      });
-      portRow.appendChild(sync);
+    if (failure) {
+      const box = document.createElement("div");
+      box.className = "svc-failure";
+      const text = document.createElement("p");
+      text.className = "svc-failure-text";
+      text.textContent = `${service.display} did not start: ${failure.message}`;
+      box.appendChild(text);
+      const pre = document.createElement("pre");
+      pre.className = "svc-failure-log";
+      pre.textContent = failure.lines.length
+        ? failure.lines.join("\n")
+        : "The log has no new lines. Open the full log for the reason.";
+      box.appendChild(pre);
+      box.appendChild(actionButton("Show full log", () => openLog(service.id)));
+      list.appendChild(box);
     }
-    ports.appendChild(portRow);
   });
+
+  updateSummary();
 }
 
+// Keadaan port yang dipakai Larasan: bebas, dipakai program lain, atau butuh
+// Administrator. Dibuka dari chip port di baris layanan.
+function openPortInfo(port: number): void {
+  openPanel("Ports", (body) => {
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent =
+      "Free means Larasan can use the port. In use means another program holds it. Needs privilege means Windows asks for Administrator first.";
+    const error = document.createElement("p");
+    error.className = "panel-error hidden";
+    const list = document.createElement("div");
+    list.className = "port-rows";
+    body.append(note, error, list);
+
+    const load = async (): Promise<void> => {
+      try {
+        const report = await invoke<PortInfo[]>("port_report");
+        list.innerHTML = "";
+        const items = Array.isArray(report) ? report : [];
+        if (items.length === 0) {
+          const empty = document.createElement("p");
+          empty.className = "panel-note";
+          empty.textContent = "Larasan does not know any port yet. Start a service and try again.";
+          list.appendChild(empty);
+        }
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.className = item.port === port ? "port-row current" : "port-row";
+          const label = document.createElement("span");
+          label.className = "port-label";
+          label.textContent = String(item.port);
+          const state = document.createElement("span");
+          state.className = "port-state";
+          state.textContent = item.state;
+          const free = document.createElement("span");
+          free.className = "port-free";
+          free.textContent = item.free ? "free" : "not free";
+          row.append(label, state, free);
+          list.appendChild(row);
+        }
+        error.classList.add("hidden");
+        error.textContent = "";
+      } catch (failure) {
+        error.textContent = `Could not read the port list: ${String(failure)}`;
+        error.classList.remove("hidden");
+      }
+    };
+
+    const actions = panelActions(body);
+    actions.appendChild(actionButton("Refresh", () => void load()));
+    void load();
+  });
+}
 // ---------------------------------------------------------------- panel
 
 function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
   el("panel-title").textContent = title;
   const body = el<HTMLDivElement>("panel-body");
   body.innerHTML = "";
-  build(body);
+  // Ukuran panel kembali ke bawaan sebelum isinya dibangun; panel yang butuh
+  // lebih tinggi (Preferences) menambah kelasnya sendiri di dalam build().
   const panel = el("panel");
+  panel.classList.remove("panel-tall");
+  body.classList.remove("settings-body");
+  build(body);
   panel.classList.toggle("panel-auto", autoHeight);
   panel.classList.remove("hidden");
   syncBannerSpace();
@@ -700,26 +863,62 @@ const SETTINGS_FIELDS: FieldSpec[] = [
   { key: "backup_keep", label: "Keep backups", type: "number", validate: countError },
 ];
 
+// Satu bagian Preferences: judul, satu baris penjelasan, isian, lalu tombol
+// aksi bagian itu sendiri. Bagian dipisah garis tipis, bukan kotak, supaya
+// tiap kelompok terbaca sebagai satu hal dan tidak semua elemen berbobot sama.
+function settingsSection(body: HTMLDivElement, title: string, hint: string): HTMLElement {
+  const section = document.createElement("section");
+  section.className = "settings-section";
+  const heading = document.createElement("h3");
+  heading.className = "settings-title";
+  heading.textContent = title;
+  const note = document.createElement("p");
+  note.className = "settings-hint";
+  note.textContent = hint;
+  section.append(heading, note);
+  body.appendChild(section);
+  return section;
+}
+
+function sectionGrid(section: HTMLElement): HTMLDivElement {
+  const grid = document.createElement("div");
+  grid.className = "grid";
+  section.appendChild(grid);
+  return grid;
+}
+
+function sectionActions(section: HTMLElement): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className = "settings-actions";
+  section.appendChild(row);
+  return row;
+}
+
 function openSettings(): void {
   if (!snapshot) {
     return;
   }
   openPanel("Preferences", (body) => {
-    const grid = document.createElement("div");
-    grid.className = "grid";
-    body.appendChild(grid);
-
+    el("panel").classList.add("panel-tall");
+    // Kaki panel menempel di dasar: padding bawah badan panel dilepas supaya
+    // tidak ada baris isi yang menyembul di bawah tombol Save.
+    el("panel-body").classList.add("settings-body");
     const inputs = new Map<FieldKey, HTMLInputElement>();
     const errors = new Map<FieldKey, HTMLSpanElement>();
 
-    for (const spec of SETTINGS_FIELDS) {
+    const addField = (target: HTMLElement, spec: FieldSpec, hint?: string): void => {
+      // Label hanya memuat nama, isian dan galatnya. Penjelasan satu baris
+      // duduk di bawah label: kalau ikut di dalam label, tinggi selnya
+      // berubah dan isian di sebelahnya ikut melar.
+      const field = document.createElement("div");
+      field.className = "field";
       const wrap = document.createElement("label");
       wrap.appendChild(document.createTextNode(spec.label));
       const input = document.createElement("input");
       input.type = spec.type;
       input.value = String(snapshot?.settings[spec.key] ?? "");
       if (spec.type === "number") {
-        input.min = spec.key === "backup_keep" ? "1" : "1";
+        input.min = "1";
         input.max = spec.key === "backup_keep" ? "365" : "65535";
         input.step = "1";
         input.inputMode = "numeric";
@@ -730,10 +929,21 @@ function openSettings(): void {
       input.addEventListener("input", update);
       inputs.set(spec.key, input);
       errors.set(spec.key, error);
-      wrap.appendChild(input);
-      wrap.appendChild(error);
-      grid.appendChild(wrap);
-    }
+      wrap.append(input, error);
+      field.appendChild(wrap);
+      if (hint) {
+        const note = document.createElement("span");
+        note.className = "field-hint";
+        note.textContent = hint;
+        field.appendChild(note);
+      }
+      target.appendChild(field);
+    };
+
+    // --- Web server: TLD, jenis server, dan port HTTP/HTTPS.
+    const webSection = settingsSection(body, "Web server", "How Larasan serves your sites on this machine.");
+    const webGrid = sectionGrid(webSection);
+    addField(webGrid, SETTINGS_FIELDS[0], "Sites open as name.<tld>, for example blog.test.");
 
     const webWrap = document.createElement("label");
     webWrap.appendChild(document.createTextNode("Web server"));
@@ -750,67 +960,56 @@ function openSettings(): void {
     web.value = snapshot?.settings.web_server ?? "apache";
     web.addEventListener("change", update);
     webWrap.appendChild(web);
-    grid.appendChild(webWrap);
+    webGrid.appendChild(webWrap);
 
-    const themeWrap = document.createElement("label");
-    themeWrap.appendChild(document.createTextNode("Theme"));
-    const themeSelect = document.createElement("select");
-    for (const [value, label] of THEMES) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      themeSelect.appendChild(option);
-    }
-    themeSelect.value = snapshot?.settings.theme ?? "light";
-    themeWrap.appendChild(themeSelect);
-    grid.appendChild(themeWrap);
+    addField(webGrid, SETTINGS_FIELDS[1]);
+    addField(webGrid, SETTINGS_FIELDS[2]);
 
-    const autoWrap = document.createElement("label");
-    autoWrap.appendChild(document.createTextNode("Download updates automatically"));
-    const autoBox = document.createElement("input");
-    autoBox.type = "checkbox";
-    autoBox.checked = snapshot?.settings.auto_download_updates ?? true;
-    autoBox.addEventListener("change", update);
-    autoWrap.appendChild(autoBox);
-    grid.appendChild(autoWrap);
-    // Sisa PostgreSQL dari versi sebelumnya. Pembersihan yang sama berjalan
-    // sekali saat aplikasi dibuka; tombol ini untuk menjalankannya lagi dan
-    // melihat hasilnya sendiri.
-    const sisaHeading = document.createElement("h3");
-    sisaHeading.className = "help-heading";
-    sisaHeading.textContent = "Sisa PostgreSQL";
-    const sisaNote = document.createElement("p");
-    sisaNote.className = "panel-note";
-    sisaNote.textContent =
-      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
-    const sisaRow = document.createElement("div");
-    sisaRow.className = "setup-row";
-    const sisaStatus = document.createElement("span");
-    sisaStatus.className = "setup-state";
-    sisaStatus.setAttribute("role", "status");
-    const sisaButton = actionButton("Bersihkan sisa PostgreSQL", () => {
+    // Tombol ini menulis ulang berkas vhost dan hosts, bukan sekadar memuat
+    // ulang tampilan: labelnya harus menyebut aksinya.
+    const webActions = sectionActions(webSection);
+    const syncButton = actionButton("Sync sites", () => {
       void (async () => {
-        sisaButton.disabled = true;
-        sisaStatus.textContent = "Membersihkan...";
+        syncButton.disabled = true;
         try {
-          const report = await call<CleanupReport>("clean_postgres_remnants");
-          const catatan = report.notes.length > 0 ? ` ${report.notes.join(" ")}` : "";
-          sisaStatus.textContent = `${report.message}${catatan}`;
-          banner(report.message, report.removed ? "success" : "info");
-        } catch {
-          // call() sudah menampilkan galatnya di banner.
-          sisaStatus.textContent = "Gagal membersihkan sisa PostgreSQL.";
+          await runSyncSites();
         } finally {
-          sisaButton.disabled = false;
+          syncButton.disabled = false;
         }
       })();
     });
-    sisaRow.append(sisaButton, sisaStatus);
-    body.append(sisaHeading, sisaNote, sisaRow);
-    // Port yang dipakai program lain bisa dipindahkan dari panel ini tanpa
-    // menutup Preferences. Hanya port yang benar-benar dipakai yang berubah;
-    // port yang kosong dibiarkan. Service yang menyala tidak boleh dipindah,
-    // karena portnya memang sedang dipegang prosesnya sendiri.
+    syncButton.title = "Write the vhost files for every site and update the hosts file";
+    webActions.appendChild(syncButton);
+
+    // --- PHP: satu port, plus jalan pintas ke berkas dan ekstensinya.
+    const phpSection = settingsSection(body, "PHP", "The web server hands every PHP request to this port.");
+    const phpGrid = sectionGrid(phpSection);
+    addField(phpGrid, SETTINGS_FIELDS[4], "Leave it unless another program already uses it.");
+    const phpActions = sectionActions(phpSection);
+    const iniButton = actionButton("php.ini", openPhpIni);
+    iniButton.title = "Show the php.ini that Larasan uses";
+    const extButton = actionButton("Extensions", openExtensions);
+    extButton.title = "Turn PHP extensions on or off";
+    phpActions.append(iniButton, extButton);
+
+    // --- Database
+    const dbSection = settingsSection(body, "Database", "MariaDB keeps every site's database on this machine.");
+    const dbGrid = sectionGrid(dbSection);
+    addField(dbGrid, SETTINGS_FIELDS[3], "MariaDB listens on 127.0.0.1 only.");
+    const dbActions = sectionActions(dbSection);
+    const dbButton = actionButton("Open Database", openDatabase);
+    dbButton.title = "Show the databases, users and backups";
+    dbActions.appendChild(dbButton);
+
+    // --- Ports: port yang dipakai program lain bisa dipindahkan dari panel
+    // ini tanpa menutup Preferences. Hanya port yang benar-benar dipakai yang
+    // berubah; port yang kosong dibiarkan. Service yang menyala tidak boleh
+    // dipindah, karena portnya memang sedang dipegang prosesnya sendiri.
+    const portsSection = settingsSection(
+      body,
+      "Ports",
+      "If another program already uses one of the ports above, let Larasan move it.",
+    );
     const portRow = document.createElement("div");
     portRow.className = "panel-actions full ports-row";
     const choosePorts = document.createElement("button");
@@ -822,7 +1021,7 @@ function openSettings(): void {
     portsStatus.id = "ports-status";
     portsStatus.setAttribute("role", "status");
     portRow.append(choosePorts, portsStatus);
-    grid.appendChild(portRow);
+    portsSection.appendChild(portRow);
 
     const runningServices = (snapshot?.services ?? [])
       .filter((service) => service.running)
@@ -880,7 +1079,247 @@ function openSettings(): void {
       })();
     });
 
-    const actions = panelActions(grid);
+    // --- Startup: dua hal berbeda, jadi dua centang yang terpisah.
+    const startupSection = settingsSection(
+      body,
+      "Startup",
+      "Two different things: whether Larasan opens by itself, and whether its services follow.",
+    );
+    // Baris centang dan tabel penjelasan menumpuk ke bawah, bukan ikut grid
+    // isian: isinya kalimat, bukan kolom.
+    const startupBody = document.createElement("div");
+    startupBody.className = "startup-body";
+    startupSection.appendChild(startupBody);
+
+    const startupRow = (
+      title: string,
+      hint: string,
+      id: string,
+    ): { box: HTMLInputElement; status: HTMLSpanElement } => {
+      const row = document.createElement("label");
+      row.className = "ext-row startup-row";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.id = id;
+      const text = document.createElement("span");
+      text.className = "startup-text";
+      const heading = document.createElement("strong");
+      heading.textContent = title;
+      const note = document.createElement("span");
+      note.className = "field-hint";
+      note.textContent = hint;
+      text.append(heading, note);
+      row.append(box, text);
+      startupBody.appendChild(row);
+      const status = document.createElement("span");
+      status.className = "startup-status";
+      status.setAttribute("role", "status");
+      startupBody.appendChild(status);
+      return { box, status };
+    };
+
+    const appStart = startupRow(
+      "Start Larasan when Windows starts",
+      "Larasan opens by itself after you sign in to Windows. Its services stay off until you press Start.",
+      "start-with-windows",
+    );
+    const servicesStart = startupRow(
+      "Start services when Larasan opens",
+      "When Larasan opens, Apache, MySQL and PHP start too. Has no effect if Larasan itself is not running.",
+      "start-services",
+    );
+
+    // Keadaan centang pertama dibaca dari registry, bukan dari state aplikasi:
+    // centang harus menunjukkan apa yang benar-benar terjadi saat Windows
+    // menyala.
+    const readAutostart = async (): Promise<void> => {
+      try {
+        appStart.box.checked = await invoke<boolean>("autostart");
+        appStart.status.textContent = "";
+        // Tabel penjelasan ikut keadaan yang baru dibaca.
+        paintMatrix();
+      } catch (error) {
+        appStart.status.textContent = `Could not read the Windows startup setting: ${String(error)}`;
+      }
+    };
+    void readAutostart();
+    appStart.box.addEventListener("change", () => {
+      void (async () => {
+        appStart.box.disabled = true;
+        appStart.status.textContent = "Saving...";
+        try {
+          const actual = await invoke<boolean>("set_autostart", { enabled: appStart.box.checked });
+          appStart.box.checked = actual;
+          appStart.status.textContent = actual
+            ? "Larasan will open when you sign in to Windows."
+            : "Larasan will not open by itself.";
+        } catch (error) {
+          // Gagal menulis registry: centang kembali ke keadaan sebenarnya,
+          // jangan tinggalkan centang yang tidak berpengaruh.
+          appStart.status.textContent = `Windows did not accept the change: ${String(error)}`;
+          await readAutostart();
+        } finally {
+          appStart.box.disabled = false;
+        }
+      })();
+    });
+
+    servicesStart.box.checked = snapshot?.settings.autostart_on_launch ?? false;
+    servicesStart.box.addEventListener("change", update);
+    servicesStart.status.textContent = "Saved with the other preferences.";
+
+    // Tabel empat kemungkinan: pengguna bisa melihat akibat pilihannya.
+    const matrix = document.createElement("table");
+    matrix.className = "startup-matrix";
+    const matrixHead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of ["When Windows starts", "Services do not follow", "Services follow"]) {
+      const cell = document.createElement("th");
+      cell.textContent = label;
+      headRow.appendChild(cell);
+    }
+    matrixHead.appendChild(headRow);
+    matrix.appendChild(matrixHead);
+    const matrixBody = document.createElement("tbody");
+    const rows: Array<[string, string, string]> = [
+      ["Larasan does not open", "You open Larasan; sites wait until you press Start.", "You open Larasan; sites run straight away."],
+      ["Larasan opens", "Windows starts and Larasan opens; sites wait for Start.", "Windows starts, Larasan opens, sites run."],
+    ];
+    const cells: HTMLTableCellElement[] = [];
+    for (const [label, off, on] of rows) {
+      const tr = document.createElement("tr");
+      const first = document.createElement("td");
+      first.textContent = label;
+      const second = document.createElement("td");
+      second.textContent = off;
+      const third = document.createElement("td");
+      third.textContent = on;
+      tr.append(first, second, third);
+      cells.push(second, third);
+      matrixBody.appendChild(tr);
+    }
+    matrix.appendChild(matrixBody);
+    const matrixNote = document.createElement("p");
+    matrixNote.className = "panel-note";
+    matrixNote.textContent = "The highlighted row is what your two settings do now.";
+    startupBody.append(matrix, matrixNote);
+
+    const paintMatrix = (): void => {
+      const opens = appStart.box.checked;
+      const follows = servicesStart.box.checked;
+      for (const cell of cells) {
+        cell.classList.remove("current");
+      }
+      const index = (opens ? 1 : 0) * 2 + (follows ? 1 : 0);
+      cells[index]?.classList.add("current");
+    };
+    appStart.box.addEventListener("change", paintMatrix);
+    servicesStart.box.addEventListener("change", paintMatrix);
+    paintMatrix();
+
+    // --- Backups
+    const backupSection = settingsSection(
+      body,
+      "Backups",
+      "Every database backup Larasan makes stays in the data folder.",
+    );
+    const backupGrid = sectionGrid(backupSection);
+    addField(backupGrid, SETTINGS_FIELDS[5], "The oldest backup is removed when a new one would go over this number.");
+    const backupActions = sectionActions(backupSection);
+    const folderButton = actionButton("Open data folder", () => {
+      void call("open_path", { kind: "data" }).catch(() => undefined);
+    });
+    folderButton.title = "Open the folder that holds the backups";
+    backupActions.appendChild(folderButton);
+
+    // --- Updates
+    const updateSection = settingsSection(
+      body,
+      "Updates",
+      "Larasan can fetch a new version in the background and install it when you restart.",
+    );
+    const updateGrid = sectionGrid(updateSection);
+    // Versi terpasang dibaca dari aplikasi, bukan ditulis tetap di sini.
+    const versionField = document.createElement("div");
+    versionField.className = "field";
+    const versionLabel = document.createElement("span");
+    versionLabel.className = "field-label";
+    versionLabel.textContent = "Installed version";
+    const versionValue = document.createElement("span");
+    versionValue.className = "field-value";
+    versionValue.id = "installed-version";
+    versionValue.textContent = VERSION;
+    versionField.append(versionLabel, versionValue);
+    updateGrid.appendChild(versionField);
+
+    const autoWrap = document.createElement("label");
+    autoWrap.appendChild(document.createTextNode("Download updates automatically"));
+    const autoBox = document.createElement("input");
+    autoBox.type = "checkbox";
+    autoBox.checked = snapshot?.settings.auto_download_updates ?? true;
+    autoBox.addEventListener("change", update);
+    autoWrap.appendChild(autoBox);
+    updateGrid.appendChild(autoWrap);
+    const updateActions = sectionActions(updateSection);
+    const checkButton = actionButton("Check for updates", () => el("btn-update").click());
+    checkButton.title = "Ask GitHub for the newest release";
+    updateActions.appendChild(checkButton);
+
+    // --- Appearance
+    const themeSection = settingsSection(body, "Appearance", "The colours of this window.");
+    const themeGrid = sectionGrid(themeSection);
+    const themeWrap = document.createElement("label");
+    themeWrap.appendChild(document.createTextNode("Theme"));
+    const themeSelect = document.createElement("select");
+    for (const [value, label] of THEMES) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      themeSelect.appendChild(option);
+    }
+    themeSelect.value = snapshot?.settings.theme ?? "light";
+    themeWrap.appendChild(themeSelect);
+    themeGrid.appendChild(themeWrap);
+
+    // --- Maintenance: sisa PostgreSQL dari versi sebelumnya. Pembersihan yang
+    // sama berjalan sekali saat aplikasi dibuka; tombol ini untuk menjalankannya
+    // lagi dan melihat hasilnya sendiri.
+    const careSection = settingsSection(body, "Maintenance", "Leftovers from earlier versions of Larasan.");
+    const sisaHeading = document.createElement("h3");
+    sisaHeading.className = "help-heading";
+    sisaHeading.textContent = "Sisa PostgreSQL";
+    const sisaNote = document.createElement("p");
+    sisaNote.className = "panel-note";
+    sisaNote.textContent =
+      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
+    const sisaRow = document.createElement("div");
+    sisaRow.className = "setup-row";
+    const sisaStatus = document.createElement("span");
+    sisaStatus.className = "setup-state";
+    sisaStatus.setAttribute("role", "status");
+    const sisaButton = actionButton("Bersihkan sisa PostgreSQL", () => {
+      void (async () => {
+        sisaButton.disabled = true;
+        sisaStatus.textContent = "Membersihkan...";
+        try {
+          const report = await call<CleanupReport>("clean_postgres_remnants");
+          const catatan = report.notes.length > 0 ? ` ${report.notes.join(" ")}` : "";
+          sisaStatus.textContent = `${report.message}${catatan}`;
+          banner(report.message, report.removed ? "success" : "info");
+        } catch {
+          // call() sudah menampilkan galatnya di banner.
+          sisaStatus.textContent = "Gagal membersihkan sisa PostgreSQL.";
+        } finally {
+          sisaButton.disabled = false;
+        }
+      })();
+    });
+    sisaRow.append(sisaButton, sisaStatus);
+    careSection.append(sisaHeading, sisaNote, sisaRow);
+
+    const actions = document.createElement("div");
+    actions.className = "panel-actions full settings-footer";
+    body.appendChild(actions);
     const status = document.createElement("span");
     status.className = "panel-note";
     const spacer = document.createElement("span");
@@ -943,6 +1382,9 @@ function openSettings(): void {
       if (autoBox.checked !== (current.auto_download_updates ?? true)) {
         return true;
       }
+      if (servicesStart.box.checked !== (current.autostart_on_launch ?? false)) {
+        return true;
+      }
       return web.value !== current.web_server;
     }
 
@@ -988,6 +1430,7 @@ function openSettings(): void {
         web_server: web.value,
         theme: themeSelect.value,
         auto_download_updates: autoBox.checked,
+        autostart_on_launch: servicesStart.box.checked,
       };
       const portsMoved =
         payload.http_port !== base.http_port ||
@@ -1014,6 +1457,8 @@ function openSettings(): void {
         web.value = snapshot?.settings.web_server ?? web.value;
         themeSelect.value = snapshot?.settings.theme ?? themeSelect.value;
         autoBox.checked = snapshot?.settings.auto_download_updates ?? autoBox.checked;
+        servicesStart.box.checked = snapshot?.settings.autostart_on_launch ?? servicesStart.box.checked;
+        paintMatrix();
       } catch {
         // call() sudah menampilkan galatnya di banner.
       } finally {
@@ -1044,6 +1489,669 @@ function openSettings(): void {
 
     update();
   });
+}
+
+// ---------------------------------------------------------------- situs
+
+// Saringan pencarian situs. Disimpan di sini supaya penyegaran snapshot tidak
+// menghapus apa yang sedang diketik pengguna.
+let siteFilter = "";
+// Waktu sinkron terakhir di sesi ini. Sinkron tidak menyimpan waktunya di
+// state, jadi ringkasan hanya menyebut waktu kalau memang baru terjadi.
+let lastSyncAt: Date | null = null;
+
+// Versi PHP yang dipakai semua situs, dipendekkan ke major.minor seperti di
+// daftar situs.
+function shortPhpVersion(): string {
+  const active = snapshot?.components.find((item) => item.id === "php")?.active ?? "";
+  const match = /^(\d+\.\d+)/.exec(active);
+  return match ? match[1] : active || "-";
+}
+
+// Folder situs ditampilkan relatif terhadap folder Larasan, seperti www/blog.
+function folderLabel(site: SiteView): string {
+  const root = snapshot?.root ?? "";
+  const path = site.root;
+  if (root !== "" && path.toLowerCase().startsWith(root.toLowerCase())) {
+    return path.slice(root.length).replace(/^[\\/]+/, "").replace(/\\/g, "/");
+  }
+  return path;
+}
+
+// Alamat situs mengikuti port yang sedang dipakai, supaya tautannya benar
+// walau port HTTP bukan 80.
+function siteUrlFor(name: string, tld: string, https: boolean): string {
+  const settings = snapshot?.settings;
+  const port = https ? Number(settings?.https_port ?? 443) : Number(settings?.http_port ?? 80);
+  const scheme = https ? "https" : "http";
+  const host = `${name}.${tld}`;
+  const standard = https ? 443 : 80;
+  return port === standard ? `${scheme}://${host}` : `${scheme}://${host}:${port}`;
+}
+
+function updateSummary(): void {
+  const sites = snapshot?.sites ?? [];
+  const services = snapshot?.services ?? [];
+  const running = services.filter((service) => service.running).length;
+  const parts = [
+    `${sites.length} ${sites.length === 1 ? "site" : "sites"}`,
+    `${running} of ${services.length} services running`,
+  ];
+  if (lastSyncAt) {
+    parts.push(`synced ${lastSyncAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+  }
+  const summary = el("page-summary");
+  if (summary) {
+    summary.textContent = parts.join(" · ");
+  }
+  const servicesNote = el("services-summary");
+  if (servicesNote) {
+    servicesNote.textContent = `${running} of ${services.length} running`;
+  }
+  const toggleAll = document.getElementById("btn-toggle");
+  if (toggleAll instanceof HTMLButtonElement) {
+    toggleAll.textContent = running > 0 ? "Stop all" : "Start all";
+    toggleAll.title = running > 0 ? "Stop every service" : "Start every service";
+  }
+}
+
+// Langkah pertama sebelum ada situs sama sekali: tiga langkah, bukan daftar
+// kosong yang membingungkan.
+function renderFirstRun(container: HTMLElement): void {
+  const box = document.createElement("div");
+  box.className = "first-run";
+  const title = document.createElement("h2");
+  title.textContent = "Welcome to Larasan";
+  const intro = document.createElement("p");
+  intro.className = "first-intro";
+  intro.textContent = "Three steps and your first site is running.";
+  const list = document.createElement("ol");
+  list.className = "first-steps";
+
+  const components = snapshot?.components ?? [];
+  const active = (id: string): string => components.find((item) => item.id === id)?.active ?? "";
+  const webServer = snapshot?.settings.web_server === "nginx" ? "nginx" : "apache";
+  const webLabel = webServer === "nginx" ? "Nginx" : "Apache";
+
+  const step = (done: boolean, label: string, hint: string, action?: HTMLElement): void => {
+    const item = document.createElement("li");
+    item.className = done ? "first-step done" : "first-step";
+    item.dataset.done = done ? "1" : "0";
+    const mark = document.createElement("span");
+    mark.className = "first-mark";
+    mark.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    text.className = "first-text";
+    const heading = document.createElement("strong");
+    heading.textContent = label;
+    const note = document.createElement("span");
+    note.className = "first-hint";
+    note.textContent = hint;
+    text.append(heading, note);
+    item.append(mark, text);
+    if (action) {
+      item.appendChild(action);
+    }
+    list.appendChild(item);
+  };
+
+  const webVersion = active(webServer);
+  step(webVersion !== "", `Pick a web server (${webLabel})`, webVersion !== ""
+    ? `Installed: ${webLabel} ${webVersion}`
+    : "Not installed yet. Preferences chooses Apache or Nginx.", actionButton("Preferences", openSettings));
+  const phpVersion = active("php");
+  step(phpVersion !== "", "Choose a PHP version", phpVersion !== ""
+    ? `Installed: PHP ${phpVersion}`
+    : "Not installed yet. Components installs PHP.", actionButton("Components", () => void openComponents()));
+  step(false, "Create your first site", "Larasan creates the folder, writes the vhost and hosts entry, and opens it.", actionButton("+ New site", openNewSite));
+
+  box.append(title, intro, list);
+  container.appendChild(box);
+}
+
+function renderSites(sites: SiteView[]): void {
+  const list = el<HTMLDivElement>("site-list");
+  const empty = el<HTMLDivElement>("sites-empty");
+  const head = el<HTMLDivElement>("site-head");
+  list.innerHTML = "";
+  empty.innerHTML = "";
+
+  if (sites.length === 0) {
+    list.classList.add("hidden");
+    head.classList.add("hidden");
+    empty.classList.remove("hidden");
+    renderFirstRun(empty);
+    updateSummary();
+    return;
+  }
+
+  empty.classList.add("hidden");
+  list.classList.remove("hidden");
+  head.classList.remove("hidden");
+
+  const needle = siteFilter.trim().toLowerCase();
+  const shown = sites.filter((site) => needle === "" || site.name.toLowerCase().includes(needle));
+
+  if (shown.length === 0) {
+    const note = document.createElement("p");
+    note.className = "site-none";
+    note.textContent = `No site matches "${siteFilter.trim()}".`;
+    const clear = actionButton("Clear search", () => {
+      siteFilter = "";
+      const input = el<HTMLInputElement>("site-search");
+      input.value = "";
+      renderSites(snapshot?.sites ?? []);
+    });
+    empty.classList.remove("hidden");
+    empty.append(note, clear);
+    updateSummary();
+    return;
+  }
+
+  const phpVersion = shortPhpVersion();
+  for (const site of shown) {
+    const row = document.createElement("div");
+    row.className = site.paused ? "site-row site-paused" : "site-row";
+
+    const name = document.createElement("button");
+    name.className = "link-btn site-name";
+    name.textContent = site.name;
+    name.title = `Open the ${site.name} page`;
+    name.addEventListener("click", () => openSiteDetail(site.name));
+    if (site.paused) {
+      const tag = document.createElement("span");
+      tag.className = "site-tag";
+      tag.textContent = "paused";
+      name.appendChild(tag);
+    }
+    row.appendChild(name);
+
+    const address = document.createElement("button");
+    address.className = "link-btn site-address";
+    address.textContent = site.url.replace(/^https?:\/\//, "");
+    if (site.paused) {
+      address.disabled = true;
+      address.title = `${site.name} is paused, so the address is not served. Resume it from www > Sites.`;
+    } else {
+      address.title = `Open ${site.url} in the browser`;
+      address.addEventListener("click", () => {
+        void call("open_url", { url: site.url }).catch(() => undefined);
+      });
+    }
+    row.appendChild(address);
+
+    const folder = document.createElement("span");
+    folder.className = "site-folder";
+    folder.textContent = folderLabel(site);
+    folder.title = site.root;
+    row.appendChild(folder);
+
+    const php = document.createElement("span");
+    php.className = "site-php";
+    php.textContent = phpVersion;
+    php.title = "Every site uses the installed PHP version";
+    row.appendChild(php);
+
+    const httpsCell = document.createElement("span");
+    httpsCell.className = "site-https";
+    if (site.tls) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.innerHTML = ICONS.lock;
+      badge.appendChild(document.createTextNode("On"));
+      badge.title = "HTTPS is on for this site";
+      httpsCell.appendChild(badge);
+    } else {
+      const off = document.createElement("span");
+      off.className = "site-off";
+      off.textContent = "Off";
+      httpsCell.appendChild(off);
+    }
+    row.appendChild(httpsCell);
+
+    const actions = document.createElement("span");
+    actions.className = "site-actions";
+    const openButton = document.createElement("button");
+    openButton.className = "icon-btn site-icon";
+    openButton.appendChild(icon("web"));
+    openButton.title = `Open ${site.url} in the browser`;
+    openButton.setAttribute("aria-label", `Open ${site.name} in the browser`);
+    if (site.paused) {
+      openButton.disabled = true;
+      openButton.title = `${site.name} is paused. Resume it from www > Sites.`;
+    } else {
+      openButton.addEventListener("click", () => {
+        void call("open_url", { url: site.url }).catch(() => undefined);
+      });
+    }
+    const folderButton = document.createElement("button");
+    folderButton.className = "icon-btn site-icon";
+    folderButton.appendChild(icon("root"));
+    folderButton.title = `Open the www folder (this site lives in ${folderLabel(site)})`;
+    folderButton.setAttribute("aria-label", `Open the folder of ${site.name}`);
+    folderButton.addEventListener("click", () => {
+      void call("open_path", { kind: "www" }).catch(() => undefined);
+    });
+    actions.append(openButton, folderButton);
+    row.appendChild(actions);
+
+    list.appendChild(row);
+  }
+  updateSummary();
+}
+
+// Halaman detail satu situs: alamat, aksi, dan kartu folder/PHP/HTTPS.
+function openSiteDetail(name: string): void {
+  const site = (snapshot?.sites ?? []).find((item) => item.name === name);
+  if (!site) {
+    return;
+  }
+  const databases = snapshot?.databases ?? [];
+  const access = databases.find((item) => item.engine === "mysql");
+  const mysqlRunning = (snapshot?.services ?? []).some((service) => service.id === "mysql" && service.running);
+
+  openPanel("Site", (body) => {
+    el("panel-title").textContent = `Sites / ${site.name}`;
+
+    const head = document.createElement("div");
+    head.className = "site-detail-head";
+    const crumb = document.createElement("p");
+    crumb.className = "site-crumb";
+    crumb.textContent = "Sites";
+    const title = document.createElement("h2");
+    title.className = "site-detail-name";
+    title.textContent = site.name;
+    const address = document.createElement("button");
+    address.className = "link-btn site-detail-address";
+    address.textContent = site.url.replace(/^https?:\/\//, "");
+    if (site.paused) {
+      address.disabled = true;
+      address.title = `${site.name} is paused. Resume it from www > Sites.`;
+    } else {
+      address.title = `Open ${site.url} in the browser`;
+      address.addEventListener("click", () => {
+        void call("open_url", { url: site.url }).catch(() => undefined);
+      });
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "site-detail-actions";
+    const openBrowser = document.createElement("button");
+    openBrowser.className = "link-btn panel-btn";
+    openBrowser.textContent = "Open in browser";
+    openBrowser.title = `Open ${site.url} in the browser`;
+    openBrowser.disabled = site.paused;
+    openBrowser.addEventListener("click", () => {
+      void call("open_url", { url: site.url }).catch(() => undefined);
+    });
+    const openFolder = document.createElement("button");
+    openFolder.className = "link-btn panel-btn";
+    openFolder.textContent = "Open folder";
+    openFolder.title = `Open the www folder (${folderLabel(site)} lives inside it)`;
+    openFolder.addEventListener("click", () => {
+      void call("open_path", { kind: "www" }).catch(() => undefined);
+    });
+    actions.append(openBrowser, openFolder, sqlsanAction(access, mysqlRunning));
+    const main = document.createElement("div");
+    main.className = "site-detail-main";
+    main.append(title, address);
+    head.append(crumb, main, actions);
+    body.appendChild(head);
+
+    const cards = document.createElement("div");
+    cards.className = "site-cards";
+
+    const card = (heading: string, value: string, hint: string, extra?: HTMLElement): void => {
+      const box = document.createElement("div");
+      box.className = "site-card";
+      const label = document.createElement("p");
+      label.className = "site-card-label";
+      label.textContent = heading;
+      const text = document.createElement("p");
+      text.className = "site-card-value";
+      text.textContent = value;
+      const note = document.createElement("p");
+      note.className = "site-card-hint";
+      note.textContent = hint;
+      box.append(label, text, note);
+      if (extra) {
+        box.appendChild(extra);
+      }
+      cards.appendChild(box);
+    };
+
+    card("Folder", folderLabel(site), site.root);
+    card("PHP", shortPhpVersion(), "Applies to every site. Per-site versions are not available yet.");
+
+    const httpsBox = document.createElement("div");
+    httpsBox.className = "site-card";
+    const httpsLabel = document.createElement("p");
+    httpsLabel.className = "site-card-label";
+    httpsLabel.textContent = "HTTPS";
+    const httpsValue = document.createElement("p");
+    httpsValue.className = "site-card-value";
+    if (site.tls) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.innerHTML = ICONS.lock;
+      badge.appendChild(document.createTextNode("On"));
+      httpsValue.appendChild(badge);
+    } else {
+      httpsValue.textContent = "Off";
+    }
+    const httpsHint = document.createElement("p");
+    httpsHint.className = "site-card-hint";
+    httpsHint.textContent = site.tls
+      ? "The local certificate is trusted by Windows."
+      : "Turn it on to get a local certificate for this site.";
+    httpsBox.append(httpsLabel, httpsValue, httpsHint);
+    if (!site.tls) {
+      const enable = document.createElement("button");
+      enable.className = "link-btn panel-btn";
+      enable.textContent = "Enable HTTPS";
+      enable.addEventListener("click", () => {
+        void (async () => {
+          enable.disabled = true;
+          try {
+            await call("make_cert", { name: site.name });
+            banner(`HTTPS enabled for ${site.name}.`, "success");
+            await refresh();
+            if (panelIs(`Sites / ${site.name}`)) {
+              openSiteDetail(site.name);
+            }
+          } catch {
+            enable.disabled = false;
+          }
+        })();
+      });
+      httpsBox.appendChild(enable);
+    }
+    cards.appendChild(httpsBox);
+    body.appendChild(cards);
+  });
+}
+
+// ---------------------------------------------------------------- situs baru
+
+// Satu dialog untuk semua langkah membuat situs: folder, TLD, sertifikat,
+// vhost, hosts, lalu peramban. Tiap langkah tampil apa adanya, termasuk yang
+// gagal, supaya pengguna tahu bagian mana yang belum jadi.
+function openNewSite(): void {
+  const current = snapshot?.settings;
+  if (!current) {
+    return;
+  }
+  const settings = current;
+  const dialog = el<HTMLDialogElement>("dialog");
+  const form = el<HTMLFormElement>("dialog-form");
+  const body = el<HTMLDivElement>("dialog-body");
+  const ok = el<HTMLButtonElement>("dialog-ok");
+  const cancel = el<HTMLButtonElement>("dialog-cancel");
+  if (dialog.open) {
+    dialog.close("cancel");
+  }
+  el("dialog-title").textContent = "New site";
+  ok.textContent = "Create site";
+  ok.disabled = false;
+  body.innerHTML = "";
+
+  const row = (label: string, hint?: string): HTMLDivElement => {
+    const wrap = document.createElement("div");
+    wrap.className = "dialog-row";
+    const text = document.createElement("label");
+    text.appendChild(document.createTextNode(label));
+    wrap.appendChild(text);
+    if (hint) {
+      const note = document.createElement("span");
+      note.className = "field-hint";
+      note.textContent = hint;
+      wrap.appendChild(note);
+    }
+    body.appendChild(wrap);
+    return wrap;
+  };
+
+  const nameRow = row("Site name", "Lowercase letters, digits and hyphens. The folder www/<name> is created for you.");
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.name = "name";
+  nameInput.spellcheck = false;
+  nameInput.autocomplete = "off";
+  nameInput.placeholder = "toko-online";
+  nameInput.required = true;
+  nameRow.querySelector("label")?.appendChild(nameInput);
+
+  const tldRow = row("Domain ending (TLD)", `Sites open as <name>.<tld>. The same TLD is used for every site.`);
+  const tldInput = document.createElement("input");
+  tldInput.type = "text";
+  tldInput.name = "tld";
+  tldInput.spellcheck = false;
+  tldInput.autocomplete = "off";
+  tldInput.value = settings.tld;
+  tldRow.querySelector("label")?.appendChild(tldInput);
+
+  const info = document.createElement("div");
+  info.className = "dialog-info";
+  const folderLine = document.createElement("p");
+  const phpLine = document.createElement("p");
+  const addressLine = document.createElement("p");
+  info.append(folderLine, phpLine, addressLine);
+  body.appendChild(info);
+
+  const httpsRow = document.createElement("label");
+  httpsRow.className = "dialog-check";
+  const https = document.createElement("input");
+  https.type = "checkbox";
+  https.name = "https";
+  httpsRow.append(https, document.createTextNode("Create an HTTPS certificate for this site"));
+  body.appendChild(httpsRow);
+
+  const steps = document.createElement("ol");
+  steps.className = "steps hidden";
+  body.appendChild(steps);
+
+  const error = document.createElement("p");
+  error.className = "dialog-error hidden";
+  error.setAttribute("role", "alert");
+  body.appendChild(error);
+
+  const nameError = document.createElement("span");
+  nameError.className = "field-error";
+  nameError.setAttribute("role", "alert");
+  nameRow.appendChild(nameError);
+  const tldError = document.createElement("span");
+  tldError.className = "field-error";
+  tldError.setAttribute("role", "alert");
+  tldRow.appendChild(tldError);
+
+  const nameProblem = (raw: string): string | null => {
+    const value = raw.trim();
+    if (value === "") {
+      return "Enter a site name.";
+    }
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(value)) {
+      return "Use lowercase letters, digits and hyphens, without dots.";
+    }
+    if (value.endsWith("-")) {
+      return "Do not end with a hyphen.";
+    }
+    if ((snapshot?.sites ?? []).some((site) => site.name.toLowerCase() === value)) {
+      return "A site with this name already exists.";
+    }
+    return null;
+  };
+
+  const tldProblem = (raw: string): string | null => {
+    const value = raw.trim();
+    if (value === "") {
+      return "Enter a domain ending such as test.";
+    }
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(value)) {
+      return "Use lowercase letters, digits and hyphens, without dots.";
+    }
+    if (value.endsWith("-")) {
+      return "Do not end with a hyphen.";
+    }
+    return null;
+  };
+
+  const refreshInfo = (): void => {
+    const name = nameInput.value.trim();
+    const tld = tldInput.value.trim();
+    folderLine.textContent = `Folder: www/${name || "..."}`;
+    phpLine.textContent = `PHP: ${shortPhpVersion()} (the installed version)`;
+    addressLine.textContent = `Address: ${siteUrlFor(name || "<name>", tld || settings.tld, https.checked).replace(/^https?:\/\//, "")}`;
+    const nameIssue = nameProblem(nameInput.value);
+    const tldIssue = tldProblem(tldInput.value);
+    nameError.textContent = nameInput.value === "" ? "" : nameIssue ?? "";
+    tldError.textContent = tldIssue !== null && tldInput.value !== settings.tld ? tldIssue : "";
+    ok.disabled = nameIssue !== null || tldIssue !== null;
+  };
+
+  nameInput.addEventListener("input", refreshInfo);
+  tldInput.addEventListener("input", refreshInfo);
+  https.addEventListener("change", refreshInfo);
+
+  refreshInfo();
+  nameInput.focus();
+
+  let settled = false;
+  const finish = (): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    form.removeEventListener("submit", onSubmit);
+    cancel.removeEventListener("click", onCancel);
+    dialog.removeEventListener("cancel", onCancel);
+    if (dialog.open) {
+      dialog.close("ok");
+    }
+  };
+
+  function onCancel(): void {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    form.removeEventListener("submit", onSubmit);
+    cancel.removeEventListener("click", onCancel);
+    dialog.removeEventListener("cancel", onCancel);
+    if (dialog.open) {
+      dialog.close("cancel");
+    }
+  }
+
+  const stepList = [
+    ["folder", "Create the folder www/<name>"],
+    ["tld", "Save the TLD"],
+    ["cert", "Create the HTTPS certificate"],
+    ["sync", "Write the vhost files and update the hosts file"],
+    ["open", "Open the site in the browser"],
+  ] as const;
+
+  const buildSteps = (): Map<string, HTMLLIElement> => {
+    steps.innerHTML = "";
+    const map = new Map<string, HTMLLIElement>();
+    for (const [key, label] of stepList) {
+      const item = document.createElement("li");
+      item.dataset.state = "pending";
+      item.textContent = label;
+      steps.appendChild(item);
+      map.set(key, item);
+    }
+    return map;
+  };
+
+  async function onSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    const name = nameInput.value.trim();
+    const tld = tldInput.value.trim();
+    const nameIssue = nameProblem(name);
+    const tldIssue = tldProblem(tld);
+    nameError.textContent = nameIssue ?? "";
+    tldError.textContent = tldIssue ?? "";
+    if (nameIssue !== null || tldIssue !== null) {
+      return;
+    }
+
+    ok.disabled = true;
+    cancel.disabled = true;
+    nameInput.disabled = true;
+    tldInput.disabled = true;
+    https.disabled = true;
+    error.classList.add("hidden");
+    steps.classList.remove("hidden");
+    const items = buildSteps();
+
+    const runStep = async (key: string, work: () => Promise<unknown>): Promise<void> => {
+      const item = items.get(key);
+      if (item) {
+        item.dataset.state = "running";
+      }
+      try {
+        await work();
+        if (item) {
+          item.dataset.state = "done";
+        }
+      } catch (failure) {
+        if (item) {
+          item.dataset.state = "failed";
+          const reason = document.createElement("span");
+          reason.className = "step-error";
+          reason.textContent = String(failure);
+          item.appendChild(reason);
+        }
+        throw failure;
+      }
+    };
+
+    const url = siteUrlFor(name, tld, https.checked);
+    try {
+      await runStep("folder", () => invoke("quick_app", { kind: "blank", name }));
+      if (tld !== settings.tld) {
+        await runStep("tld", () => invoke("save_settings", { settings: { ...settings, tld } }));
+      } else {
+        const item = items.get("tld");
+        if (item) {
+          item.dataset.state = "skipped";
+          item.textContent = `Save the TLD: already ${tld}`;
+        }
+      }
+      if (https.checked) {
+        await runStep("cert", () => invoke("make_cert", { name }));
+      } else {
+        const item = items.get("cert");
+        if (item) {
+          item.dataset.state = "skipped";
+          item.textContent = "Create the HTTPS certificate: not requested";
+        }
+      }
+      await runStep("sync", () => invoke("sync_sites"));
+      lastSyncAt = new Date();
+      await runStep("open", () => invoke("open_url", { url }));
+      banner(`${name} is ready at ${url}`, "success");
+      await refresh();
+      finish();
+    } catch (failure) {
+      error.textContent = `The site was not finished: ${String(failure)}`;
+      error.classList.remove("hidden");
+      banner(`The site ${name} was not finished: ${String(failure)}`, "error");
+      ok.disabled = false;
+      cancel.disabled = false;
+      cancel.textContent = "Close";
+      nameInput.disabled = false;
+      tldInput.disabled = false;
+      https.disabled = false;
+      await refresh();
+    }
+  }
+
+  cancel.textContent = "Cancel";
+  form.addEventListener("submit", onSubmit);
+  cancel.addEventListener("click", onCancel);
+  dialog.addEventListener("cancel", onCancel);
+  dialog.showModal();
 }
 
 // ---------------------------------------------------------------- dialog
@@ -1615,6 +2723,9 @@ function menuNodes(): MenuNode[] {
           ],
         },
         { label: "Log", action: () => void openLog() },
+        { label: "Database...", action: openDatabase },
+        { label: "Terminal", action: () => void call("open_path", { kind: "terminal" }) },
+        { label: "Root folder", action: () => void call("open_path", { kind: "root" }) },
         { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
         { label: "Help", icon: "m_help", action: openHelp },
@@ -1843,6 +2954,44 @@ function fileName(path: string): string {
 // backup dibaca dari manifest lewat perintah `list_backups`; kalau perintah
 // itu tidak ada, panel mengatakannya dan tidak menawarkan kolom berkas yang
 // harus diketik sendiri.
+// Satu tombol "Open in SQLsan" untuk panel Database dan halaman situs.
+// Pesan galat backend (belum terpasang, versi terlalu lama) dibiarkan apa
+// adanya di banner, tidak diganti dengan kalimat sendiri.
+function sqlsanAction(access: DatabaseAccess | undefined, running: boolean): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "link-btn panel-btn";
+  button.textContent = "Open in SQLsan";
+  if (!access) {
+    button.disabled = true;
+    button.title = "Larasan has no database yet. Start MariaDB once.";
+    return button;
+  }
+  if (!running) {
+    button.disabled = true;
+    button.title = "Start MariaDB first: SQLsan connects to a running server.";
+    return button;
+  }
+  button.title = `Open SQLsan connected to ${access.database} at 127.0.0.1:${access.port}`;
+  button.addEventListener("click", () => {
+    void (async () => {
+      button.disabled = true;
+      try {
+        await call("open_sqlsan", {
+          host: "127.0.0.1",
+          port: access.port,
+          user: access.user,
+          database: access.database,
+        });
+      } catch {
+        // call() sudah menampilkan pesan backend apa adanya.
+      } finally {
+        button.disabled = false;
+      }
+    })();
+  });
+  return button;
+}
+
 function openDatabase(): void {
   const rows = (snapshot?.services ?? []).filter((service) => service.id === "mysql");
   const databases = snapshot?.databases ?? [];
@@ -1863,6 +3012,55 @@ function openDatabase(): void {
       .join("\n");
     body.appendChild(pre);
 
+    // Membuat backup dari panel ini: nama database diambil dari akses yang
+    // dilaporkan engine, bukan diketik ulang oleh pengguna.
+    const access = databases.find((item) => item.engine === "mysql");
+    const sqlsanRow = document.createElement("div");
+    sqlsanRow.className = "panel-actions full";
+    const sqlsanNote = document.createElement("span");
+    sqlsanNote.className = "panel-note";
+    sqlsanNote.textContent = access
+      ? "SQLsan opens connected to this database. It asks for the password itself."
+      : "Start MariaDB once so Larasan creates its database.";
+    sqlsanRow.append(sqlsanAction(access, rows.some((service) => service.running)), sqlsanNote);
+    body.appendChild(sqlsanRow);
+
+    const backupHeading = document.createElement("h3");
+    backupHeading.className = "help-heading";
+    backupHeading.textContent = "Make a backup";
+    const backupStatus = document.createElement("p");
+    backupStatus.className = "panel-note";
+    backupStatus.textContent = access
+      ? `Writes a .sql dump of ${access.database} to data/backups.`
+      : "Larasan has not created its database yet, so there is nothing to back up.";
+    const backupRow = document.createElement("div");
+    backupRow.className = "setup-row";
+    const backupButton = actionButton("Back up now", () => {
+      if (!access) {
+        return;
+      }
+      void (async () => {
+        backupButton.disabled = true;
+        backupStatus.textContent = "Writing the backup...";
+        try {
+          const path = await call<string>("backup_now", { engine: "mysql", database: access.database });
+          banner(`Backup written: ${path}`, "success", path);
+          backupStatus.textContent = `Backup written: ${path}`;
+          await load();
+        } catch {
+          backupStatus.textContent = "The backup was not written; see the message below.";
+        } finally {
+          backupButton.disabled = false;
+        }
+      })();
+    });
+    if (!access) {
+      backupButton.disabled = true;
+      backupButton.title = "Start MariaDB once so Larasan creates its database";
+    }
+    backupRow.appendChild(backupButton);
+    body.append(backupHeading, backupStatus, backupRow);
+
     const heading = document.createElement("h3");
     heading.className = "help-heading";
     heading.textContent = "Restore from a backup";
@@ -1872,6 +3070,15 @@ function openDatabase(): void {
     const list = document.createElement("div");
     list.className = "setup-list";
     body.append(heading, status, list);
+
+    const load = async (): Promise<void> => {
+      try {
+        const entries = await invoke<BackupEntry[]>("list_backups");
+        render(Array.isArray(entries) ? entries : []);
+      } catch (error) {
+        status.textContent = `Larasan could not read the list of backups in data/backups: ${String(error)}`;
+      }
+    };
 
     const render = (entries: BackupEntry[]): void => {
       list.innerHTML = "";
@@ -1890,7 +3097,10 @@ function openDatabase(): void {
       for (const entry of sorted) {
         const option = document.createElement("option");
         option.value = entry.file;
-        option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}`;
+        const size = typeof entry.byte_size === "number" && entry.byte_size > 0
+          ? ` · ${megabytes(entry.byte_size)}`
+          : "";
+        option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}${size}`;
         select.appendChild(option);
       }
       const target = document.createElement("span");
@@ -1960,14 +3170,7 @@ function openDatabase(): void {
       list.appendChild(row);
     };
 
-    void (async () => {
-      try {
-        const entries = await invoke<BackupEntry[]>("list_backups");
-        render(Array.isArray(entries) ? entries : []);
-      } catch (error) {
-        status.textContent = `Larasan could not read the list of backups in data/backups: ${String(error)}`;
-      }
-    })();
+    void load();
   });
 }
 
@@ -2190,11 +3393,6 @@ let setupPrompted = false;
 
 const ACTION_BUTTONS = [
   "menu-button",
-  "btn-toggle",
-  "btn-web",
-  "btn-database",
-  "btn-terminal",
-  "btn-root",
   "btn-help",
   "btn-question",
   "btn-preferences",
@@ -2216,12 +3414,7 @@ function renderFatalError(message: string): void {
   snapshot = null;
   stopLogTimer();
   el("service-list").innerHTML = "";
-  el("port-list").innerHTML = "";
-  el("toggle-label").textContent = "Start";
-  const deadIcon = el("btn-toggle").querySelector(".ico");
-  if (deadIcon) {
-    deadIcon.innerHTML = ICONS.start;
-  }
+  el("site-list").innerHTML = "";
   const box = el<HTMLDivElement>("dashboard-error");
   box.innerHTML = "";
   box.classList.remove("hidden");
@@ -2288,14 +3481,12 @@ function renderSnapshot(next: Snapshot): void {
     `Larasan 2026 v${VERSION} [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
 
   renderServices(next.services);
+  renderSites(next.sites);
+  updateSummary();
 
-  const running = next.services.filter((service) => service.running).length;
-  el("toggle-label").textContent = running > 0 ? "Stop" : "Start";
-  const toggleButton = el("btn-toggle");
-  const toggleIcon = toggleButton.querySelector(".ico");
-  if (toggleIcon) {
-    toggleIcon.innerHTML = running > 0 ? ICONS.stop : ICONS.start;
-  }
+  // "Start services when Larasan opens": backend membaca settings.autostart_on_launch
+  // dan menjalankan start_all sendiri saat aplikasi dibuka (src-tauri/src/state.rs).
+  // UI hanya menyimpan pilihannya, tidak menyalakan layanan lagi dari sini.
 
   if (!setupPrompted) {
     const installed = (id: string): boolean =>
@@ -2367,6 +3558,20 @@ function wire(): void {
   el("btn-question").addEventListener("click", openAbout);
   el("btn-preferences").addEventListener("click", openSettings);
 
+  // Tombol Sync sites di kepala daftar service: menulis ulang vhost dan hosts.
+  const syncAll = el<HTMLButtonElement>("btn-sync");
+  syncAll.title = "Write the vhost files for every site and update the hosts file";
+  syncAll.addEventListener("click", () => {
+    void (async () => {
+      syncAll.disabled = true;
+      try {
+        await runSyncSites();
+      } finally {
+        syncAll.disabled = false;
+      }
+    })();
+  });
+
   for (const [id, action] of [
     ["win-min", "minimize"],
     ["win-max", "maximize"],
@@ -2378,6 +3583,8 @@ function wire(): void {
   }
   wireUpdates();
 
+  // Start all / Stop all: dulu tombol di bar bawah, sekarang satu tautan di
+  // kepala bagian Services.
   el("btn-toggle").addEventListener("click", async () => {
     const button = el<HTMLButtonElement>("btn-toggle");
     if (button.dataset.busy === "1") {
@@ -2387,9 +3594,8 @@ function wire(): void {
     button.dataset.busy = "1";
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    const label = el("toggle-label");
-    const previous = label.textContent;
-    label.textContent = running ? "Stopping..." : "Starting...";
+    const previous = button.textContent ?? "";
+    button.textContent = running ? "Stopping..." : "Starting...";
     try {
       const report = await call<ActionReport>(running ? "stop_all" : "start_all");
       banner(
@@ -2403,43 +3609,21 @@ function wire(): void {
       button.dataset.busy = "0";
       button.disabled = snapshot === null;
       button.removeAttribute("aria-busy");
-      if (label.textContent === "Stopping..." || label.textContent === "Starting...") {
-        label.textContent = previous;
+      if (button.textContent === "Stopping..." || button.textContent === "Starting...") {
+        button.textContent = previous;
       }
+      updateSummary();
     }
   });
 
-  el("btn-web").addEventListener("click", () => {
-    const sites = snapshot?.sites ?? [];
-    if (sites.length === 0) {
-      banner("There are no folders in www yet. Create a project from the Quick app menu.", "error");
-      return;
-    }
-    const openSite = sites.find((item) => !item.paused);
-    if (!openSite) {
-      banner("Every site is paused, so there is nothing to open. Use www > Sites to resume one.", "error");
-      return;
-    }
-    void call("open_url", { url: openSite.url });
+  // Pencarian situs menyaring daftar tanpa memuat ulang snapshot.
+  el("site-search").addEventListener("input", (event) => {
+    const target = event.target;
+    siteFilter = target instanceof HTMLInputElement ? target.value : "";
+    renderSites(snapshot?.sites ?? []);
   });
 
-  el("btn-database").addEventListener("click", openDatabase);
-
-  const setIcon = (buttonId: string, name: string): void => {
-    const button = el(buttonId);
-    const existing = button.querySelector(".ico");
-    if (existing) {
-      existing.remove();
-    }
-    button.prepend(icon(name));
-  };
-  setIcon("btn-web", "web");
-  setIcon("btn-database", "database");
-  setIcon("btn-terminal", "terminal");
-  setIcon("btn-root", "root");
-
-  el("btn-terminal").addEventListener("click", () => void call("open_path", { kind: "terminal" }));
-  el("btn-root").addEventListener("click", () => void call("open_path", { kind: "root" }));
+  el("btn-new-site").addEventListener("click", openNewSite);
 
   window.addEventListener("resize", () => {
     syncBannerSpace();

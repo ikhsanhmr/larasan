@@ -12,9 +12,9 @@
         <span class="title-icon"></span>
         <span id="window-title" class="title-text">Larasan</span>
         <span class="win-buttons">
-          <button id="win-min" class="win-btn" aria-label="Minimize">&#8211;</button>
-          <button id="win-max" class="win-btn" aria-label="Maximize">&#9633;</button>
-          <button id="win-close" class="win-btn close" aria-label="Close">&#10005;</button>
+          <button id="win-min" class="win-btn" title="Minimize" aria-label="Minimize">&#8211;</button>
+          <button id="win-max" class="win-btn" title="Maximize" aria-label="Maximize">&#9633;</button>
+          <button id="win-close" class="win-btn close" title="Close" aria-label="Close">&#10005;</button>
         </span>
       </div>
 
@@ -25,17 +25,52 @@
         </button>
         <div class="top-right">
           <span class="chip">[default]</span>
-          <button id="btn-help" class="icon-btn help" title="Help">h</button>
-          <button id="btn-question" class="icon-btn" title="About">?</button>
-          <button id="btn-preferences" class="icon-btn" title="Settings">&#9881;</button>
-          <button id="btn-update" class="icon-btn" title="Check for updates">&#8635;</button>
+          <button id="btn-help" class="top-text" title="How Larasan works: menus, keyboard, services and sites" aria-label="Help">Help</button>
+          <button id="btn-question" class="top-text" title="Version, folders and what is installed" aria-label="About Larasan">About</button>
+          <button id="btn-preferences" class="icon-btn" title="Preferences: web server, ports, backups and updates" aria-label="Preferences">&#9881;</button>
+          <button id="btn-update" class="icon-btn" title="Check for updates" aria-label="Check for updates">&#8635;</button>
         </div>
       </div>
 
       <div id="dashboard" class="dashboard">
-        <div class="services" id="service-list"></div>
-        <div class="port-column" id="port-list"></div>
-        <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
+        <div class="page-head">
+          <div class="page-title-block">
+            <h1 class="page-title">Sites</h1>
+            <p id="page-summary" class="page-summary"></p>
+          </div>
+          <div class="page-actions">
+            <label class="site-search">
+              <input id="site-search" type="search" placeholder="Search sites" aria-label="Search sites" />
+            </label>
+            <button id="btn-sync" class="link-btn panel-btn">Sync</button>
+            <button id="btn-new-site" class="link-btn panel-btn primary">+ New site</button>
+          </div>
+        </div>
+
+        <section class="sites-block">
+          <div id="site-head" class="site-head" aria-hidden="true">
+            <span>Site</span>
+            <span>Address</span>
+            <span>Folder</span>
+            <span>PHP</span>
+            <span>HTTPS</span>
+            <span></span>
+          </div>
+          <div id="site-list" class="site-rows"></div>
+          <div id="sites-empty" class="sites-empty hidden"></div>
+        </section>
+
+        <section class="services-block">
+          <div class="section-head">
+            <h2>Services</h2>
+            <span class="section-side">
+              <span id="services-summary" class="section-note"></span>
+              <button id="btn-toggle" class="link-btn">Stop all</button>
+            </span>
+          </div>
+          <div class="services" id="service-list"></div>
+          <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
+        </section>
       </div>
 
       <div id="panel" class="panel hidden">
@@ -48,13 +83,6 @@
 
       <div id="banner" class="banner" role="status" hidden><span id="banner-text" class="banner-text"></span><button id="banner-close" class="banner-close" aria-label="Dismiss message"></button></div>
 
-      <div class="bottombar">
-        <button id="btn-toggle" class="bar-btn"><span class="ico">&#9632;</span><span id="toggle-label">Start</span></button>
-        <button id="btn-web" class="bar-btn"><span class="ico">&#127760;</span>Web</button>
-        <button id="btn-database" class="bar-btn"><span class="ico">&#128449;</span>Database</button>
-        <button id="btn-terminal" class="bar-btn"><span class="ico">&#9000;</span>Terminal</button>
-        <button id="btn-root" class="bar-btn"><span class="ico">&#128193;</span>Root</button>
-      </div>
     </div>
 
     <div id="menu" class="menu hidden" role="menu" aria-label="Main menu"></div>

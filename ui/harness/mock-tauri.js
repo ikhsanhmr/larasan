@@ -22,8 +22,12 @@
 //   cleannone=1             clean_postgres_remnants tidak menemukan sisa
 //   profilefail=1           start_profile melaporkan service yang gagal
 //   norun=1                 semua service berhenti (tombol pilih port hidup)
+//   startfail=1             start_service gagal (baris service menjelaskan diri)
+//   nosites=1               www kosong (panduan pertama kali)
+//   tls=laravel-app         situs itu sudah punya sertifikat (lencana HTTPS)
 //   ports=free              choose_free_ports tidak memindahkan port apa pun
 //   portfail=1              choose_free_ports gagal
+//   autolaunch=1           settings.autostart_on_launch menyala, MariaDB tetap berhenti
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -73,7 +77,7 @@
 
   // Isi manifest backup Larasan (file, engine, database, created_at).
   const BACKUPS = [
-    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100 }
+    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 }
   ];
 
   const PARAMS = new URLSearchParams(location.search);
@@ -121,7 +125,13 @@
         if (theme) snap.settings.theme = theme;
         if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
         if (PARAMS.get("norun") === "1") snap.services = snap.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
+        if (PARAMS.get("autolaunch") === "1") snap.settings.autostart_on_launch = true;
         if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
+        if (PARAMS.get("nosites") === "1") snap.sites = [];
+        const tlsParam = PARAMS.get("tls");
+        if (tlsParam) {
+          for (const name of tlsParam.split(",")) TLS.add(name.trim());
+        }
         snap.sites = snap.sites.map((s) => TLS.has(s.name) ? { ...s, tls: true, url: s.url.replace(/^http:/, "https:") } : s);
         if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
         if (PARAMS.get("notes") === "1") {
@@ -132,7 +142,12 @@
         }
         return snap;
       }
-      if (cmd === "service_status") return SNAPSHOT.services;
+      if (cmd === "service_status") {
+        if (PARAMS.get("norun") === "1") {
+          return SNAPSHOT.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
+        }
+        return SNAPSHOT.services;
+      }
       if (cmd === "sync_sites") return syncReport();
       if (cmd === "set_site_paused") return syncReport();
       if (cmd === "tail_log") {
@@ -179,6 +194,24 @@
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
         return { started: profile.services, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
       }
+      if (cmd === "start_service") {
+        if (PARAMS.get("startfail") === "1") throw "could not start apache: httpd.exe exited with code 1";
+        return null;
+      }
+      if (cmd === "stop_service") return null;
+      if (cmd === "open_url") return null;
+      if (cmd === "autostart") return PARAMS.get("autostart") !== "off";
+      if (cmd === "set_autostart") return args.enabled === true;
+      if (cmd === "open_sqlsan") {
+        if (PARAMS.get("sqlsanfail") === "1") throw "SQLsan is not installed. Install it from sqlsan.example, then try again.";
+        return null;
+      }
+      if (cmd === "port_report") return [
+        { port: 80, free: false, state: "in-use" },
+        { port: 443, free: true, state: "free" },
+        { port: 3306, free: true, state: "free" },
+        { port: 9000, free: false, state: "in-use" }
+      ];
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
         return NOBACKUPS ? [] : BACKUPS;
