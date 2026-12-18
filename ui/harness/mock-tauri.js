@@ -1,0 +1,123 @@
+// Jembatan Tauri tiruan untuk menjalankan UI Larasan tanpa aplikasi Tauri.
+//
+// Menyediakan window.__TAURI_INTERNALS__.invoke dengan snapshot tetap (6 service,
+// 2 situs, komponen, log, ekstensi, katalog, setup, pembaruan) dan mencatat
+// setiap panggilan di window.__CALLS__ supaya bisa diperiksa.
+//
+// Parameter URL:
+//   theme=light|dark|blue   paksa tema pada snapshot
+//   fail=1                  snapshot selalu gagal (menguji keadaan galat)
+//   failonce=1              snapshot gagal sekali, lalu berhasil
+//   notes=1                 tambahkan dua catatan startup
+//   allpaused=1             semua situs dijeda
+//   extfail=1               set_php_extension gagal
+//   settingsfail=1          save_settings gagal seperti galat serde
+//   nosaveapply=1           jangan pakai pengaturan tersimpan di snapshot berikutnya
+//   logfail=1               tail_log gagal
+
+(function () {
+  const SNAPSHOT = {
+    root: "C:\\laragon",
+    elevated: false,
+    hosts_path: "C:\\Windows\\System32\\drivers\\etc\\hosts",
+    notes: [],
+    settings: {
+      tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
+      postgres_port: 5432, php_fastcgi_port: 9000, web_server: "apache",
+      hosts_path: null, backup_keep: 7, autostart_on_launch: false,
+      system_php_dir: null, theme: "light"
+    },
+    services: [
+      { id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443], uptime_secs: 930, detail: "running" },
+      { id: "nginx", display: "Nginx", running: false, pid: null, ports: [8080], uptime_secs: null, detail: "not installed" },
+      { id: "php", display: "PHP", running: true, pid: 4480, ports: [9000], uptime_secs: 930, detail: "running" },
+      { id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306], uptime_secs: null, detail: "stopped" },
+      { id: "postgres", display: "PostgreSQL", running: false, pid: null, ports: [5432], uptime_secs: null, detail: "not installed" },
+      { id: "ngrok", display: "ngrok", running: false, pid: null, ports: [], uptime_secs: null, detail: "not installed" }
+    ],
+    sites: [
+      { name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app", paused: false, tls: false, php: true },
+      { name: "wordpress", url: "http://wordpress.test", root: "C:\\laragon\\www\\wordpress", paused: true, tls: false, php: true }
+    ],
+    components: [
+      { id: "apache", display: "Apache", installed: ["2.4.62"], active: "2.4.62" },
+      { id: "nginx", display: "Nginx", installed: [], active: null },
+      { id: "php", display: "PHP", installed: ["8.3.14"], active: "8.3.14" },
+      { id: "mariadb", display: "MariaDB", installed: ["11.4.4"], active: "11.4.4" },
+      { id: "postgres", display: "PostgreSQL", installed: [], active: null },
+      { id: "ngrok", display: "ngrok", installed: [], active: null }
+    ]
+  };
+
+  const PARAMS = new URLSearchParams(location.search);
+  const FAIL = PARAMS.get("fail") === "1";
+  const FAILONCE = PARAMS.get("failonce") === "1";
+  const SAVEAPPLY = PARAMS.get("nosaveapply") !== "1"; // snapshot memakai pengaturan yang terakhir disimpan
+  const LOGFAIL = PARAMS.get("logfail") === "1";
+  let SAVED = null;
+  let SNAP_CALLS = 0;
+
+  window.__CALLS__ = [];
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      window.__CALLS__.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
+      if (cmd === "snapshot") {
+        if (FAILONCE && SNAP_CALLS++ === 0) throw "Larasan could not open C:\\laragon: data/state.json is unreadable (invalid JSON at line 12)";
+        if (FAIL) throw "Larasan could not open C:\\laragon: data/state.json is unreadable (invalid JSON at line 12)";
+        const snap = JSON.parse(JSON.stringify(SNAPSHOT));
+        if (SAVEAPPLY && SAVED) snap.settings = JSON.parse(JSON.stringify(SAVED));
+        const theme = PARAMS.get("theme");
+        if (theme) snap.settings.theme = theme;
+        if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
+        if (PARAMS.get("notes") === "1") {
+          snap.notes = [
+            "stopped a leftover process from a previous session: apache (pid 8812)",
+            "stopped a leftover process from a previous session: php-cgi (pid 8830)"
+          ];
+        }
+        return snap;
+      }
+      if (cmd === "service_status") return SNAPSHOT.services;
+      if (cmd === "tail_log") {
+        if (LOGFAIL) throw "could not read C:\\laragon\\logs\\apache.log: access is denied";
+        return [
+          "[Wed Dec 18 17:40:02.113 2026] [mpm_winnt:notice] [pid 4412:tid 712] AH00455: Apache/2.4.62 (Win64) configured -- resuming normal operations",
+          "[Wed Dec 18 17:40:02.114 2026] [core:notice] [pid 4412:tid 712] AH00094: Command line: 'httpd.exe -f C:/laragon/etc/apache2/httpd.conf'"
+        ];
+      }
+      if (cmd === "php_extensions") return [
+        { name: "curl", enabled: true }, { name: "gd", enabled: true },
+        { name: "intl", enabled: false }, { name: "mbstring", enabled: true }
+      ];
+      if (cmd === "read_php_ini") return "; php.ini for Larasan\nmemory_limit = 512M\n";
+      if (cmd === "catalog_templates") return [
+        { id: "apache", display: "Apache", homepage: "https://www.apachelounge.com", url_template: "https://x/{v}.zip", checksum_url_template: null, notes: "" },
+        { id: "php", display: "PHP", homepage: "https://windows.php.net", url_template: "https://x/{v}.zip", checksum_url_template: "https://x/{v}.sha256", notes: "" }
+      ];
+      if (cmd === "setup_plan") return {
+        missing: ["apache", "mariadb"],
+        items: [
+          { id: "apache", display: "Apache", version: "2.4.62", url: "u", checksum: "c", checksum_source: "vendor" },
+          { id: "php", display: "PHP", version: "8.3.14", url: "u", checksum: "c", checksum_source: "vendor" },
+          { id: "mariadb", display: "MariaDB", version: "11.4.4", url: "u", checksum: "c", checksum_source: "vendor" }
+        ],
+        system_php: "C:\\php83",
+        error: null
+      };
+      if (cmd === "setup_progress") return { running: false, component: "", stage: "", downloaded: 0, total: null, finished: [], error: null };
+      if (cmd === "check_update") return { available: true, current_version: "0.1.3", version: "0.1.4", notes: "Fixed the port handling on non standard ports." };
+      if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
+      if (cmd === "backup_now") return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
+      if (cmd === "set_php_extension") {
+        if (PARAMS.get("extfail") === "1") throw "could not write C:\\laragon\\etc\\php\\php.ini: access is denied";
+        return null;
+      }
+      if (cmd === "save_settings") {
+        if (SAVEAPPLY) SAVED = JSON.parse(JSON.stringify(args.settings));
+        if (PARAMS.get("settingsfail") === "1") throw "invalid args `settings` for command `save_settings`: invalid value: integer `70000`, expected u16";
+        return null;
+      }
+      return null;
+    }
+  };
+})();

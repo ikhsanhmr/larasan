@@ -541,6 +541,9 @@ dialog h2 { margin: 0 0 12px; font-size: 14px; }
 dialog button { font: inherit; padding: 5px 12px; border: 1px solid var(--btn-border); border-radius: 4px; background: var(--btn-bg); color: var(--btn-fg); cursor: pointer; }
 dialog button.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); }
 dialog button[disabled] { color: var(--muted); cursor: default; }
+dialog button.primary[disabled] {
+  background: var(--btn-bg); border-color: var(--btn-border); color: var(--muted);
+}
 
 /* Panel pembaruan: bilah progres dan tombol aksi. */
 progress {
@@ -631,3 +634,26 @@ select:focus-visible,
 .setup-row-block .field-error:empty { display: none; }
 .setup-row-block .field-error:not(:empty) { display: block; margin-top: 4px; }
 .help-heading { margin: 0 0 2px; font-size: 12.5px; font-weight: 600; color: var(--fg); }
+
+/* Tombol aksi di panel (Save, Cancel). Kelas link-btn tetap dipakai supaya
+   penguji yang mencari tombol lewat .link-btn tidak perlu diubah; panel-btn
+   yang menentukan tampilannya. */
+.panel-btn {
+  font-size: 13px;
+  padding: 4px 12px;
+  border: 1px solid var(--btn-border);
+  border-radius: 4px;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  cursor: pointer;
+}
+.panel-btn:hover { background: var(--btn-hover-bg); text-decoration: none; }
+.panel-btn.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); }
+.panel-btn.primary:hover { background: var(--primary-bg); text-decoration: none; }
+.panel-btn[disabled],
+.panel-btn.primary[disabled] {
+  background: var(--btn-bg);
+  border-color: var(--btn-border);
+  color: var(--muted);
+  cursor: default;
+}
