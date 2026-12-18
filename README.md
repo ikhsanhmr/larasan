@@ -105,7 +105,7 @@ Semua yang dibutuhkan Larasan berada dalam satu folder. Pindahkan foldernya, dan
 ```
 larasan/
   larasan.exe
-  bin/        apache/ nginx/ php/ mariadb/ postgres/ node/ python/ composer/ phpmyadmin/ mkcert/ ngrok/
+  bin/        apache/ nginx/ php/ mariadb/ postgres/ node/ python/ composer/ mkcert/ ngrok/
   www/        satu subfolder = satu situs
   data/       state.json, mysql/, postgres/, backups/, run/, secrets/
   etc/        vhosts/, apache/, nginx/, mysql/, certs/
@@ -117,15 +117,15 @@ larasan/
 
 Dua isi folder itu perlu diperlakukan sebagai berkas sensitif:
 
-- `data/secrets/` menyimpan kata sandi dan token **dalam teks biasa**: kata sandi user database `larasan`, kata sandi root MariaDB, token ngrok, dan passphrase kunci SSL. Karena itu folder portable ini jangan dibagikan, jangan ditaruh di folder yang tersinkron ke cloud, dan jangan di-commit ke git.
+- `data/secrets/` menyimpan kata sandi dan token **dalam teks biasa**: kata sandi user database `larasan`, kata sandi root MariaDB, dan passphrase kunci SSL. Karena itu folder portable ini jangan dibagikan, jangan ditaruh di folder yang tersinkron ke cloud, dan jangan di-commit ke git.
 - `logs/security.log` mencatat kejadian keamanan, misalnya Larasan dijalankan dari folder yang bisa ditulisi pengguna Windows lain. Cap waktunya **UTC** dengan penanda `Z`, jadi bisa berbeda dari jam dinding setempat.
 
 ## Cara memakai
 
 1. Jalankan `larasan.exe`. Kalau perlu mengubah file hosts, jalankan sebagai Administrator (klik kanan, Run as administrator).
-2. Buka tab Komponen, pasang yang dibutuhkan lewat Quick Add: Apache atau Nginx, PHP, MariaDB, dan seterusnya.
+2. Buka **Tools > Components** untuk melihat yang sudah terpasang, atau **Tools > Set up components** untuk memasang Apache atau Nginx, PHP, dan MariaDB sekaligus dari manifes resmi vendor.
 3. Klik **Start All**.
-4. Buat folder di `www/`, misalnya `www/blog`, lalu klik **Sync vhost**. Situs langsung bisa dibuka di `http://blog.test`.
+4. Buat folder di `www/`, misalnya `www/blog`, lalu klik **Sync sites**. Situs langsung bisa dibuka di `http://blog.test`.
 5. Klik **Stop All** sebelum menutup aplikasi, atau pilih **Keluar** dari tray.
 
 Menutup jendela hanya menyembunyikan aplikasi ke tray. Service tetap jalan sampai kamu memilih Keluar.
@@ -151,17 +151,17 @@ Menutup jendela hanya menyembunyikan aplikasi ke tray. Service tetap jalan sampa
 
 **Tahap 3**
 
-- PostgreSQL, Node.js, Python, Composer, phpMyAdmin
-- Procfile untuk service kustom per situs
-- Profil multi-stack
-- Share lewat ngrok
-- Backup database dengan rotasi berkas
+- PostgreSQL, Node.js, Python, Composer
+- Profil multi-stack, dengan menu Profil di UI
+- Backup database dengan rotasi berkas, dan Restore dari panel Database
+
+Yang **belum** ada di UI walaupun kodenya ada di inti: ngrok (perintahnya ada, tidak ada tombolnya), phpMyAdmin (bisa dipasang dari katalog, tetapi tidak ada yang menyajikannya), dan `Procfile` untuk service kustom per situs (pembacanya ada di inti, tanpa perintah dan tanpa UI). Semuanya sengaja tidak dijanjikan di daftar di atas.
 
 ## Keamanan dan data
 
 - Tidak ada binary pihak ketiga di repo ini. Semua komponen diunduh dari domain resmi vendor saat dipasang.
 - Checksum SHA-256 selalu diperiksa terhadap berkas checksum resmi vendor. Kalau vendor tidak menerbitkan checksum, Larasan menolak memasang dan meminta kamu mengisi checksum-nya. Larasan tidak menanam angka checksum karangan di dalam kode.
-- Tidak ada token atau sandi di repo. Authtoken ngrok disimpan di `data/secrets/` di mesin kamu, bukan di repo.
+- Tidak ada token atau sandi di repo. Kata sandi database dan token yang dibuat Larasan disimpan di `data/secrets/` di mesin kamu, bukan di repo.
 - Data database tidak pernah dihapus saat update, ganti versi, atau uninstall. Yang dihapus hanya berkas backup lama, sesuai jumlah simpan yang kamu atur.
 
 ## Tes

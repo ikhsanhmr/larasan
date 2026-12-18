@@ -1809,6 +1809,28 @@ impl Larasan {
     /// Restore database dari berkas backup Larasan. Cadangan pengaman dibuat
     /// lebih dulu (tanpa prune, supaya berkas yang sedang dipulihkan tidak ikut
     /// terhapus), jadi isi lama masih bisa dipulihkan kalau restore gagal.
+    /// Backup yang tercatat di manifest `data/backups`, terbaru dulu.
+    ///
+    /// Hanya berkas yang benar-benar ada yang dikembalikan: manifest bisa
+    /// menyebut berkas yang sudah dihapus pengguna, dan tombol Restore tidak
+    /// boleh menawarkan berkas yang tidak ada. Manifest yang rusak atau belum
+    /// ada dibaca sebagai daftar kosong, bukan galat.
+    pub fn backups(&self) -> Vec<(backup::BackupEntry, PathBuf)> {
+        let dir = self.layout.backups();
+        let manifest = backup::load_manifest(&dir);
+        let mut hasil: Vec<(backup::BackupEntry, PathBuf)> = manifest
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let path = dir.join(&entry.file);
+                (entry, path)
+            })
+            .filter(|(_, path)| path.is_file())
+            .collect();
+        hasil.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.created_at));
+        hasil
+    }
+
     pub fn restore_backup(
         &mut self,
         engine: &str,
@@ -2619,6 +2641,33 @@ mod tests {
             "tidak ada berkas sementara"
         );
     }
+    #[test]
+    fn daftar_backup_menyaring_berkas_hilang_dan_manifest_rusak() {
+        let dir = crate::testutil::tempdir_aman();
+        let engine = engine_di(dir.path());
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("mkdir");
+        std::fs::write(backups.join("mysql-blog-1.sql"), "x").expect("berkas");
+        std::fs::write(
+            backups.join("manifest.json"),
+            r#"{"version":1,"entries":[
+                {"file":"mysql-blog-1.sql","engine":"mysql","database":"blog","created_at":10},
+                {"file":"sudah-dihapus.sql","engine":"mysql","database":"blog","created_at":20}
+            ]}"#,
+        )
+        .expect("manifest");
+
+        let daftar = engine.backups();
+        assert_eq!(daftar.len(), 1, "berkas yang tidak ada harus disaring");
+        assert_eq!(daftar[0].0.file, "mysql-blog-1.sql");
+        assert_eq!(daftar[0].0.database, "blog");
+        assert!(daftar[0].1.is_file(), "path harus menunjuk berkasnya");
+
+        // Manifest rusak: daftar kosong, bukan galat.
+        std::fs::write(backups.join("manifest.json"), "{bukan json").expect("rusak");
+        assert!(engine.backups().is_empty());
+    }
+
     #[test]
     fn pengaturan_tidak_tersimpan_kalau_sync_gagal() {
         // B-37: state disimpan setelah situs dan hosts ditulis. Kalau hosts

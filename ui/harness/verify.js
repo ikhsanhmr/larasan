@@ -51,6 +51,30 @@ const openQuick = async (kind) => {
   item(kind).click();
   await wait(260);
 };
+// Menu bertingkat: arahkan kursor ke tiap label kecuali yang terakhir, lalu
+// klik label terakhir. Dipakai untuk Tools > Profiles > <nama>.
+const hoverLabel = (doc, label) => {
+  const node = [...doc.querySelectorAll("#menu .menu-item")].find((n) => n.querySelector(".label")?.textContent === label);
+  if (node) node.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  return node;
+};
+const clickLabel = (doc, label) => {
+  const node = [...doc.querySelectorAll("#menu .menu-item")].find((n) => n.querySelector(".label")?.textContent === label);
+  if (node) node.click();
+  return node;
+};
+const openPath = async (doc, labels) => {
+  doc.body.click();
+  await wait(90);
+  doc.getElementById("menu-button").click();
+  await wait(170);
+  for (const label of labels.slice(0, -1)) {
+    hoverLabel(doc, label);
+    await wait(120);
+  }
+  clickLabel(doc, labels[labels.length - 1]);
+  await wait(380);
+};
 (async () => {
   // Halaman yang dimuat di dalam iframe (untuk memeriksa keadaan lain) juga
   // menerima skrip ini; hanya jendela teratas yang menjalankan pemeriksaan.
@@ -243,6 +267,151 @@ const openQuick = async (kind) => {
   ok("Sites: Pause menyertakan hasil sync",
     pauseBanner.startsWith("laravel-app paused.") && pauseBanner.includes("Apache is not running"), pauseBanner);
   sitesFrame.remove();
+
+  // ---- B-26: tombol Restore di panel Database
+  click("btn-database");
+  await wait(450);
+  const dbSelect = document.querySelector("#panel-body select");
+  ok("Database: daftar backup dari manifest tampil",
+    !!dbSelect && dbSelect.options.length === 2,
+    dbSelect ? [...dbSelect.options].map((option) => option.value).join(",") : "tidak ada select");
+  const dbTarget = document.querySelector("#panel-body .setup-state")?.textContent ?? "";
+  ok("Database: nama database tujuan ditampilkan", dbTarget === "target database: blog (MariaDB)", dbTarget);
+  const restoreBtn = [...document.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Restore...");
+  ok("Database: tombol Restore ada", !!restoreBtn);
+  if (restoreBtn) {
+    restoreBtn.click();
+    await wait(250);
+    const dialogText = document.getElementById("dialog-body").textContent;
+    ok("Database: konfirmasi menyebut data saat ini akan ditimpa",
+      dialogText.includes("overwrites the current contents of database blog") && dialogText.includes("cannot be undone"),
+      dialogText.slice(0, 140));
+    const confirmField = document.querySelector("#dialog-body input");
+    type(confirmField, "blok");
+    document.getElementById("dialog-form").requestSubmit();
+    await wait(220);
+    const stillOpen = document.getElementById("dialog").open;
+    const calledTooSoon = window.__CALLS__.some((c) => c.cmd === "restore_database");
+    ok("Database: nama database yang salah menahan restore", stillOpen && !calledTooSoon,
+      document.getElementById("dialog-body").textContent.slice(0, 120));
+    type(confirmField, "blog");
+    document.getElementById("dialog-form").requestSubmit();
+    await wait(600);
+    const restoreCall = window.__CALLS__.filter((c) => c.cmd === "restore_database").pop();
+    ok("Database: restore_database menerima engine, database, berkas, dan konfirmasi",
+      restoreCall && restoreCall.args.engine === "mysql" && restoreCall.args.database === "blog" &&
+        String(restoreCall.args.dump).endsWith("mysql-blog-1700000100.sql") && restoreCall.args.confirmed === true,
+      JSON.stringify(restoreCall && restoreCall.args));
+    const restoreBanner = document.getElementById("banner").textContent;
+    ok("Database: hasil restore menyebut cadangan pengaman",
+      restoreBanner.includes("Restored blog from mysql-blog-1700000100.sql.") && restoreBanner.includes("saved in"),
+      restoreBanner);
+  }
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  const restoreFailFrame = await frame("restorefail=1");
+  const rfDoc = restoreFailFrame.contentWindow.document;
+  rfDoc.getElementById("btn-database").click();
+  await wait(500);
+  [...rfDoc.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Restore...").click();
+  await wait(250);
+  type(rfDoc.querySelector("#dialog-body input"), "blog");
+  rfDoc.getElementById("dialog-form").requestSubmit();
+  await wait(600);
+  const rfBanner = rfDoc.getElementById("banner");
+  ok("Database: restore yang gagal karena cadangan pengaman tampil apa adanya",
+    rfBanner.className.includes("banner--error") && rfBanner.textContent.includes("could not be saved first"),
+    rfBanner.textContent);
+  restoreFailFrame.remove();
+
+  const noListFrame = await frame("nolist=1");
+  const nlDoc = noListFrame.contentWindow.document;
+  nlDoc.getElementById("btn-database").click();
+  await wait(500);
+  const nlText = [...nlDoc.querySelectorAll("#panel-body .panel-note")].map((n) => n.textContent).join(" | ");
+  const nlButton = [...nlDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
+  ok("Database: tanpa daftar backup tidak ada tombol setengah jadi",
+    nlText.includes("could not read the list of backups") && !nlButton, nlText.slice(0, 160));
+  noListFrame.remove();
+
+  const emptyFrame = await frame("nobackups=1");
+  const emptyDoc = emptyFrame.contentWindow.document;
+  emptyDoc.getElementById("btn-database").click();
+  await wait(500);
+  const emptyText = [...emptyDoc.querySelectorAll("#panel-body .panel-note")].map((n) => n.textContent).join(" | ");
+  const emptyButton = [...emptyDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
+  ok("Database: manifest kosong menyebut cara membuat backup",
+    emptyText.includes("There are no backups in data/backups yet") && !emptyButton, emptyText.slice(0, 160));
+  emptyFrame.remove();
+
+  // ---- B-38: menu profil
+  document.body.click();
+  await wait(100);
+  document.getElementById("menu-button").click();
+  await wait(170);
+  hoverLabel(document, "Tools");
+  await wait(120);
+  hoverLabel(document, "Profiles");
+  await wait(150);
+  const profileLabels = [...document.querySelectorAll("#menu .menu-item .label")].map((n) => n.textContent);
+  ok("menu profil menawarkan lima profil bawaan",
+    ["Web klasik", "Web modern", "Node", "Python", "Minimal"].every((name) => profileLabels.includes(name)),
+    profileLabels.join(","));
+  document.body.click();
+  await wait(120);
+
+  await openPath(document, ["Tools", "Profiles", "Web klasik"]);
+  const startCall = window.__CALLS__.filter((c) => c.cmd === "start_profile").pop();
+  ok("klik profil memanggil start_profile", startCall && startCall.args.name === "Web klasik",
+    JSON.stringify(startCall && startCall.args));
+  ok("banner profil menyebut hasilnya apa adanya",
+    document.getElementById("banner").textContent.startsWith("Profile Web klasik:"),
+    document.getElementById("banner").textContent);
+
+  await openPath(document, ["Tools", "Profiles", "Profile details..."]);
+  const noMatch = document.querySelector("#panel-body .panel-status")?.textContent ?? "";
+  ok("panel profil jujur saat tidak ada profil yang cocok",
+    noMatch === "No profile matches the services that are running now.", noMatch);
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  const activeFrame = await frame("mysql=1");
+  const activeDoc = activeFrame.contentWindow.document;
+  await openPath(activeDoc, ["Tools", "Profiles", "Profile details..."]);
+  const activeStatus = activeDoc.querySelector("#panel-body .panel-status")?.textContent ?? "";
+  ok("panel profil menampilkan profil yang sedang aktif", activeStatus === "Active profile: Web klasik.", activeStatus);
+  activeFrame.remove();
+
+  const profileFailFrame = await frame("profilefail=1");
+  const pfDoc = profileFailFrame.contentWindow.document;
+  await openPath(pfDoc, ["Tools", "Profiles", "Node"]);
+  const pfBanner = pfDoc.getElementById("banner");
+  ok("profil yang gagal dilaporkan sebagai galat",
+    pfBanner.className.includes("banner--error") && pfBanner.textContent.includes("failed"),
+    pfBanner.textContent);
+  profileFailFrame.remove();
+
+  // ---- B-27: SSL satu klik di panel Sites
+  const sslFrame = await frame("scene=sites");
+  const sslDoc = sslFrame.contentWindow.document;
+  await openPath(sslDoc, ["www", "Sites..."]);
+  const httpsBtn = [...sslDoc.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Enable HTTPS");
+  ok("Sites: tombol Enable HTTPS ada untuk situs tanpa sertifikat", !!httpsBtn);
+  if (httpsBtn) {
+    httpsBtn.click();
+    await wait(900);
+    const certCall = sslFrame.contentWindow.__CALLS__.filter((c) => c.cmd === "make_cert").pop();
+    ok("Enable HTTPS memanggil make_cert untuk situs itu", certCall && certCall.args.name === "laravel-app",
+      JSON.stringify(certCall && certCall.args));
+    const sslBanner = sslDoc.getElementById("banner").textContent;
+    ok("banner menyebut HTTPS aktif dan hasil sync-nya",
+      sslBanner.startsWith("HTTPS enabled for laravel-app.") && sslBanner.includes("vhost files written"), sslBanner);
+    const sslState = [...sslDoc.querySelectorAll("#panel-body .setup-state")].map((n) => n.textContent).join(" ");
+    ok("panel Sites menampilkan URL https setelah sertifikat dibuat",
+      sslState.includes("https://laravel-app.test"), sslState);
+  }
+  sslFrame.remove();
 
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {

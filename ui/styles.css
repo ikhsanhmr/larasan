@@ -634,6 +634,7 @@ select:focus-visible,
 .setup-row-block .field-error:empty { display: none; }
 .setup-row-block .field-error:not(:empty) { display: block; margin-top: 4px; }
 .help-heading { margin: 0 0 2px; font-size: 12.5px; font-weight: 600; color: var(--fg); }
+.panel-body .help-heading:not(:first-child) { margin-top: 12px; }
 
 /* Tombol aksi di panel (Save, Cancel). Kelas link-btn tetap dipakai supaya
    penguji yang mencari tombol lewat .link-btn tidak perlu diubah; panel-btn

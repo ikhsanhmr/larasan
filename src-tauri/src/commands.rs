@@ -228,6 +228,39 @@ pub async fn backup_now(
     })
 }
 
+/// Satu backup untuk panel Database: `path` dikirim supaya UI tidak menyusun
+/// jalur sendiri.
+#[derive(serde::Serialize)]
+pub struct BackupItem {
+    pub file: String,
+    pub path: String,
+    pub engine: String,
+    pub database: String,
+    pub created_at: u64,
+}
+
+/// Daftar backup di `data/backups`, terbaru dulu.
+///
+/// Manifest yang rusak atau belum ada menghasilkan daftar kosong, bukan galat:
+/// panel Database menampilkan "belum ada backup" dan pengguna tetap bisa
+/// membuat backup baru.
+#[tauri::command]
+pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupItem>, String> {
+    state.with(|core| {
+        Ok(core
+            .backups()
+            .into_iter()
+            .map(|(entry, path)| BackupItem {
+                file: entry.file,
+                path: path.to_string_lossy().to_string(),
+                engine: entry.engine,
+                database: entry.database,
+                created_at: entry.created_at,
+            })
+            .collect())
+    })
+}
+
 /// Restore database dari berkas backup Larasan. `confirmed` harus true dan
 /// `database` harus sama dengan nama database yang tercatat di manifest
 /// backup; tanpa itu perintah ini menolak berjalan.

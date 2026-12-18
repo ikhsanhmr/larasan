@@ -14,6 +14,11 @@
 //   settingsfail=1          save_settings gagal seperti galat serde
 //   nosaveapply=1           jangan pakai pengaturan tersimpan di snapshot berikutnya
 //   logfail=1               tail_log gagal
+//   mysql=1                 MariaDB menyala (supaya profil "Web klasik" cocok)
+//   nobackups=1             manifest backup kosong
+//   nolist=1                list_backups tidak ada (menguji panel tanpa daftar)
+//   restorefail=1           restore_database gagal karena cadangan pengaman gagal
+//   profilefail=1           start_profile melaporkan service yang gagal
 
 (function () {
   const SNAPSHOT = {
@@ -39,6 +44,10 @@
       { name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app", paused: false, tls: false, php: true },
       { name: "blog", url: "http://blog.test", root: "C:\\laragon\\www\\blog", paused: true, tls: false, php: true }
     ],
+    databases: [
+      { engine: "mysql", host: "127.0.0.1", port: 3306, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\mysql-app-password.txt", ready: true },
+      { engine: "postgres", host: "127.0.0.1", port: 5432, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\postgres-app-password.txt", ready: false }
+    ],
     components: [
       { id: "apache", display: "Apache", installed: ["2.4.62"], active: "2.4.62" },
       { id: "nginx", display: "Nginx", installed: [], active: null },
@@ -48,6 +57,22 @@
       { id: "ngrok", display: "ngrok", installed: [], active: null }
     ]
   };
+
+  // Lima profil bawaan engine (crates/larasan-core/src/profiles.rs). UI tidak
+  // mengubah definisi ini, hanya menampilkannya.
+  const PROFILES = [
+    { name: "Web klasik", description: "Apache, PHP, MySQL", services: ["apache", "php", "mysql"], web_server: "apache", php_version: "8.3.14" },
+    { name: "Web modern", description: "Nginx, PHP, PostgreSQL", services: ["nginx", "php", "postgres"], web_server: "nginx", php_version: "8.3.14" },
+    { name: "Node", description: "Nginx sebagai proxy, Node.js, PostgreSQL", services: ["nginx", "node", "postgres"], web_server: "nginx", php_version: null },
+    { name: "Python", description: "Nginx sebagai proxy, Python, PostgreSQL", services: ["nginx", "python", "postgres"], web_server: "nginx", php_version: null },
+    { name: "Minimal", description: "MySQL saja", services: ["mysql"], web_server: null, php_version: null }
+  ];
+
+  // Isi manifest backup Larasan (file, engine, database, created_at).
+  const BACKUPS = [
+    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100 },
+    { file: "postgres-app-1700000000.sql", path: "C:\\larasan\\data\\backups\\postgres-app-1700000000.sql", engine: "postgres", database: "app", created_at: 1700000000 }
+  ];
 
   const PARAMS = new URLSearchParams(location.search);
   // ?sync=reloaded|notrunning|notinstalled|unchanged|nginx|skipped|legacy|fail memilih bentuk
@@ -67,6 +92,13 @@
   const FAILONCE = PARAMS.get("failonce") === "1";
   const SAVEAPPLY = PARAMS.get("nosaveapply") !== "1"; // snapshot memakai pengaturan yang terakhir disimpan
   const LOGFAIL = PARAMS.get("logfail") === "1";
+  const MYSQL = PARAMS.get("mysql") === "1";
+  const NOBACKUPS = PARAMS.get("nobackups") === "1";
+  const NOLIST = PARAMS.get("nolist") === "1";
+  const RESTOREFAIL = PARAMS.get("restorefail") === "1";
+  const PROFILEFAIL = PARAMS.get("profilefail") === "1";
+  // Situs yang sudah punya sertifikat dari make_cert.
+  const TLS = new Set();
   let SAVED = null;
   let SNAP_CALLS = 0;
 
@@ -81,6 +113,8 @@
         if (SAVEAPPLY && SAVED) snap.settings = JSON.parse(JSON.stringify(SAVED));
         const theme = PARAMS.get("theme");
         if (theme) snap.settings.theme = theme;
+        if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
+        snap.sites = snap.sites.map((s) => TLS.has(s.name) ? { ...s, tls: true, url: s.url.replace(/^http:/, "https:") } : s);
         if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
         if (PARAMS.get("notes") === "1") {
           snap.notes = [
@@ -123,6 +157,29 @@
       if (cmd === "check_update") return { available: true, current_version: "0.1.3", version: "0.1.4", notes: "Fixed the port handling on non standard ports." };
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
       if (cmd === "backup_now") return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
+      if (cmd === "profiles") return PROFILES;
+      if (cmd === "start_profile") {
+        if (PROFILEFAIL) return { started: [], failed: ["node: the service is not installed"], skipped: [], notes: ["ngrok is not installed"] };
+        const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
+        return { started: profile.services, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
+      }
+      if (cmd === "list_backups") {
+        if (NOLIST) throw "command list_backups not found";
+        return NOBACKUPS ? [] : BACKUPS;
+      }
+      if (cmd === "restore_database") {
+        if (RESTOREFAIL) throw "the restore was not started because the current contents of blog could not be saved first: could not write C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql: access is denied";
+        return {
+          database: args.database,
+          engine: args.engine,
+          dump: args.dump,
+          safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql"
+        };
+      }
+      if (cmd === "make_cert") {
+        TLS.add(args.name);
+        return null;
+      }
       if (cmd === "set_php_extension") {
         if (PARAMS.get("extfail") === "1") throw "could not write C:\\laragon\\etc\\php\\php.ini: access is denied";
         return null;

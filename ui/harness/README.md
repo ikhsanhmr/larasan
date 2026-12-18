@@ -6,7 +6,7 @@ tiruan, tanpa aplikasi Tauri dan tanpa Windows.
 | Berkas | Isi |
 | --- | --- |
 | `mock-tauri.js` | Jembatan tiruan: `window.__TAURI_INTERNALS__.invoke` dengan snapshot tetap (6 service, 2 situs, komponen, log, ekstensi, katalog, setup, pembaruan). Setiap panggilan dicatat di `window.__CALLS__`. |
-| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 30 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
+| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 50 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
 
 ## Pakai
 
@@ -33,6 +33,11 @@ Opsi lain: `--port 8899`, `--json`, `--chrome /path/ke/chrome`.
 | `logfail=1` | `tail_log` gagal |
 | `nosaveapply=1` | snapshot tidak memakai pengaturan yang terakhir disimpan (default: dipakai) |
 | `sync=reloaded\|notrunning\|notinstalled\|skipped\|legacy\|fail` | bentuk SyncReport dari `sync_sites` dan `set_site_paused` |
+| `mysql=1` | MariaDB menyala, supaya profil "Web klasik" cocok dengan keadaan sekarang |
+| `nobackups=1` | manifest backup kosong |
+| `nolist=1` | `list_backups` tidak ada, untuk menguji panel Database tanpa daftar |
+| `restorefail=1` | `restore_database` gagal karena cadangan pengaman gagal |
+| `profilefail=1` | `start_profile` melaporkan service yang gagal |
 
 ## Yang diperiksa `verify.js`
 
@@ -46,6 +51,20 @@ terang di tema gelap; panel log punya tombol Refresh; banner Sync sites untuk
 tiap bentuk laporan (reloaded, web server berhenti, belum terpasang, folder
 terlewat, laporan lama tanpa field reload, galat engine) dan banner Pause di
 panel Sites.
+
+Panel Database (B-26) diperiksa dengan daftar backup dari manifest: nama
+database tujuan, konfirmasi yang menyebut penimpaan, panggilan
+`restore_database` dengan `confirmed: true`, hasil yang menyebut cadangan
+pengaman, galat cadangan pengaman yang tampil apa adanya, dan panel yang tidak
+menawarkan tombol saat daftar backup tidak terbaca atau kosong.
+
+Menu profil (B-38) diperiksa lewat Tools > Profiles: lima profil bawaan
+ditawarkan, klik profil memanggil `start_profile`, banner menyebut hasilnya apa
+adanya, dan panel Profiles menyebut profil yang sedang aktif atau mengatakannya
+kalau tidak ada yang cocok.
+
+SSL satu klik (B-27) diperiksa di panel Sites: tombol Enable HTTPS memanggil
+`make_cert` untuk situs itu, lalu panel menampilkan URL https-nya.
 
 Kontras warna per tema diuji terpisah oleh `npm test` (`src/contrast.test.ts`),
 yang membaca `styles.css` tanpa browser.

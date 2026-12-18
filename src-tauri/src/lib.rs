@@ -129,6 +129,7 @@ pub fn run() -> Result<(), String> {
             commands::quick_app,
             commands::make_cert,
             commands::backup_now,
+            commands::list_backups,
             commands::restore_database,
             commands::ngrok_set_token,
             commands::ngrok_start,

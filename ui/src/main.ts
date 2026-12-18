@@ -76,6 +76,35 @@ type SyncReport = {
 };
 type Extension = { name: string; enabled: boolean };
 
+// Satu berkas backup yang tercatat di manifest Larasan (data/backups/manifest.json).
+// `path` dikirim engine supaya UI tidak menyusun jalur sendiri.
+type BackupEntry = {
+  file: string;
+  path: string;
+  engine: string;
+  database: string;
+  created_at: number;
+};
+
+// Hasil restore_database: database yang dipulihkan dan berkas cadangan pengaman
+// isi lama (null kalau engine tidak menulisnya).
+type RestoreReport = {
+  database: string;
+  engine: string;
+  dump: string;
+  safety_backup: string | null;
+};
+
+// Profil multi-stack dari engine. UI hanya membacanya; definisi profil ada di
+// crates/larasan-core/src/profiles.rs.
+type Profile = {
+  name: string;
+  description: string;
+  services: string[];
+  web_server?: string | null;
+  php_version?: string | null;
+};
+
 type MenuNode = {
   label: string;
   icon?: string;
@@ -99,6 +128,11 @@ const VERSION = "0.1.3";
 let snapshot: Snapshot | null = null;
 let lastNotes = "";
 let panelOpen: (() => void) | null = null;
+
+// Profil bawaan engine. Dibaca terpisah dari snapshot (perintah `profiles`),
+// supaya menu bisa menandai profil yang sedang aktif.
+let profiles: Profile[] = [];
+let profilesError = "";
 
 const ICONS: Record<string, string> = {
   lock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
@@ -396,6 +430,13 @@ function closePanel(): void {
     cleanup();
   }
   syncBannerSpace();
+}
+
+// Apakah panel dengan judul ini sedang terbuka. Dipakai sesudah aksi yang
+// menyegarkan tampilan: panel yang sudah ditutup pengguna tidak boleh dibuka
+// ulang sendiri.
+function panelIs(title: string): boolean {
+  return !el("panel").classList.contains("hidden") && el("panel-title").textContent === title;
 }
 
 function panelActions(body: HTMLDivElement): HTMLDivElement {
@@ -892,7 +933,11 @@ type DialogField = {
 // Form dialog sederhana dengan validasi per kolom. Run adalah satu-satunya
 // tombol submit (Enter menjalankan Run) dan nonaktif selama ada kolom yang
 // belum valid; Cancel tombol biasa.
-function askForm(title: string, fields: DialogField[]): Promise<Record<string, string> | null> {
+function askForm(
+  title: string,
+  fields: DialogField[],
+  submitLabel = "Run",
+): Promise<Record<string, string> | null> {
   const dialog = el<HTMLDialogElement>("dialog");
   const form = el<HTMLFormElement>("dialog-form");
   const body = el<HTMLDivElement>("dialog-body");
@@ -905,7 +950,7 @@ function askForm(title: string, fields: DialogField[]): Promise<Record<string, s
   }
 
   el("dialog-title").textContent = title;
-  ok.textContent = "Run";
+  ok.textContent = submitLabel;
   body.innerHTML = "";
   const inputs = new Map<string, HTMLInputElement>();
   const errors = new Map<string, HTMLSpanElement>();
@@ -1435,6 +1480,14 @@ function menuNodes(): MenuNode[] {
       icon: "m_tools",
       submenu: [
         { label: "Components...", action: openComponents },
+        {
+          label: "Profiles",
+          submenu: [
+            ...profileMenu(),
+            { separator: true, label: "" },
+            { label: "Profile details...", action: openProfiles },
+          ],
+        },
         { label: "Log", action: () => void openLog() },
         { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
@@ -1578,6 +1631,32 @@ function openSites(): void {
         }),
       );
       actions.appendChild(actionButton("Open www folder", () => void call("open_path", { kind: "www" })));
+      if (!site.tls) {
+        // SSL satu klik: mkcert membuat sertifikat untuk situs ini, lalu sync
+        // menulis vhost HTTPS-nya. Kalau mkcert belum terpasang, engine
+        // menolak dengan pesan yang menyebut komponennya.
+        actions.appendChild(
+          actionButton("Enable HTTPS", () => {
+            void (async () => {
+              try {
+                await call("make_cert", { name: site.name });
+                // Vhost HTTPS baru ada setelah sync. Laporan sync dipakai apa
+                // adanya supaya restart atau web server yang berhenti ikut
+                // terlihat, bukan disembunyikan di balik pesan sukses.
+                const report = await call<SyncReport>("sync_sites");
+                showSyncReport(report, `HTTPS enabled for ${site.name}. `);
+              } catch {
+                // call() sudah menampilkan galatnya apa adanya.
+                return;
+              }
+              await refresh();
+              if (panelIs("Sites")) {
+                openSites();
+              }
+            })();
+          }),
+        );
+      }
       row.append(name, state, actions);
       list.appendChild(row);
     }
@@ -1614,6 +1693,310 @@ function openSites(): void {
     });
     row.appendChild(run);
     body.append(note, row);
+  });
+}
+
+// ---------------------------------------------------------------- database
+
+function engineLabel(engine: string): string {
+  if (engine === "mysql") {
+    return "MariaDB";
+  }
+  if (engine === "postgres") {
+    return "PostgreSQL";
+  }
+  return engine;
+}
+
+// Waktu dibuat dari manifest backup (detik Unix). Nilai yang tidak masuk akal
+// ditampilkan sebagai "unknown time", bukan tanggal 1970.
+function backupTime(createdAt: number): string {
+  if (!Number.isFinite(createdAt) || createdAt <= 0) {
+    return "unknown time";
+  }
+  return new Date(createdAt * 1000).toLocaleString();
+}
+
+function fileName(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+// Panel Database: keadaan service dan database bawaan, lalu Restore. Daftar
+// backup dibaca dari manifest lewat perintah `list_backups`; kalau perintah
+// itu tidak ada, panel mengatakannya dan tidak menawarkan kolom berkas yang
+// harus diketik sendiri.
+function openDatabase(): void {
+  const rows = (snapshot?.services ?? []).filter(
+    (service) => service.id === "mysql" || service.id === "postgres",
+  );
+  const databases = snapshot?.databases ?? [];
+  openPanel("Database", (body) => {
+    const pre = document.createElement("pre");
+    pre.textContent = rows
+      .map((service) => {
+        const access = databases.find((item) => item.engine === service.id);
+        const state = `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`;
+        if (!access) {
+          return state;
+        }
+        const ready = access.ready
+          ? ""
+          : " (default database not created yet: start the service once)";
+        return `${state}\n  database ${access.database}, user ${access.user} at ${access.host}:${access.port}${ready}\n  password file: ${access.password_path}`;
+      })
+      .join("\n");
+    body.appendChild(pre);
+
+    const heading = document.createElement("h3");
+    heading.className = "help-heading";
+    heading.textContent = "Restore from a backup";
+    const status = document.createElement("p");
+    status.className = "panel-note";
+    status.textContent = "Reading the list of backups in data/backups...";
+    const list = document.createElement("div");
+    list.className = "setup-list";
+    body.append(heading, status, list);
+
+    const render = (entries: BackupEntry[]): void => {
+      list.innerHTML = "";
+      if (entries.length === 0) {
+        status.textContent =
+          "There are no backups in data/backups yet. Make one from MySQL > Backup database, then restore it here.";
+        return;
+      }
+      status.textContent =
+        "Restoring a backup overwrites the database it belongs to. Larasan saves the current contents to a new backup first.";
+      const sorted = [...entries].sort((left, right) => right.created_at - left.created_at);
+      const row = document.createElement("div");
+      row.className = "setup-row";
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", "Backup file");
+      for (const entry of sorted) {
+        const option = document.createElement("option");
+        option.value = entry.file;
+        option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}`;
+        select.appendChild(option);
+      }
+      const target = document.createElement("span");
+      target.className = "setup-state";
+      const current = (): BackupEntry =>
+        sorted.find((entry) => entry.file === select.value) ?? sorted[0];
+      const describe = (): void => {
+        const entry = current();
+        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
+      };
+      select.addEventListener("change", describe);
+      describe();
+
+      const actions = document.createElement("span");
+      actions.className = "setup-actions";
+      const restore = actionButton("Restore...", () => {
+        void (async () => {
+          const entry = current();
+          const answer = await askForm(
+            "Restore database",
+            [
+              {
+                key: "database",
+                label: `Type ${entry.database} to confirm`,
+                hint: `Restoring ${entry.file} overwrites the current contents of database ${entry.database}. Larasan saves the current contents to a new backup first, and the restored data cannot be undone.`,
+                validate: (raw) =>
+                  raw.trim() === entry.database
+                    ? null
+                    : `Type ${entry.database} exactly to confirm.`,
+              },
+            ],
+            "Restore",
+          );
+          if (answer === null) {
+            return;
+          }
+          restore.disabled = true;
+          try {
+            const report = await call<RestoreReport>("restore_database", {
+              engine: entry.engine,
+              database: entry.database,
+              dump: entry.path,
+              confirmed: true,
+            });
+            // Hasil dilaporkan apa adanya, termasuk saat engine tidak menulis
+            // cadangan pengaman.
+            const safety = report.safety_backup
+              ? `The previous contents are saved in ${report.safety_backup}.`
+              : "Larasan did not write a safety backup.";
+            banner(
+              `Restored ${report.database} from ${fileName(report.dump)}. ${safety}`,
+              "success",
+              report.dump,
+            );
+            if (panelIs("Database")) {
+              openDatabase();
+            }
+          } catch {
+            // call() sudah menampilkan galatnya apa adanya, termasuk saat
+            // cadangan pengaman gagal dan restore dibatalkan.
+            restore.disabled = false;
+          }
+        })();
+      });
+      actions.appendChild(restore);
+      row.append(select, target, actions);
+      list.appendChild(row);
+    };
+
+    void (async () => {
+      try {
+        const entries = await invoke<BackupEntry[]>("list_backups");
+        render(Array.isArray(entries) ? entries : []);
+      } catch (error) {
+        status.textContent = `Larasan could not read the list of backups in data/backups: ${String(error)}`;
+      }
+    })();
+  });
+}
+
+// ---------------------------------------------------------------- profil
+
+async function loadProfiles(): Promise<void> {
+  try {
+    profiles = await invoke<Profile[]>("profiles");
+    profilesError = "";
+  } catch (error) {
+    profiles = [];
+    profilesError = String(error);
+  }
+}
+
+// Profil aktif diturunkan dari keadaan sekarang: semua service profil berjalan,
+// dan web server serta versi PHP-nya sama dengan pengaturan yang dipakai.
+// Profil dengan service terbanyak menang kalau beberapa cocok bersamaan
+// (Minimal cocok setiap kali MySQL berjalan).
+function activeProfile(list: Profile[]): Profile | null {
+  const running = new Set(
+    (snapshot?.services ?? []).filter((service) => service.running).map((service) => service.id),
+  );
+  const webServer = snapshot?.settings.web_server ?? null;
+  const phpVersion = snapshot?.components.find((item) => item.id === "php")?.active ?? null;
+  const matches = list.filter((profile) => {
+    if (profile.web_server && profile.web_server !== webServer) {
+      return false;
+    }
+    if (profile.php_version && profile.php_version !== phpVersion) {
+      return false;
+    }
+    return profile.services.length > 0 && profile.services.every((id) => running.has(id));
+  });
+  if (matches.length === 0) {
+    return null;
+  }
+  return [...matches].sort((left, right) => right.services.length - left.services.length)[0];
+}
+
+function profileReportText(name: string, report: ActionReport): { text: string; kind: BannerKind } {
+  const parts: string[] = [];
+  if (report.started.length) {
+    parts.push(`started ${report.started.join(", ")}`);
+  }
+  if (report.skipped.length) {
+    parts.push(`skipped ${report.skipped.join(", ")}`);
+  }
+  if (report.failed.length) {
+    parts.push(`failed ${report.failed.join("; ")}`);
+  }
+  if (parts.length === 0) {
+    return { text: `Profile ${name} started. Nothing needed starting.`, kind: "success" };
+  }
+  return {
+    text: `Profile ${name}: ${parts.join("; ")}.`,
+    kind: report.failed.length ? "error" : report.skipped.length ? "info" : "success",
+  };
+}
+
+async function startProfile(name: string): Promise<void> {
+  try {
+    const report = await call<ActionReport>("start_profile", { name });
+    const { text, kind } = profileReportText(name, report);
+    banner(text, kind, report.notes.join(" | "));
+  } catch {
+    // call() sudah menampilkan galatnya apa adanya.
+    return;
+  }
+  await refresh();
+  if (panelIs("Profiles")) {
+    openProfiles();
+  }
+}
+
+// Menu profil di bawah Tools: nama profil yang sedang aktif diberi tanda centang.
+function profileMenu(): MenuNode[] {
+  if (profiles.length === 0) {
+    return [{ label: "No profiles available", action: openProfiles }];
+  }
+  const active = activeProfile(profiles);
+  return profiles.map((profile) => ({
+    label: profile.name,
+    check: active?.name === profile.name,
+    action: () => void startProfile(profile.name),
+  }));
+}
+
+function openProfiles(): void {
+  openPanel("Profiles", (body) => {
+    const active = activeProfile(profiles);
+    const status = document.createElement("p");
+    status.className = "panel-status";
+    status.textContent = active
+      ? `Active profile: ${active.name}.`
+      : "No profile matches the services that are running now.";
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent = active
+      ? "A profile is active when every service it lists is running and its web server and PHP version match the current settings."
+      : "Starting a profile applies the web server and PHP version it names, then starts its services. A service that is not installed is reported as skipped.";
+    body.append(status, note);
+
+    if (profiles.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "panel-note";
+      empty.textContent = profilesError
+        ? `Larasan could not read the profiles: ${profilesError}`
+        : "Larasan has no profiles to show.";
+      body.appendChild(empty);
+      return;
+    }
+
+    const list = document.createElement("div");
+    list.className = "setup-list";
+    for (const profile of profiles) {
+      const row = document.createElement("div");
+      row.className = "setup-row";
+      const name = document.createElement("span");
+      name.className = "setup-name";
+      name.textContent = profile.name;
+      const state = document.createElement("span");
+      state.className = "setup-state";
+      const bits = [profile.description, `services: ${profile.services.join(", ")}`];
+      if (profile.web_server) {
+        bits.push(`web server: ${webServerLabel(profile.web_server)}`);
+      }
+      if (profile.php_version) {
+        bits.push(`PHP ${profile.php_version}`);
+      }
+      state.textContent = bits.join(" · ");
+      const actions = document.createElement("span");
+      actions.className = "setup-actions";
+      const start = actionButton("Start", () => {
+        start.disabled = true;
+        void startProfile(profile.name).finally(() => {
+          start.disabled = false;
+        });
+      });
+      actions.appendChild(start);
+      row.append(name, state, actions);
+      list.appendChild(row);
+    }
+    body.appendChild(list);
   });
 }
 
@@ -1826,6 +2209,7 @@ async function refresh(): Promise<void> {
   try {
     const next = await invoke<Snapshot>("snapshot");
     renderSnapshot(next);
+    await loadProfiles();
   } catch (error) {
     renderFatalError(String(error));
   }
@@ -1924,33 +2308,7 @@ function wire(): void {
     void call("open_url", { url: openSite.url });
   });
 
-  el("btn-database").addEventListener("click", () => {
-    const rows = (snapshot?.services ?? []).filter(
-      (service) => service.id === "mysql" || service.id === "postgres",
-    );
-    const databases = snapshot?.databases ?? [];
-    openPanel("Database", (body) => {
-      const pre = document.createElement("pre");
-      pre.textContent = rows
-        .map((service) => {
-          const access = databases.find((item) => item.engine === service.id);
-          const state = `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`;
-          if (!access) {
-            return state;
-          }
-          const ready = access.ready
-            ? ""
-            : " (default database not created yet: start the service once)";
-          return `${state}\n  database ${access.database}, user ${access.user} at ${access.host}:${access.port}${ready}\n  password file: ${access.password_path}`;
-        })
-        .join("\n");
-      body.appendChild(pre);
-      const hint = document.createElement("p");
-      hint.className = "panel-note";
-      hint.textContent = "Backup and data folders are in the MySQL and PostgreSQL menus.";
-      body.appendChild(hint);
-    });
-  });
+  el("btn-database").addEventListener("click", openDatabase);
 
   const setIcon = (buttonId: string, name: string): void => {
     const button = el(buttonId);
