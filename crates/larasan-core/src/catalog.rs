@@ -96,11 +96,11 @@ pub fn templates() -> Vec<ComponentTemplate> {
             "Apache HTTP Server (Apache Lounge)",
             ComponentKind::WebServer,
             "https://www.apachelounge.com/download/",
-            "https://www.apachelounge.com/download/VS17/binaries/httpd-{version}-win64-VS17.zip",
+            "https://www.apachelounge.com/download/VS18/binaries/httpd-{version}-Win64-VS18.zip",
             None,
             InstallKind::Zip,
             Some("Apache24"),
-            "Official Windows build from Apache Lounge. The vendor does not publish a checksum file, so enter the checksum manually before installing.",
+            "Official Windows build from Apache Lounge. Apache Lounge names its archives with the build date, so the version is the full build token from the download page, for example 2.4.72-261209. Paste the SHA256 from the vendor's .txt checksum file before installing.",
         ),
         template(
             "nginx",
@@ -118,11 +118,11 @@ pub fn templates() -> Vec<ComponentTemplate> {
             "PHP (non thread safe build)",
             ComponentKind::Php,
             "https://windows.php.net/download/",
-            "https://windows.php.net/downloads/releases/php-{version}-nts-Win32-vs17-x64.zip",
+            "https://windows.php.net/downloads/releases/php-{version}-nts-Win32-{toolset}-x64.zip",
             None,
             InstallKind::Zip,
             None,
-            "Official windows.php.net build. Copy the sha256 value from the official releases.json into the checksum field.",
+            "Official windows.php.net build. The toolkit follows the branch: 8.3 and older use vs16, 8.4 and 8.5 use vs17, 8.6 and newer use vs18. Copy the sha256 value from the official releases.json into the checksum field.",
         ),
         template(
             "mariadb",
@@ -185,10 +185,10 @@ pub fn templates() -> Vec<ComponentTemplate> {
             ComponentKind::Tool,
             "https://github.com/FiloSottile/mkcert/releases",
             "https://github.com/FiloSottile/mkcert/releases/download/v{version}/mkcert-v{version}-windows-amd64.exe",
-            Some("https://github.com/FiloSottile/mkcert/releases/download/v{version}/mkcert-v{version}-windows-amd64.exe.sha256"),
+            None,
             InstallKind::SingleFile,
             None,
-            "Official release from the mkcert GitHub repository. The checksum is published next to the binary.",
+            "Official release from the mkcert GitHub repository. The project publishes no checksum file, so paste a SHA256 you trust before installing.",
         ),
         template(
             "ngrok",
@@ -212,28 +212,6 @@ pub fn templates() -> Vec<ComponentTemplate> {
             Some("phpMyAdmin-{version}-all-languages"),
             "Official phpMyAdmin release with its .sha256 file.",
         ),
-        template(
-            "mkcert",
-            "mkcert",
-            ComponentKind::Tool,
-            "https://github.com/FiloSottile/mkcert/releases",
-            "https://github.com/FiloSottile/mkcert/releases/download/v{version}/mkcert-v{version}-windows-amd64.exe",
-            None,
-            InstallKind::SingleFile,
-            None,
-            "Official mkcert release. There is no official checksum file; enter one manually if you want to use it.",
-        ),
-        template(
-            "ngrok",
-            "ngrok",
-            ComponentKind::Tool,
-            "https://ngrok.com/download",
-            "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip",
-            None,
-            InstallKind::Zip,
-            None,
-            "Stable ngrok v3. Requires an authtoken from the ngrok account.",
-        ),
     ]
 }
 
@@ -242,7 +220,28 @@ pub fn find_template(id: &str) -> Option<ComponentTemplate> {
 }
 
 fn fill(pattern: &str, version: &str) -> String {
-    pattern.replace("{version}", version)
+    pattern
+        .replace("{version}", version)
+        .replace("{toolset}", php_toolset(version))
+}
+
+/// Toolkit MSVC yang dipakai build Windows PHP untuk versi ini.
+///
+/// Bukti dari releases.json resmi: 8.3.x memakai vs16, 8.4.x dan 8.5.x
+/// memakai vs17, 8.6.x memakai vs18. Versi 7.x masih memakai vc15.
+pub fn php_toolset(version: &str) -> &'static str {
+    let parts = crate::version::parse_version(version);
+    if parts.is_empty() {
+        return "vs17";
+    }
+    let major = parts.first().copied().unwrap_or(0);
+    let minor = parts.get(1).copied().unwrap_or(0);
+    match (major, minor) {
+        (0..=7, _) => "vc15",
+        (8, 0..=3) => "vs16",
+        (8, 4..=5) => "vs17",
+        _ => "vs18",
+    }
 }
 
 /// Membentuk komponen siap unduh dari pola URL + versi pilihan pengguna.
@@ -351,5 +350,58 @@ mod tests {
             "nginx-1.29.0.zip"
         );
         assert!(file_name_from_url("https://nginx.org/download/").is_err());
+    }
+}
+
+#[cfg(test)]
+mod temuan_review {
+    use super::*;
+
+    #[test]
+    fn tidak_ada_komponen_ganda() {
+        let ids: Vec<String> = templates().into_iter().map(|item| item.id).collect();
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(ids.len(), unique.len(), "id komponen ganda: {ids:?}");
+    }
+
+    #[test]
+    fn url_apache_menunjuk_berkas_yang_benar() {
+        let template = find_template("apache").expect("apache");
+        let component = resolve(&template, "2.4.72-261209", None).expect("resolve");
+        assert_eq!(
+            component.url,
+            "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
+        );
+    }
+
+    #[test]
+    fn url_php_memakai_toolkit_sesuai_branch() {
+        let template = find_template("php").expect("php");
+        let url = |version: &str| resolve(&template, version, None).expect("resolve").url;
+        assert_eq!(
+            url("8.3.38"),
+            "https://windows.php.net/downloads/releases/php-8.3.38-nts-Win32-vs16-x64.zip"
+        );
+        assert_eq!(
+            url("8.4.29"),
+            "https://windows.php.net/downloads/releases/php-8.4.29-nts-Win32-vs17-x64.zip"
+        );
+        assert_eq!(
+            url("8.6.1"),
+            "https://windows.php.net/downloads/releases/php-8.6.1-nts-Win32-vs18-x64.zip"
+        );
+    }
+
+    #[test]
+    fn tidak_menjanjikan_berkas_checksum_yang_tidak_ada() {
+        for id in ["mkcert", "ngrok"] {
+            let template = find_template(id).expect(id);
+            assert!(
+                template.checksum_url_template.is_none(),
+                "{id} tidak punya berkas checksum resmi"
+            );
+        }
     }
 }

@@ -113,8 +113,38 @@ pub fn list_extensions(text: &str) -> Vec<Extension> {
     out
 }
 
+/// Nama ekstensi PHP yang sah: huruf, angka, garis bawah, titik, dan tanda
+/// hubung, tanpa pemisah path dan tanpa `..`. Nama ini ditulis ke baris
+/// `extension=` di php.ini, jadi baris baru dan `;` juga ditolak.
+pub fn validate_extension_name(name: &str) -> Result<String> {
+    let trimmed = name.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err(Error::config(
+            "php extension name must not be empty".to_string(),
+        ));
+    }
+    if trimmed.len() > 64 {
+        return Err(Error::config(format!(
+            "php extension name '{name}' is longer than 64 characters"
+        )));
+    }
+    let chars_ok = trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-');
+    let edges_ok = !trimmed.starts_with('.')
+        && !trimmed.starts_with('-')
+        && !trimmed.ends_with('.')
+        && !trimmed.ends_with('-');
+    if !chars_ok || !edges_ok || trimmed.contains("..") {
+        return Err(Error::config(format!(
+            "php extension name '{name}' may only contain letters, digits, underscores, dots and hyphens"
+        )));
+    }
+    Ok(trimmed)
+}
+
 pub fn set_extension(text: &str, name: &str, enabled: bool) -> Result<String> {
-    let wanted = name.trim().to_ascii_lowercase();
+    let wanted = validate_extension_name(name)?;
     let mut lines: Vec<String> = Vec::new();
     let mut handled = false;
     for line in text.lines() {
@@ -234,5 +264,40 @@ mod tests {
     fn ekstensi_baru_ditambahkan_saat_diaktifkan() {
         let result = set_extension(SAMPLE, "intl", true).expect("aktifkan");
         assert!(result.contains("extension=intl"));
+    }
+}
+
+#[cfg(test)]
+mod temuan_review {
+    use super::*;
+
+    #[test]
+    fn nama_ekstensi_tidak_valid_ditolak() {
+        let ini = ";extension=curl\n";
+        for bad in [
+            "../../evil",
+            "curl\nallow_url_include=1",
+            "",
+            "a;b",
+            "x=y",
+            "..",
+            "curl/../x",
+            "curl x",
+        ] {
+            assert!(
+                set_extension(ini, bad, true).is_err(),
+                "nama {bad:?} harus ditolak"
+            );
+        }
+    }
+
+    #[test]
+    fn nama_ekstensi_sah_diterima() {
+        let ini = ";extension=curl\n";
+        let out = set_extension(ini, "curl", true).expect("curl");
+        assert!(out.contains("extension=curl"));
+        assert!(set_extension(ini, "pdo_mysql", true).is_ok());
+        assert!(set_extension(ini, "php_curl.dll", true).is_ok());
+        assert!(set_extension(ini, "opcache", false).is_ok());
     }
 }
