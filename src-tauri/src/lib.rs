@@ -146,6 +146,7 @@ pub fn run() -> Result<(), String> {
             commands::clean_postgres_remnants,
             commands::autostart,
             commands::set_autostart,
+            commands::open_sqlsan,
             commands::window_action,
             commands::open_url,
             commands::open_path,

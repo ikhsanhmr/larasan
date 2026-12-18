@@ -305,6 +305,31 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
     larasan_core::autostart::set(enabled)
 }
 
+/// Membuka SQLsan tersambung ke satu database.
+///
+/// Password tidak dikirim: argumen proses terlihat oleh pengguna lain, dan
+/// SQLsan meminta sendiri kalau perlu. Kalau SQLsan tidak terpasang, atau
+/// versinya belum menerima argumen koneksi, hasilnya galat yang bisa dibaca
+/// pengguna; tidak ada jendela kosong yang dibuka.
+#[tauri::command]
+pub async fn open_sqlsan(
+    host: String,
+    port: u16,
+    user: String,
+    database: String,
+) -> Result<(), String> {
+    let koneksi = larasan_core::sqlsan::Koneksi {
+        host,
+        port,
+        user,
+        database,
+    };
+    // Menjalankan proses dan menunggu sebentar tidak boleh menahan thread UI.
+    tauri::async_runtime::spawn_blocking(move || larasan_core::sqlsan::buka(&koneksi))
+        .await
+        .map_err(|err| format!("could not open SQLsan: {err}"))?
+}
+
 #[tauri::command]
 pub async fn ngrok_set_token(token: String, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| core.set_ngrok_token(&token).map_err(error_text))
