@@ -185,14 +185,24 @@ jobs:
             version = $v
             notes = "Larasan $v"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            # Tiga kunci. Klien updater mencari `{os}-{arch}-{jenis}` lebih dulu
+            # lalu jatuh ke `{os}-{arch}`. Jenis pemasangan ditanam di biner oleh
+            # bundler (NSS untuk NSIS, MSI untuk MSI), jadi kunci polos hanya
+            # dipakai klien tanpa jenis (portable / patch biner gagal). Karena itu
+            # kunci polos HARUS tetap menunjuk .exe: menjalankan .msi lewat
+            # msiexec butuh elevasi dan bisa gagal tanpa dialog.
             platforms = [ordered]@{
               "windows-x86_64-nsis" = [ordered]@{
                 signature = $sigExeText
                 url = "$base/$namaExe"
               }
-              "windows-x86_64" = [ordered]@{
+              "windows-x86_64-msi" = [ordered]@{
                 signature = $sigMsiText
                 url = "$base/$namaUpd"
+              }
+              "windows-x86_64" = [ordered]@{
+                signature = $sigExeText
+                url = "$base/$namaExe"
               }
             }
           }
@@ -236,7 +246,7 @@ jobs:
           if ($manifest.version -ne $v) { throw "latest.json version '$($manifest.version)' tidak sama dengan versi '$v'" }
 
           $daftar = @(Get-Content "dist-aset/ASSETS.txt" | Where-Object { $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
-          foreach ($kunci in @("windows-x86_64-nsis", "windows-x86_64")) {
+          foreach ($kunci in @("windows-x86_64-nsis", "windows-x86_64-msi", "windows-x86_64")) {
             $platform = $manifest.platforms.$kunci
             if (-not $platform) { throw "latest.json tidak punya platforms.$kunci" }
             if ([string]::IsNullOrWhiteSpace($platform.url)) { throw "platforms.$kunci.url kosong" }
@@ -258,11 +268,15 @@ jobs:
           }
 
           $urlNsis = $manifest.platforms.'windows-x86_64-nsis'.url
-          $urlMsi = $manifest.platforms.'windows-x86_64'.url
+          $urlMsi = $manifest.platforms.'windows-x86_64-msi'.url
+          $urlPolos = $manifest.platforms.'windows-x86_64'.url
           if ($urlNsis -eq $urlMsi) {
-            throw "Kedua kunci platform menunjuk berkas yang sama; pengguna MSI akan diperbarui lewat NSIS."
+            throw "Kunci NSIS dan kunci MSI menunjuk berkas yang sama; pengguna MSI akan diperbarui lewat NSIS."
           }
-          Write-Host "Dua kunci platform menunjuk artefak berbeda: NSIS dan MSI."
+          if ($urlPolos -ne $urlNsis) {
+            throw "Kunci polos windows-x86_64 harus menunjuk installer NSIS (.exe), bukan '$urlPolos'."
+          }
+          Write-Host "Tiga kunci platform benar: nsis -> .exe, msi -> artefak MSI, polos -> .exe."
 
       # Meniru persis cara job publish membaca daftar ini di Linux. Tanpa
       # langkah ini, kesalahan akhir baris hanya ketahuan saat rilis sungguhan.
