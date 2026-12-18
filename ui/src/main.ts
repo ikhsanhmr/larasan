@@ -203,12 +203,14 @@ function renderServices(services: ServiceStatus[]): void {
   });
 }
 
-function openPanel(title: string, build: (body: HTMLDivElement) => void): void {
+function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
   el("panel-title").textContent = title;
   const body = el<HTMLDivElement>("panel-body");
   body.innerHTML = "";
   build(body);
-  el("panel").classList.remove("hidden");
+  const panel = el("panel");
+  panel.classList.toggle("panel-auto", autoHeight);
+  panel.classList.remove("hidden");
 }
 
 function closePanel(): void {
@@ -1174,12 +1176,16 @@ function openComponents(): void {
 
           const versionInput = document.createElement("input");
           versionInput.placeholder = "version";
+          versionInput.title = `Version of ${template.display} to install`;
           versionInput.size = 8;
           versionInput.setAttribute("aria-label", `Version for ${template.display}`);
 
           const checksumInput = document.createElement("input");
-          checksumInput.placeholder = template.checksum_url_template ? "checksum (optional)" : "sha256";
+          checksumInput.placeholder = "sha256";
           checksumInput.size = 14;
+          checksumInput.title = template.checksum_url_template
+            ? "Leave empty to read the SHA256 from the vendor's checksum file."
+            : "This vendor publishes no checksum file, so paste the SHA256 you trust.";
           checksumInput.setAttribute("aria-label", `SHA256 for ${template.display}`);
 
           const install = document.createElement("button");
@@ -1240,5 +1246,5 @@ function openComponents(): void {
         status.textContent = `Could not read the catalog: ${String(error)}`;
       }
     })();
-  });
+  }, true);
 }

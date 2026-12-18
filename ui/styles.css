@@ -407,3 +407,11 @@ select:focus-visible,
   outline-offset: 1px;
 }
 .setup-actions input { width: 120px; }
+
+/* Panel yang tingginya mengikuti isi: batas maksimum, lalu menggulir. */
+.panel.panel-auto {
+  bottom: auto;
+  max-height: calc(100% - 200px);
+}
+.panel.panel-auto .panel-body { overflow-y: auto; }
+.setup-actions input { width: 140px; }
