@@ -15,7 +15,11 @@ use crate::profiles::{default_profiles, Profile};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// `#[serde(default)]` di tingkat struct: payload parsial dari webview (mis.
+/// hanya `theme`) tetap sah, dan field yang tidak dikirim memakai nilai bawaan
+/// bukan menggagalkan seluruh penyimpanan.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct Settings {
     pub tld: String,
     pub http_port: u16,

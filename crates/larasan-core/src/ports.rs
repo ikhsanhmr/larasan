@@ -13,14 +13,25 @@ pub enum PortState {
     NeedsPrivilege,
 }
 
-/// Memeriksa port. Kegagalan bind karena izin bukan "port sibuk".
+/// Memeriksa port. Kegagalan bind karena izin tidak otomatis berarti "butuh
+/// Administrator": di Windows WSAEACCES (10013) muncul untuk dua keadaan,
+/// port yang butuh hak DAN port yang sudah dipegang socket lain dengan
+/// SO_EXCLUSIVEADDRUSE (mis. http.sys milik IIS). Pemilik port diperiksa lebih
+/// dulu, dan NeedsPrivilege hanya dipakai kalau tidak ada pemilik yang bisa
+/// ditemukan.
 pub fn state(port: u16) -> PortState {
     match TcpListener::bind(("127.0.0.1", port)) {
         Ok(listener) => {
             drop(listener);
             PortState::Free
         }
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => PortState::NeedsPrivilege,
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            if port_owner(port).is_some() || is_listening(port) {
+                PortState::InUse
+            } else {
+                PortState::NeedsPrivilege
+            }
+        }
         Err(_) => PortState::InUse,
     }
 }
@@ -125,8 +136,6 @@ mod tests {
         drop(listener);
         assert_eq!(state(port), PortState::Free);
     }
-
-    use super::*;
 
     #[test]
     fn port_yang_dipakai_tidak_dianggap_bebas() {

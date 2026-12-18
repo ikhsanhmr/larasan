@@ -92,6 +92,8 @@ pub struct SyncReport {
     pub hosts_changed: bool,
     pub files_written: usize,
     pub skipped_folders: Vec<String>,
+    /// Web server yang dimuat ulang setelah vhost ditulis, kalau ada.
+    pub reloaded: Option<String>,
 }
 
 pub struct Larasan {
@@ -257,7 +259,8 @@ impl Larasan {
                         .arg(format!("--defaults-file={}", conf.to_string_lossy()))
                         .arg("--console")
                         .port(settings.mysql_port)
-                        .ready_port(settings.mysql_port, 30),
+                        .ready_port(settings.mysql_port, 120)
+                        .patient(),
                 );
             }
             None => notes.push("MariaDB is not installed".to_string()),
@@ -278,7 +281,8 @@ impl Larasan {
                         .arg("-p")
                         .arg(settings.postgres_port.to_string())
                         .port(settings.postgres_port)
-                        .ready_port(settings.postgres_port, 30),
+                        .ready_port(settings.postgres_port, 120)
+                        .patient(),
                 );
             }
             None => notes.push("PostgreSQL is not installed".to_string()),
@@ -439,6 +443,10 @@ impl Larasan {
         let written = vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
         let entries = vhost::hosts_entries(&sites, &self.state.settings);
         let hosts_changed = hosts::sync_file(&self.hosts_path, &entries)?;
+        // B-07: Apache dan Nginx hanya membaca konfigurasi saat start, jadi
+        // vhost baru tidak berlaku sampai server dimuat ulang. Tanpa langkah
+        // ini UI melaporkan "paused." padahal situsnya masih terbuka.
+        let reloaded = self.reload_web_server()?;
 
         Ok(SyncReport {
             sites: sites
@@ -448,7 +456,76 @@ impl Larasan {
             hosts_changed,
             files_written: written.len(),
             skipped_folders: discovery.skipped,
+            reloaded,
         })
+    }
+
+    /// Memuat ulang web server yang sedang berjalan supaya vhost baru
+    /// berlaku. Apache memakai `-k graceful`, Nginx memakai `-s reload`.
+    /// Kegagalan dilaporkan, bukan disembunyikan: situs yang dilaporkan
+    /// "paused" padahal masih terbuka adalah kebohongan yang paling
+    /// membingungkan pengguna.
+    fn reload_web_server(&mut self) -> Result<Option<String>> {
+        let (id, exe, args) = if self.state.settings.web_server == "nginx" {
+            let conf = self.layout.etc().join("nginx").join("nginx.conf");
+            match self.component_exe("nginx", "nginx.exe") {
+                Some(exe) => (
+                    "nginx",
+                    exe,
+                    vec![
+                        "-c".to_string(),
+                        conf.to_string_lossy().to_string(),
+                        "-p".to_string(),
+                        self.layout.root().to_string_lossy().to_string(),
+                        "-s".to_string(),
+                        "reload".to_string(),
+                    ],
+                ),
+                None => return Ok(None),
+            }
+        } else {
+            let conf = self.layout.etc().join("apache").join("httpd.conf");
+            match self.component_exe("apache", "bin/httpd.exe") {
+                Some(exe) => (
+                    "apache",
+                    exe,
+                    vec![
+                        "-f".to_string(),
+                        conf.to_string_lossy().to_string(),
+                        "-k".to_string(),
+                        "graceful".to_string(),
+                    ],
+                ),
+                None => return Ok(None),
+            }
+        };
+
+        if !self.manager.is_running(id) {
+            return Ok(None);
+        }
+
+        let mut command = std::process::Command::new(&exe);
+        command.args(&args).current_dir(self.layout.root());
+        platform::hide_console(&mut command);
+        let output = command.output().map_err(|e| {
+            Error::process(format!(
+                "the vhost files were written, but {id} could not be reloaded: {e}"
+            ))
+        })?;
+        if output.status.success() {
+            Ok(Some(id.to_string()))
+        } else {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let detail = detail.trim();
+            Err(Error::process(format!(
+                "the vhost files were written, but {id} refused to reload{}",
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {detail}")
+                }
+            )))
+        }
     }
 
     pub fn sites(&self) -> Result<Vec<SiteView>> {
@@ -531,10 +608,17 @@ impl Larasan {
                 settings.web_server
             )));
         }
-        // Port bisa berubah di sini. Proses yang masih hidup memegang port
-        // lama, jadi ia harus berhenti dulu; kalau tidak, konfigurasi baru
-        // tidak pernah dipakai dan start berikutnya menemukan port lama sibuk.
-        self.manager.stop_all();
+        // B-04: hanya perubahan yang benar-benar mengubah cara service
+        // dijalankan (port, web server, PHP sistem) yang perlu menghentikan
+        // service. Mengganti tema tidak boleh mematikan Apache/PHP/MySQL.
+        let previous = self.state.settings.clone();
+        if settings_need_restart(&previous, &settings) {
+            // Port bisa berubah di sini. Proses yang masih hidup memegang port
+            // lama, jadi ia harus berhenti dulu; kalau tidak, konfigurasi baru
+            // tidak pernah dipakai dan start berikutnya menemukan port lama
+            // sibuk.
+            self.manager.stop_all();
+        }
 
         self.state.settings = settings;
         self.hosts_path = self
@@ -543,9 +627,20 @@ impl Larasan {
             .hosts_path
             .clone()
             .unwrap_or_else(platform::default_hosts_path);
-        // Validasi selesai, baru disimpan.
+        // Konfigurasi ditulis lebih dulu. Kalau gagal, pengaturan lama
+        // dikembalikan supaya tidak ada state tersimpan yang tidak cocok
+        // dengan berkas konfigurasi di disk.
+        if let Err(err) = self.rewrite_configs() {
+            self.state.settings = previous;
+            self.hosts_path = self
+                .state
+                .settings
+                .hosts_path
+                .clone()
+                .unwrap_or_else(platform::default_hosts_path);
+            return Err(err);
+        }
         self.save()?;
-        self.rewrite_configs();
         self.rebuild_specs();
         // Situs dan hosts ditulis setelah pengaturan tersimpan. Kalau hosts
         // gagal (misalnya tidak Administrator), pengaturan tetap tersimpan,
@@ -728,24 +823,73 @@ impl Larasan {
     ///
     /// Berkas ini dibuat oleh Larasan, bukan disunting tangan, jadi
     /// dibuang lalu dibuat lagi dari pengaturan saat ini.
-    fn rewrite_configs(&mut self) {
+    /// B-36: kegagalan menulis konfigurasi tidak boleh senyap. Berkas lama
+    /// tidak dihapus lebih dulu, karena kalau pengganti gagal ditulis kita
+    /// hanya akan kehilangan konfigurasi yang tadinya masih benar.
+    fn rewrite_configs(&mut self) -> Result<()> {
+        // Port yang dipakai service harus sama dengan pengaturan baru. Berkas
+        // yang ada diperiksa dulu; kalau port-nya masih port lama, berkas itu
+        // dibuat ulang.
+        let settings = self.state.settings.clone();
+        let mut problems: Vec<String> = Vec::new();
+
+        // Komponen yang belum dipasang tidak punya konfigurasi untuk ditulis;
+        // itu bukan kegagalan.
+        let apache_installed = self.component_exe("apache", "bin/httpd.exe").is_some();
         let apache_target = self.layout.etc().join("apache").join("httpd.conf");
-        if apache_target.exists() {
-            let _ = std::fs::remove_file(&apache_target);
+        if apache_installed {
+            if conf_needs_rewrite(&apache_target, &format!("Listen {}", settings.http_port)) {
+                let _ = std::fs::remove_file(&apache_target);
+            }
+            if let Err(err) = self.ensure_apache_conf() {
+                problems.push(format!("httpd.conf: {err}"));
+            } else if let Ok(text) = std::fs::read_to_string(&apache_target) {
+                if !text.contains(&format!("Listen {}", settings.http_port)) {
+                    problems.push(format!(
+                        "httpd.conf still does not listen on port {}",
+                        settings.http_port
+                    ));
+                }
+            }
         }
-        let _ = self.ensure_apache_conf();
 
+        let nginx_installed = self.component_exe("nginx", "nginx.exe").is_some();
         let nginx_target = self.layout.etc().join("nginx").join("nginx.conf");
-        if nginx_target.exists() {
-            let _ = std::fs::remove_file(&nginx_target);
+        if nginx_installed {
+            if conf_needs_rewrite(&nginx_target, &format!("listen {}", settings.http_port)) {
+                let _ = std::fs::remove_file(&nginx_target);
+            }
+            if let Err(err) = self.ensure_nginx_conf() {
+                problems.push(format!("nginx.conf: {err}"));
+            }
         }
-        let _ = self.ensure_nginx_conf();
 
+        let mysql_installed = self.component_exe("mariadb", "bin/mysqld.exe").is_some();
         let mysql_target = self.layout.etc().join("mysql").join("my.ini");
-        if mysql_target.exists() {
-            let _ = std::fs::remove_file(&mysql_target);
+        if mysql_installed {
+            if conf_needs_rewrite(&mysql_target, &format!("port={}", settings.mysql_port)) {
+                let _ = std::fs::remove_file(&mysql_target);
+            }
+            if let Err(err) = self.ensure_mysql_conf() {
+                problems.push(format!("my.ini: {err}"));
+            } else if let Ok(text) = std::fs::read_to_string(&mysql_target) {
+                if !text.contains(&format!("port={}", settings.mysql_port)) {
+                    problems.push(format!(
+                        "my.ini still does not use port {}",
+                        settings.mysql_port
+                    ));
+                }
+            }
         }
-        let _ = self.ensure_mysql_conf();
+
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::config(format!(
+                "the configuration files could not be rewritten, so the new settings were not saved: {}",
+                problems.join("; ")
+            )))
+        }
     }
 
     fn ensure_apache_conf(&self) -> Result<PathBuf> {
@@ -1283,5 +1427,61 @@ mod tests {
         engine.set_site_paused("toko", true).expect("jeda");
         let isi = std::fs::read_to_string(&hosts_path).expect("baca hosts");
         assert!(!isi.contains("toko.test"));
+    }
+}
+
+/// Apakah berkas konfigurasi yang sudah ada perlu dibuat ulang. Berkas yang
+/// tidak memuat penanda port saat ini (mis. dibuat sebelum port diubah, atau
+/// hilang setelah upgrade komponen) harus dibuat ulang; berkas yang sudah
+/// benar dibiarkan apa adanya.
+fn conf_needs_rewrite(path: &std::path::Path, marker: &str) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(text) => !text.contains(marker),
+        Err(_) => false,
+    }
+}
+
+/// Apakah perubahan pengaturan menuntut service dihentikan dan dimulai lagi.
+/// Tema, TLD, hosts_path, dan autostart tidak mengubah konfigurasi service.
+fn settings_need_restart(before: &Settings, after: &Settings) -> bool {
+    before.http_port != after.http_port
+        || before.https_port != after.https_port
+        || before.mysql_port != after.mysql_port
+        || before.postgres_port != after.postgres_port
+        || before.php_fastcgi_port != after.php_fastcgi_port
+        || before.web_server != after.web_server
+        || before.system_php_dir != after.system_php_dir
+}
+
+#[cfg(test)]
+mod tests_baru {
+    use super::*;
+
+    #[test]
+    fn ganti_tema_tidak_menuntut_restart() {
+        let before = Settings::default();
+        let mut after = before.clone();
+        after.theme = "dark".to_string();
+        after.tld = "dev".to_string();
+        assert!(
+            !settings_need_restart(&before, &after),
+            "tema dan TLD tidak boleh menghentikan service"
+        );
+
+        let mut port = before.clone();
+        port.http_port = 8080;
+        assert!(settings_need_restart(&before, &port));
+
+        let mut web = before.clone();
+        web.web_server = "nginx".to_string();
+        assert!(settings_need_restart(&before, &web));
+    }
+
+    #[test]
+    fn pengaturan_parsial_dari_webview_sah() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"theme":"dark"}"#).expect("payload parsial harus diterima");
+        assert_eq!(settings.theme, "dark");
+        assert_eq!(settings.http_port, Settings::default().http_port);
     }
 }

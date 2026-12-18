@@ -35,6 +35,9 @@ pub struct ServiceSpec {
     /// Port yang dipakai untuk menandai service siap menerima koneksi.
     pub ready_port: Option<u16>,
     pub ready_timeout_secs: u64,
+    /// Service database: proses yang lambat siap tidak dibunuh saat timeout.
+    #[serde(default)]
+    pub never_kill_on_timeout: bool,
 }
 
 impl ServiceSpec {
@@ -54,6 +57,7 @@ impl ServiceSpec {
             ports: Vec::new(),
             ready_port: None,
             ready_timeout_secs: 20,
+            never_kill_on_timeout: false,
         }
     }
 
@@ -70,6 +74,14 @@ impl ServiceSpec {
     pub fn ready_port(mut self, value: u16, timeout_secs: u64) -> Self {
         self.ready_port = Some(value);
         self.ready_timeout_secs = timeout_secs;
+        self
+    }
+
+    /// Service database: proses yang lambat siap (membuat tabel sistem,
+    /// memindai antivirus pada datadir baru) tidak boleh dibunuh, karena
+    /// mematikan mysqld/initdb di tengah inisialisasi merusak datadir.
+    pub fn patient(mut self) -> Self {
+        self.never_kill_on_timeout = true;
         self
     }
 
@@ -225,6 +237,12 @@ impl ServiceManager {
             .ok_or_else(|| Error::UnknownService(id.to_string()))?;
 
         for port in &spec.ports {
+            // Socket yang baru ditutup (TIME_WAIT setelah Restart) sempat
+            // membuat bind gagal walau tidak ada proses yang memakainya.
+            // Beri waktu sebentar sebelum menyimpulkan port benar-benar sibuk.
+            if ports::state(*port) != ports::PortState::Free {
+                ports::wait_until_free(*port, Duration::from_secs(5));
+            }
             match ports::state(*port) {
                 ports::PortState::Free => {}
                 ports::PortState::NeedsPrivilege => {
@@ -300,6 +318,15 @@ impl ServiceManager {
                     spec.display,
                     self.log_path(id).display()
                 )));
+            } else if spec.never_kill_on_timeout {
+                // Database yang lambat siap tetap dibiarkan hidup: mematikan
+                // mysqld/initdb di tengah pembuatan tabel sistem merusak
+                // datadir. Statusnya jujur: menyala, belum siap.
+                detail = format!(
+                    "still starting: port {ready} is not ready after {}s. It was left running so the data directory is not damaged; check the log at {}",
+                    spec.ready_timeout_secs,
+                    self.log_path(id).display()
+                );
             } else {
                 // Jangan pernah melaporkan "running" untuk proses yang tidak
                 // mendengarkan di port-nya: pengguna akan mengira situsnya
