@@ -1764,6 +1764,8 @@ impl Larasan {
                 server_root,
                 jumlah_so,
                 modul_hilang: Vec::new(),
+                sebab: "the modules folder in the Apache version folder is missing or empty"
+                    .to_string(),
             };
         }
         // Conf vendor (conf/httpd.conf di folder versi) yang hilang bukan
@@ -1776,6 +1778,7 @@ impl Larasan {
                 server_root,
                 jumlah_so,
                 modul_hilang: Vec::new(),
+                sebab: "conf/httpd.conf is missing from the Apache version folder".to_string(),
             };
         }
         let conf = match self.ensure_apache_conf() {
@@ -1828,6 +1831,7 @@ impl Larasan {
                 server_root,
                 jumlah_so,
                 modul_hilang: belum,
+                sebab: "conf/httpd.conf does not load the modules Apache needs".to_string(),
             };
         }
         let modules_kosong = !server_root.join("modules").is_dir() || jumlah_so == 0;
@@ -1838,6 +1842,7 @@ impl Larasan {
             server_root,
             jumlah_so,
             modul_hilang: hilang,
+            sebab: String::new(),
         }
     }
 
@@ -1915,35 +1920,42 @@ impl Larasan {
         prepared: &download::Prepared,
     ) -> Result<Option<String>> {
         let sebelum = self.periksa_apache();
-        let (jumlah_so, modul_hilang) = match sebelum {
+        let (jumlah_so, modul_hilang, sebab) = match sebelum {
             ApacheSiap::Siap => return Ok(None),
             ApacheSiap::TidakBisaDiperbaiki { pesan } => return Err(Error::config(pesan)),
             ApacheSiap::PerluPerbaikan {
                 jumlah_so,
                 modul_hilang,
+                sebab,
                 ..
-            } => (jumlah_so, modul_hilang),
+            } => (jumlah_so, modul_hilang, sebab),
         };
         let laporan = self.repair_prepared(component, prepared)?;
         match self.periksa_apache() {
-            ApacheSiap::Siap => Ok(Some(format!(
-                "Apache {} was reinstalled because its installation was incomplete ({} module files found, {} missing before the repair).",
-                laporan.version,
+            ApacheSiap::Siap => Ok(Some(catatan_perbaikan(
+                &laporan,
+                &sebab,
                 jumlah_so,
-                modul_hilang.len()
+                modul_hilang.len(),
             ))),
             ApacheSiap::PerluPerbaikan {
                 server_root,
                 jumlah_so,
                 modul_hilang,
+                sebab,
             } => Err(Error::config(format!(
-                "Apache is still incomplete after reinstalling it. ServerRoot: {}. Module files found: {}. First missing module: {}. The downloaded package itself is incomplete; install Apache again from Components.",
+                "Apache is still incomplete after reinstalling it. ServerRoot: {}. Module files found: {}. First missing module: {}. Cause: {}. The downloaded package itself is incomplete; install Apache again from Components.",
                 server_root.display(),
                 jumlah_so,
                 modul_hilang
                     .first()
                     .cloned()
-                    .unwrap_or_else(|| "unknown".to_string())
+                    .unwrap_or_else(|| "unknown".to_string()),
+                if sebab.is_empty() {
+                    "the module files in the package are incomplete".to_string()
+                } else {
+                    sebab
+                }
             ))),
             ApacheSiap::TidakBisaDiperbaiki { pesan } => Err(Error::config(pesan)),
         }
@@ -2010,6 +2022,54 @@ impl Larasan {
         if menyala {
             self.manager.stop(layanan)?;
         }
+        let mut hasil = self.pasang_ulang_aman(component, prepared);
+        // Service yang tadinya menyala dinyalakan lagi, baik repair berhasil
+        // maupun gagal: pengguna tidak boleh ditinggal dengan service yang mati
+        // hanya karena ia menekan Repair.
+        let mut gagal_nyala: Option<String> = None;
+        let dinyalakan = if menyala {
+            match self.manager.start(layanan) {
+                Ok(status) => Some(status.running),
+                Err(err) => {
+                    gagal_nyala = Some(err.pesan_murni());
+                    Some(false)
+                }
+            }
+        } else {
+            None
+        };
+        match &mut hasil {
+            Ok(report) => {
+                report.dihentikan = menyala;
+                report.dinyalakan_kembali = dinyalakan;
+            }
+            Err(err) => {
+                if menyala {
+                    let teks = match &gagal_nyala {
+                        Some(sebab) => format!(
+                            "{} was running before the repair and could not be started again: {sebab}",
+                            component.display
+                        ),
+                        None => format!(
+                            "{} was running before the repair and has been started again.",
+                            component.display
+                        ),
+                    };
+                    *err = Error::msg(format!("{} {}", err.pesan_murni(), teks));
+                }
+            }
+        }
+        hasil
+    }
+
+    /// Inti pemasangan ulang: pasang ke folder sementara, verifikasi, tukar.
+    /// Service dan keadaan menyala tidak disentuh di sini; pemanggil yang
+    /// mengurusnya.
+    fn pasang_ulang_aman(
+        &mut self,
+        component: &Component,
+        prepared: &download::Prepared,
+    ) -> Result<RepairReport> {
         let target = self
             .layout
             .component_version_dir(&component.id, &component.version);
@@ -2025,35 +2085,70 @@ impl Larasan {
         // `version::installed_versions` tidak pernah membacanya sebagai versi.
         let sementara = induk.join(format!(".repair-{}-{}", component.id, component.version));
         let cadangan = induk.join(format!(".lama-{}-{}", component.id, component.version));
-        for jalur in [&sementara, &cadangan] {
-            if jalur.exists() {
-                std::fs::remove_dir_all(jalur).map_err(|e| Error::io(jalur, e))?;
-            }
+
+        // Aplikasi bisa berhenti tepat di antara dua rename penukaran: folder
+        // versi sudah pindah ke cadangan, folder baru belum masuk. Dalam
+        // keadaan itu cadangan adalah SATU-SATUNYA salinan instalasi, jadi ia
+        // dipulihkan lebih dulu, bukan dihapus.
+        let mut dipulihkan = false;
+        if !target.exists()
+            && cadangan.is_dir()
+            && cadangan_layak(component, &cadangan)
+            && std::fs::rename(&cadangan, &target).is_ok()
+        {
+            dipulihkan = true;
         }
+        // Sisa folder sementara dari percobaan sebelumnya dibersihkan; kalau
+        // tidak bisa, repair tidak dimulai dan pengguna diberi tahu jalurnya,
+        // bukan dibiarkan dengan folder seukuran paket Apache yang tak terpakai.
+        if sementara.exists() {
+            std::fs::remove_dir_all(&sementara).map_err(|e| {
+                Error::msg(format!(
+                    "the leftover folder {} from an earlier repair could not be removed, so the repair was not started: {e}",
+                    sementara.display()
+                ))
+            })?;
+        }
+        let mut sisa: Vec<std::path::PathBuf> = Vec::new();
+        // Cadangan yang masih ada padahal folder versi ada hanyalah salinan
+        // lama. Kalau pembersihannya gagal, jalurnya dilaporkan, bukan
+        // ditelan.
+        if target.exists() && cadangan.exists() && std::fs::remove_dir_all(&cadangan).is_err() {
+            sisa.push(cadangan.clone());
+        }
+
         // Angka pembanding diambil dari arsip sumber sebelum arsipnya dihapus
         // oleh fase pasang.
         let harapan_so = download::hitung_so_arsip(&prepared.path);
         let report = match download::install_ke(component, &self.layout, prepared, &sementara) {
             Ok(report) => report,
             Err(err) => {
-                let _ = std::fs::remove_dir_all(&sementara);
-                return Err(err);
+                if std::fs::remove_dir_all(&sementara).is_err() && sementara.exists() {
+                    sisa.push(sementara.clone());
+                }
+                return Err(gagal_dengan_sisa(err, &sisa));
             }
         };
         if let Err(err) = download::verifikasi_paket(component, &sementara, harapan_so) {
-            let _ = std::fs::remove_dir_all(&sementara);
-            return Err(err);
+            if std::fs::remove_dir_all(&sementara).is_err() && sementara.exists() {
+                sisa.push(sementara.clone());
+            }
+            return Err(gagal_dengan_sisa(err, &sisa));
         }
         let dihapus = target.exists();
         if dihapus {
-            std::fs::rename(&target, &cadangan).map_err(|e| {
-                let _ = std::fs::remove_dir_all(&sementara);
-                Error::io(&target, e)
-            })?;
+            if let Err(err) = std::fs::rename(&target, &cadangan) {
+                if std::fs::remove_dir_all(&sementara).is_err() && sementara.exists() {
+                    sisa.push(sementara.clone());
+                }
+                return Err(gagal_dengan_sisa(Error::io(&target, err), &sisa));
+            }
         }
         if let Err(err) = std::fs::rename(&sementara, &target) {
             let pulih = !dihapus || std::fs::rename(&cadangan, &target).is_ok();
-            let _ = std::fs::remove_dir_all(&sementara);
+            if std::fs::remove_dir_all(&sementara).is_err() && sementara.exists() {
+                sisa.push(sementara.clone());
+            }
             let pesan = if pulih {
                 format!(
                     "the new {} folder could not be moved into place, so the previous installation was restored: {err}",
@@ -2066,10 +2161,10 @@ impl Larasan {
                     cadangan.display()
                 )
             };
-            return Err(Error::msg(pesan));
+            return Err(gagal_dengan_sisa(Error::msg(pesan), &sisa));
         }
-        if dihapus {
-            let _ = std::fs::remove_dir_all(&cadangan);
+        if dihapus && std::fs::remove_dir_all(&cadangan).is_err() && cadangan.exists() {
+            sisa.push(cadangan.clone());
         }
         let entry = self
             .state
@@ -2092,13 +2187,23 @@ impl Larasan {
                 .insert(report.version.clone(), prepared.url.clone());
         }
         self.save()?;
-        let _ = self.prepare_component_config(&component.id);
+        // Konfigurasi yang gagal disiapkan sesudah penukaran tidak boleh
+        // ditelan: pengguna akan melihat "reinstalled" padahal httpd.conf atau
+        // php.ini tidak ikut disiapkan.
+        let config_error = self
+            .prepare_component_config(&component.id)
+            .err()
+            .map(|err| err.pesan_murni());
         self.rebuild_specs();
         Ok(RepairReport {
             version: report.version,
             folder: target,
             dihapus,
-            dihentikan: menyala,
+            dihentikan: false,
+            dipulihkan,
+            dinyalakan_kembali: None,
+            sisa_folder: sisa,
+            config_error,
         })
     }
 
@@ -4008,6 +4113,143 @@ mod tests {
             "folder modules harus kembali"
         );
         assert!(matches!(engine.periksa_apache(), ApacheSiap::Siap));
+    }
+
+    /// Aplikasi bisa berhenti tepat di antara dua rename penukaran: folder
+    /// versi sudah pindah ke cadangan, folder baru belum masuk. Repair
+    /// berikutnya harus memulihkan cadangan itu lebih dulu, bukan menghapusnya.
+    #[test]
+    fn cadangan_sisa_penukaran_dipulihkan_sebelum_repair() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        let induk = versi.parent().expect("induk").to_path_buf();
+        // Keadaan terputus: folder versi tidak ada, satu-satunya salinan ada di
+        // cadangan.
+        let cadangan = induk.join(".lama-apache-2.4.72-261209");
+        std::fs::create_dir_all(cadangan.join("bin")).expect("bin cadangan");
+        std::fs::write(cadangan.join("bin").join("httpd.exe"), "stub cadangan").expect("exe");
+        std::fs::write(cadangan.join("penanda-cadangan.txt"), "isi cadangan").expect("penanda");
+        assert!(
+            !versi.exists(),
+            "folder versi harus hilang dalam keadaan ini"
+        );
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let payload = payload_apache_lengkap();
+        let component = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &component,
+            engine.layout(),
+            &FetcherUji { payload },
+        )
+        .expect("siapkan unduhan");
+        let laporan = engine
+            .repair_prepared(&component, &prepared)
+            .expect("perbaikan harus berhasil");
+        assert!(
+            laporan.dipulihkan,
+            "laporan harus menyebut folder versi dipulihkan dari cadangan"
+        );
+        assert!(versi.join("bin").join("httpd.exe").is_file());
+        assert!(
+            !cadangan.exists(),
+            "cadangan tidak boleh tertinggal setelah dipulihkan dan ditukar"
+        );
+        assert_eq!(
+            std::fs::read_to_string(versi.join("bin").join("httpd.exe")).expect("exe"),
+            "stub baru",
+            "isi folder harus dari paket baru"
+        );
+    }
+
+    /// Kalau pemasangan sesudah pemulihan gagal, salinan yang dipulihkan dari
+    /// cadangan tetap ada: cadangan itu satu-satunya instalasi yang tersisa.
+    #[test]
+    fn cadangan_yang_dipulihkan_tetap_ada_kalau_pemasangan_gagal() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        let induk = versi.parent().expect("induk").to_path_buf();
+        let cadangan = induk.join(".lama-apache-2.4.72-261209");
+        std::fs::create_dir_all(cadangan.join("bin")).expect("bin cadangan");
+        std::fs::write(cadangan.join("bin").join("httpd.exe"), "stub cadangan").expect("exe");
+        std::fs::write(cadangan.join("penanda-cadangan.txt"), "isi cadangan").expect("penanda");
+        let template = crate::catalog::find_template("apache").expect("templat");
+        let component =
+            crate::catalog::resolve(&template, "2.4.72-261209", Some("00")).expect("komponen");
+        let prepared = crate::download::Prepared {
+            path: dir.path().join("arsip-yang-tidak-ada.zip"),
+            file_name: "arsip-yang-tidak-ada.zip".to_string(),
+            checksum: "00".to_string(),
+            url: String::new(),
+        };
+        engine
+            .repair_prepared(&component, &prepared)
+            .expect_err("pemasangan harus gagal");
+        assert!(
+            versi.join("penanda-cadangan.txt").is_file(),
+            "isi yang dipulihkan dari cadangan harus tetap ada sesudah pemasangan gagal"
+        );
+        assert_eq!(
+            std::fs::read_to_string(versi.join("bin").join("httpd.exe")).expect("exe"),
+            "stub cadangan"
+        );
+    }
+
+    /// Catatan repair untuk conf yang hilang harus menyebut sebabnya, bukan
+    /// "0 missing before the repair".
+    #[test]
+    fn catatan_repair_conf_hilang_menyebut_sebabnya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let payload = payload_apache_lengkap();
+        let component = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &component,
+            engine.layout(),
+            &FetcherUji { payload },
+        )
+        .expect("siapkan unduhan");
+        let catatan = engine
+            .perbaiki_apache_dengan(&component, &prepared)
+            .expect("perbaikan harus berhasil")
+            .expect("harus ada catatan");
+        assert!(
+            catatan.contains("conf/httpd.conf is missing"),
+            "catatan harus menyebut conf yang hilang, isinya: {catatan}"
+        );
+        assert!(
+            !catatan.contains("0 missing before the repair"),
+            "catatan tidak boleh berbunyi 0 missing, isinya: {catatan}"
+        );
     }
 
     /// Conf vendor yang hilang bukan "Apache tidak terpasang": repair
@@ -6392,6 +6634,10 @@ pub enum ApacheSiap {
         server_root: std::path::PathBuf,
         jumlah_so: usize,
         modul_hilang: Vec<String>,
+        /// Sebab yang bisa dibaca pengguna. Kosong berarti keadaan biasa
+        /// (modul tidak lengkap); diisi untuk keadaan lain seperti conf vendor
+        /// yang hilang, supaya catatan repair tidak berbunyi "0 missing".
+        sebab: String,
     },
     /// Tidak ada yang bisa diperbaiki otomatis (mis. Apache tidak terpasang).
     TidakBisaDiperbaiki {
@@ -6404,14 +6650,105 @@ pub enum ApacheSiap {
 pub struct RepairReport {
     pub version: String,
     pub folder: std::path::PathBuf,
-    /// Folder versi lama benar-benar dihapus sebelum dipasang lagi.
+    /// Folder versi lama ada dan ditukar dengan hasil pemasangan baru.
     pub dihapus: bool,
     /// Service komponen ini dihentikan dulu karena sedang menyala.
     pub dihentikan: bool,
+    /// Folder versi dipulihkan dari cadangan sisa penukaran yang terputus
+    /// sebelum repair ini berjalan.
+    #[serde(default)]
+    pub dipulihkan: bool,
+    /// Service dinyalakan lagi sesudah repair: Some(true) berhasil,
+    /// Some(false) gagal, None kalau tadinya memang tidak menyala.
+    #[serde(default)]
+    pub dinyalakan_kembali: Option<bool>,
+    /// Folder sementara atau cadangan yang gagal dibersihkan, supaya pengguna
+    /// tahu ada sisa yang bisa ia hapus sendiri.
+    #[serde(default)]
+    pub sisa_folder: Vec<std::path::PathBuf>,
+    /// Konfigurasi yang gagal disiapkan sesudah penukaran berhasil.
+    #[serde(default)]
+    pub config_error: Option<String>,
 }
 
 /// Berkas yang cocok dengan satu baris Include. Path relatif dihitung dari
 /// ServerRoot, sama seperti Apache. Pola `*` hanya didukung di nama berkas.
+/// Kalimat hasil pemasangan ulang: sebabnya, apakah folder lama dipulihkan
+/// dari cadangan, apakah service dinyalakan lagi, dan apa yang masih tersisa.
+fn catatan_perbaikan(
+    laporan: &RepairReport,
+    sebab: &str,
+    jumlah_so: usize,
+    jumlah_hilang: usize,
+) -> String {
+    let sebab = if sebab.is_empty() {
+        format!(
+            "its installation was incomplete ({jumlah_so} module files found, {jumlah_hilang} missing before the repair)"
+        )
+    } else {
+        sebab.to_string()
+    };
+    let mut pesan = format!(
+        "Apache {} was reinstalled because {sebab}.",
+        laporan.version
+    );
+    if laporan.dipulihkan {
+        pesan.push_str(
+            " The version folder was first restored from the backup an interrupted repair had left behind.",
+        );
+    }
+    match laporan.dinyalakan_kembali {
+        Some(true) => pesan
+            .push_str(" Apache was running before the repair and has been started again."),
+        Some(false) => pesan.push_str(
+            " Apache was running before the repair and could not be started again; start it from the Services list.",
+        ),
+        None => {}
+    }
+    if let Some(err) = &laporan.config_error {
+        pesan.push_str(&format!(
+            " Its configuration could not be prepared, so it is not ready to start: {err}"
+        ));
+    }
+    if !laporan.sisa_folder.is_empty() {
+        let daftar: Vec<String> = laporan
+            .sisa_folder
+            .iter()
+            .map(|jalur| jalur.display().to_string())
+            .collect();
+        pesan.push_str(&format!(
+            " These leftover folders could not be cleaned up and can be deleted by hand: {}.",
+            daftar.join(", ")
+        ));
+    }
+    pesan
+}
+
+/// Cadangan sisa penukaran masih bisa dipakai: untuk Apache harus ada
+/// bin/httpd.exe, untuk komponen lain cukup ada isinya.
+fn cadangan_layak(component: &Component, dir: &std::path::Path) -> bool {
+    if component.id == "apache" {
+        return dir.join("bin").join("httpd.exe").is_file();
+    }
+    std::fs::read_dir(dir)
+        .map(|mut isi| isi.next().is_some())
+        .unwrap_or(false)
+}
+
+/// Menambahkan sisa folder yang gagal dibersihkan ke pesan galat, supaya
+/// pengguna tahu ada folder besar yang tertinggal dan di mana.
+fn gagal_dengan_sisa(err: Error, sisa: &[std::path::PathBuf]) -> Error {
+    if sisa.is_empty() {
+        return err;
+    }
+    let daftar: Vec<String> = sisa.iter().map(|p| p.display().to_string()).collect();
+    Error::msg(format!(
+        "{} (these folders could not be cleaned up and can be deleted by hand: {})",
+        err.pesan_murni(),
+        daftar.join(", ")
+    ))
+}
+
 fn berkas_include(server_root: &std::path::Path, pola: &str) -> Vec<std::path::PathBuf> {
     let path = std::path::Path::new(pola);
     let absolut = if path.is_absolute() {

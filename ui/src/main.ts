@@ -5292,6 +5292,11 @@ function openComponents(): void {
         const repair = document.createElement("button");
         repair.className = "link-btn";
         repair.textContent = "Repair";
+        // Peringatan sebelum mulai: Repair mengganti seluruh folder versi, jadi
+        // modul tambahan atau conf yang diedit di dalamnya ikut hilang.
+        repair.title =
+          `Reinstall ${template.display} into its version folder. That folder is replaced: ` +
+          "module files you added there, or configs you edited inside it, are lost.";
         repair.title = `Reinstall ${template.display}: deletes that version's folder and installs the same version again`;
         repair.addEventListener("click", () => {
           void (async () => {
