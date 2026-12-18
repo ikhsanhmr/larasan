@@ -27,7 +27,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
@@ -67,6 +67,12 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      # Build rilis batal kalau tes UI merah. --if-present hanya melewati repo
+      # yang memang belum punya skrip test.
+      - name: Tes UI
+        working-directory: ui
+        run: npm test --if-present
 
       # Versi dipin persis (bukan "^2") karena biner ini berjalan sambil
       # memegang kunci penandatangan updater. Perbarui lewat commit yang ditinjau.
