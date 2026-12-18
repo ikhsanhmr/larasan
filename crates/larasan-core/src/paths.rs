@@ -77,6 +77,11 @@ impl Layout {
         self.data().join("secrets")
     }
 
+    /// Berkas kunci satu instance.
+    pub fn lock_file(&self) -> PathBuf {
+        self.data().join("larasan.lock")
+    }
+
     pub fn state_file(&self) -> PathBuf {
         self.data().join("state.json")
     }

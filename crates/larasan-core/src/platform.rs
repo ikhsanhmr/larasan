@@ -75,6 +75,32 @@ pub fn process_name(pid: u32) -> Option<String> {
         .map(|text| text.trim().to_string())
 }
 
+/// Apakah sebuah PID masih dipakai proses yang hidup.
+///
+/// Dipakai oleh kunci satu instance dan oleh pemeriksaan proses sisa: berkas
+/// PID yang menunjuk proses mati tidak boleh dianggap sebagai service yang
+/// masih berjalan.
+#[cfg(windows)]
+pub fn pid_alive(pid: u32) -> bool {
+    pid != 0 && process_name(pid).is_some()
+}
+
+/// Apakah sebuah PID masih dipakai proses yang hidup, dibaca dari /proc.
+/// Proses zombie dianggap mati karena sudah tidak menjalankan apa pun.
+#[cfg(not(windows))]
+pub fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(text) => match text.rsplit(')').next() {
+            Some(rest) => !rest.trim_start().starts_with('Z'),
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
 /// Menghentikan proses beserta anak-anaknya. Di Windows memakai
 /// `taskkill /T /F` supaya Apache/MySQL tidak meninggalkan proses yatim.
 pub fn kill_tree(pid: u32) -> Result<()> {

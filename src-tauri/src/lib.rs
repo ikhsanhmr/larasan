@@ -12,6 +12,20 @@ use tauri::{Manager, WindowEvent};
 use state::AppState;
 
 pub fn run() -> Result<(), String> {
+    // Kunci satu instance diambil sebelum state dibuka. Tanpa ini jendela
+    // kedua membaca state yang sama, menimpanya, dan pembersihan proses sisa
+    // di jendela kedua mematikan service yang sedang dipakai jendela pertama.
+    let layout = larasan_core::Layout::discover()
+        .map_err(|e| format!("could not find the Larasan folder: {e}"))?;
+    let _instance = match larasan_core::instance::InstanceLock::acquire(layout.lock_file()) {
+        Ok(lock) => lock,
+        Err(larasan_core::instance::LockError::AlreadyRunning(pid)) => {
+            report_second_instance(pid);
+            return Ok(());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -143,4 +157,50 @@ pub fn run() -> Result<(), String> {
     });
 
     Ok(())
+}
+
+/// Memberi tahu pengguna bahwa Larasan sudah berjalan. Aplikasi rilis tidak
+/// punya konsol, jadi pesan ini harus muncul sebagai kotak dialog.
+fn report_second_instance(pid: u32) {
+    let text = format!(
+        "Larasan is already running (process {pid}).\n\nClose that window first. Two windows would overwrite each other's state and could stop the services the other one is using."
+    );
+    #[cfg(windows)]
+    message_box("Larasan is already running", &text);
+    #[cfg(not(windows))]
+    eprintln!("{text}");
+}
+
+#[cfg(windows)]
+fn message_box(title: &str, text: &str) {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut core::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+
+    fn wide(value: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    let text_wide = wide(text);
+    let title_wide = wide(title);
+    // 0x10 = MB_ICONERROR, 0x0 = MB_OK, 0x40000 = MB_TOPMOST.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text_wide.as_ptr(),
+            title_wide.as_ptr(),
+            0x0004_0010,
+        );
+    }
 }
