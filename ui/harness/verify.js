@@ -36,7 +36,8 @@ for (const file of ["index.html", "main.js", "bridge.js", "styles.css"]) {
 // Pemeriksaan dijalankan di dalam halaman aplikasi sendiri.
 const checks = String.raw`
 const results = [];
-const ok = (name, pass, detail) => results.push({ name, pass: !!pass, detail: detail === undefined ? "" : String(detail) });
+const flush = () => { const node = document.getElementById("out"); if (node) node.textContent = JSON.stringify(results); };
+const ok = (name, pass, detail) => { results.push({ name, pass: !!pass, detail: detail === undefined ? "" : String(detail) }); flush(); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const click = (id) => document.getElementById(id).click();
 const item = (label) => [...document.querySelectorAll("#menu .menu-item")].find((n) => n.querySelector(".label")?.textContent === label);
@@ -165,7 +166,13 @@ const openQuick = async (kind) => {
   };
 
   const reloaded = await syncBanner("sync=reloaded");
-  ok("sync: Apache reloaded disebut", reloaded.text === "3 vhost files written, hosts updated, Apache reloaded.", reloaded.text);
+  ok("sync: Apache disebut restarted, bukan reloaded", reloaded.text === "3 vhost files written, hosts updated, Apache restarted.", reloaded.text);
+  const nginx = await syncBanner("sync=nginx");
+  ok("sync: Nginx disebut reloaded", nginx.text === "3 vhost files written, hosts updated, Nginx reloaded.", nginx.text);
+  const unchanged = await syncBanner("sync=unchanged");
+  ok("sync: konfigurasi tidak berubah tidak mengaku restart",
+    unchanged.text === "3 vhost files written, hosts unchanged. No site configuration changed, so Apache was left running.",
+    unchanged.text);
   const notRunning = await syncBanner("sync=notrunning");
   ok("sync: web server berhenti disebut apa adanya",
     notRunning.text === "3 vhost files written, hosts unchanged. Apache is not running, so the change applies the next time it starts.",
@@ -176,7 +183,7 @@ const openQuick = async (kind) => {
     notInstalled.text);
   const skipped = await syncBanner("sync=skipped");
   ok("sync: folder terlewat dihitung dan dinamai",
-    skipped.text === "3 vhost files written, hosts updated, Apache reloaded, 1 folder in www was skipped." && skipped.title.includes("shop"),
+    skipped.text === "3 vhost files written, hosts updated, Apache restarted, 1 folder in www was skipped." && skipped.title.includes("shop"),
     skipped.text + " / " + skipped.title);
   const legacy = await syncBanner("sync=legacy");
   ok("sync: laporan tanpa field reload tidak menebak",
@@ -185,6 +192,29 @@ const openQuick = async (kind) => {
   ok("sync: galat engine ditampilkan apa adanya",
     failed.kind.includes("banner--error") && failed.text.includes("could not write") && failed.text.includes("shop.conf"),
     failed.text);
+
+  // Panel Sites tanpa sync lebih dulu: tidak mengarang daftar, tapi memberi jalan.
+  const freshFrame = await frame("scene=dashboard");
+  const freshDoc = freshFrame.contentDocument;
+  freshDoc.getElementById("menu-button").click();
+  await wait(160);
+  const wwwFresh = [...freshDoc.querySelectorAll("#menu .menu-item")].find((node) => node.querySelector(".label")?.textContent === "www");
+  wwwFresh.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  await wait(90);
+  [...freshDoc.querySelectorAll("#menu .menu-item")].find((node) => node.querySelector(".label")?.textContent === "Sites...").click();
+  await wait(320);
+  const sitesNote = freshDoc.querySelector("#panel-body .panel-note")?.textContent ?? "";
+  const syncNow = [...freshDoc.querySelectorAll("#panel-body .panel-btn")].find((node) => node.textContent === "Sync sites now");
+  ok("Sites tanpa sync tidak mengarang daftar, tapi menyediakan tombol",
+    sitesNote.includes("run Sync sites to see which ones") && !!syncNow, sitesNote);
+  if (syncNow) {
+    syncNow.click();
+    await wait(600);
+    const afterSync = freshDoc.getElementById("banner").textContent;
+    ok("Sites: tombol Sync sites now memakai laporan yang sama",
+      afterSync.includes("vhost files written"), afterSync);
+  }
+  freshFrame.remove();
 
   // Pause di panel Sites memakai laporan sync yang sama.
   const sitesFrame = await frame("sync=notrunning");
@@ -254,7 +284,7 @@ server.listen(port, "127.0.0.1", () => {
     "--disable-gpu",
     "--hide-scrollbars",
     "--window-size=1024,700",
-    "--virtual-time-budget=20000",
+    "--virtual-time-budget=45000",
     "--dump-dom",
     `http://127.0.0.1:${port}/index.html`,
   ]);
