@@ -153,18 +153,30 @@ fn system32(name: &str) -> PathBuf {
 /// Membaca berkas hasil `icacls /save`. Keluarannya UTF-16LE dengan BOM,
 /// tetapi UTF-8 diterima juga supaya berkas buatan tangan tetap terbaca.
 pub fn decode_icacls_save(bytes: &[u8]) -> String {
+    // BOM UTF-16LE.
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        let isi = &bytes[2..];
-        let unit: Vec<u16> = isi
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pasangan| u16::from_le_bytes(*pasangan))
-            .collect();
-        String::from_utf16_lossy(&unit)
-    } else {
-        String::from_utf8_lossy(bytes).to_string()
+        return dari_utf16(&bytes[2..]);
     }
+    // Tanpa BOM: `icacls /save` tetap bisa menulis UTF-16LE. NUL di antara
+    // huruf adalah tanda yang tidak mungkin muncul di teks SDDL biasa, dan
+    // kalau berkas itu dibaca sebagai UTF-8 hasilnya "l\0a\0r\0..." — tidak
+    // ada "D:" yang bisa dikenali, sehingga DACL-nya terbaca sebagai tidak ada.
+    let nol = bytes.iter().filter(|byte| **byte == 0).count();
+    if nol > 0 && nol * 4 > bytes.len() {
+        return dari_utf16(bytes);
+    }
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+/// Dekode UTF-16LE, dengan BOM yang ikut terkirim dibuang.
+fn dari_utf16(bytes: &[u8]) -> String {
+    let (pasangan, _) = bytes.as_chunks::<2>();
+    let unit: Vec<u16> = pasangan
+        .iter()
+        .map(|pasangan| u16::from_le_bytes(*pasangan))
+        .collect();
+    let teks = String::from_utf16_lossy(&unit);
+    teks.trim_start_matches('\u{FEFF}').to_string()
 }
 
 /// Bagian SDDL dari satu baris keluaran `icacls /save`.
@@ -635,15 +647,40 @@ mod tests_sddl {
         assert!(sddl_allows_other_users("folder D:AI(A;OICI;DC;;;AU)\n"));
     }
 
-    #[test]
-    fn keluaran_icacls_save_utf16_dibaca() {
-        let teks = "folder D:AI(A;OICI;FA;;;WD)\n";
-        let mut bytes = vec![0xFF, 0xFE];
+    fn utf16le(teks: &str, bom: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if bom {
+            bytes.extend_from_slice(&[0xFF, 0xFE]);
+        }
         for unit in teks.encode_utf16() {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
+        bytes
+    }
+
+    #[test]
+    fn keluaran_icacls_save_utf16_dibaca() {
+        let teks = "folder D:AI(A;OICI;FA;;;WD)\n";
+        assert_eq!(decode_icacls_save(&utf16le(teks, true)), teks);
+        assert!(sddl_allows_other_users(&decode_icacls_save(&utf16le(
+            teks, true
+        ))));
+    }
+
+    #[test]
+    fn utf16_tanpa_bom_tetap_dibaca() {
+        // Bentuk yang benar-benar ditulis icacls di runner: UTF-16LE, dan
+        // kadang tanpa BOM. Dibaca sebagai UTF-8 hasilnya penuh NUL dan tidak
+        // ada "D:" yang dikenali.
+        let teks = "C:\\larasan-uji\\folder\nD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)\n";
+        let bytes = utf16le(teks, false);
         assert_eq!(decode_icacls_save(&bytes), teks);
-        assert!(sddl_allows_other_users(&decode_icacls_save(&bytes)));
+        assert!(
+            !sddl_allows_other_users(&decode_icacls_save(&bytes)),
+            "folder yang hanya bisa ditulisi Administrator dan SYSTEM bukan temuan"
+        );
+        let longgar = utf16le("C:\\larasan-uji\\folder\nD:AI(A;OICI;FA;;;WD)\n", false);
+        assert!(sddl_allows_other_users(&decode_icacls_save(&longgar)));
     }
 }
 

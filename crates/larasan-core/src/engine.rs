@@ -100,6 +100,10 @@ pub struct SyncReport {
     pub reloaded: Option<String>,
     /// Alasan reload tidak dilakukan: "not-running" atau "not-installed".
     pub reload_skipped: Option<String>,
+    /// B-10: baris hosts milik pengguna (di luar blok Larasan) yang memetakan
+    /// hostname situs ke alamat lain. Tidak diubah, hanya dilaporkan.
+    #[serde(default)]
+    pub hosts_conflicts: Vec<String>,
 }
 
 /// Catatan berkas pendukung nginx yang pernah disalin Larasan: hash sumber
@@ -850,6 +854,12 @@ impl Larasan {
         let (written, vhosts_changed) =
             vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
         let entries = vhost::hosts_entries(&sites, &self.state.settings);
+        // B-10: baris milik pengguna yang menunjuk hostname situs dibaca
+        // sebelum blok ditulis, lalu dilaporkan. Larasan tidak mengubahnya.
+        let hosts_conflicts = match std::fs::read_to_string(&self.hosts_path) {
+            Ok(text) => hosts::conflicting_lines(&text, &entries),
+            Err(_) => Vec::new(),
+        };
         let hosts_changed = hosts::sync_file(&self.hosts_path, &entries)?;
         // B-07: Apache dan Nginx hanya membaca konfigurasi saat start, jadi
         // vhost baru tidak berlaku sampai server dimuat ulang. Tanpa langkah
@@ -873,6 +883,7 @@ impl Larasan {
             skipped_folders: discovery.skipped,
             reloaded,
             reload_skipped,
+            hosts_conflicts,
         })
     }
 

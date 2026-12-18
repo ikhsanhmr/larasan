@@ -111,6 +111,46 @@ pub fn strip_block(text: &str) -> String {
     joined
 }
 
+/// Baris milik pengguna yang menunjuk hostname yang sama dengan entri Larasan.
+///
+/// Baris di luar blok terkelola tidak pernah diubah Larasan. Tetapi kalau
+/// baris itu memetakan `blog.test` ke alamat lain, situs Larasan bisa terbuka
+/// di tempat yang salah atau tidak terbuka sama sekali, dan penyebabnya tidak
+/// terlihat dari aplikasi. Karena itu baris seperti itu dilaporkan, bukan
+/// dihapus.
+pub fn conflicting_lines(text: &str, entries: &[(String, String)]) -> Vec<String> {
+    let milik_kita: Vec<String> = entries
+        .iter()
+        .map(|(_, host)| host.to_ascii_lowercase())
+        .collect();
+    let mentah: Vec<&str> = text.lines().collect();
+    let sisa = strip_lines(&mentah);
+    let mut temuan = Vec::new();
+    for baris in sisa {
+        let bersih = baris.trim();
+        if bersih.is_empty() || bersih.starts_with('#') {
+            continue;
+        }
+        let mut bagian = bersih.split_whitespace();
+        let Some(alamat) = bagian.next() else {
+            continue;
+        };
+        // Komentar di ujung baris bukan bagian dari daftar host.
+        for host in bagian {
+            if host.starts_with('#') {
+                break;
+            }
+            if milik_kita
+                .iter()
+                .any(|kita| host.to_ascii_lowercase() == *kita)
+            {
+                temuan.push(format!("{alamat} {host}"));
+            }
+        }
+    }
+    temuan
+}
+
 /// Membaca pasangan ip/host dari blok terkelola.
 pub fn parse_block(text: &str) -> Vec<(String, String)> {
     let mut entries = Vec::new();
@@ -224,6 +264,29 @@ mod tests {
         assert!(result.contains("127.0.0.1 localhost"));
         assert!(result.contains("10.0.0.5 nas.local"));
         assert_eq!(parse_block(&result).len(), 2);
+    }
+
+    #[test]
+    fn baris_pengguna_untuk_host_yang_sama_dilaporkan() {
+        // B-10: baris di luar blok tidak diubah, tetapi harus terlihat.
+        let existing = "127.0.0.1 localhost\n10.0.0.5 blog.test # dari aplikasi lain\n# blog.test di komentar\n";
+        let temuan = conflicting_lines(existing, &entries());
+        assert_eq!(temuan, vec!["10.0.0.5 blog.test".to_string()]);
+    }
+
+    #[test]
+    fn blok_terkelola_sendiri_bukan_temuan() {
+        let teks = apply_block("127.0.0.1 localhost\n", &entries());
+        assert!(
+            conflicting_lines(&teks, &entries()).is_empty(),
+            "entri di dalam blok terkelola bukan konflik"
+        );
+    }
+
+    #[test]
+    fn host_lain_di_luar_blok_bukan_temuan() {
+        let teks = "10.0.0.5 nas.local\n";
+        assert!(conflicting_lines(teks, &entries()).is_empty());
     }
 
     #[test]
