@@ -51,15 +51,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          # curl.exe dan tar.exe ada di runner Windows dan tidak menolak
+          # pengalihan http seperti Invoke-WebRequest. Langkah ini sudah dua
+          # kali gagal di Invoke-WebRequest/Expand-Archive sebelum mengunduh
+          # apa pun, jadi keduanya tidak dipakai lagi.
           $url = "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
           $zip = Join-Path $env:RUNNER_TEMP "httpd.zip"
-          # apachelounge.com mengalihkan ke http; PowerShell 7 menolak
-          # pengalihan tidak aman secara bawaan, dan langkah ini gagal
-          # sebelum sempat mengunduh apa pun.
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -AllowInsecureRedirect
           $dir = Join-Path $env:RUNNER_TEMP "apache"
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          "LARASAN_APACHE_ROOT=$(Join-Path $dir 'Apache24')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          curl.exe -fsSL --retry 2 -o $zip $url
+          if (-not (Test-Path $zip)) { throw "unduhan paket Apache gagal: $url" }
+          tar.exe -xf $zip -C $dir
+          $root = Join-Path $dir "Apache24"
+          if (-not (Test-Path (Join-Path $root "bin\httpd.exe"))) { throw "paket Apache tidak berisi bin\httpd.exe di $root" }
+          "LARASAN_APACHE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Tes
         run: cargo test -p larasan-core
