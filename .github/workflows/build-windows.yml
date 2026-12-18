@@ -133,7 +133,15 @@ jobs:
           Copy-Item $sigExe.FullName "dist-aset/$namaExe.sig"
           $sigExeText = (Get-Content $sigExe.FullName -Raw).Trim()
           $hashExe = (Get-FileHash "dist-aset/$namaExe" -Algorithm SHA256).Hash.ToLower()
-          "$hashExe  $namaExe" | Out-File -Encoding ascii "dist-aset/$namaExe.sha256"
+          # Akhir baris LF, bukan CRLF. `sha256sum -c` dan alat verifikasi lain
+          # membaca \r di ujung baris sebagai bagian nama berkas, jadi checksum yang
+          # benar pun ditolak. WriteAllText menulis persis satu baris "<hash>  <nama>\n":
+          # LF, tanpa spasi di ujung.
+          $shaExePath = Join-Path $PWD "dist-aset/$namaExe.sha256"
+          [IO.File]::WriteAllText($shaExePath, "$hashExe  $namaExe`n", [Text.Encoding]::ASCII)
+          if ([IO.File]::ReadAllText($shaExePath) -ne "$hashExe  $namaExe`n") {
+            throw "Checksum $shaExePath bukan satu baris LF tanpa spasi di ujung"
+          }
 
           # MSI: mesin yang dulu memasang lewat MSI harus diperbarui lewat MSI juga.
           # Artefak updater MSI bisa berbentuk .msi.zip (dengan .msi.zip.sig) atau
@@ -165,7 +173,11 @@ jobs:
           Copy-Item $sigMsi.FullName "dist-aset/$namaUpd.sig"
           $sigMsiText = (Get-Content $sigMsi.FullName -Raw).Trim()
           $hashMsi = (Get-FileHash "dist-aset/$namaUpd" -Algorithm SHA256).Hash.ToLower()
-          "$hashMsi  $namaUpd" | Out-File -Encoding ascii "dist-aset/$namaUpd.sha256"
+          $shaMsiPath = Join-Path $PWD "dist-aset/$namaUpd.sha256"
+          [IO.File]::WriteAllText($shaMsiPath, "$hashMsi  $namaUpd`n", [Text.Encoding]::ASCII)
+          if ([IO.File]::ReadAllText($shaMsiPath) -ne "$hashMsi  $namaUpd`n") {
+            throw "Checksum $shaMsiPath bukan satu baris LF tanpa spasi di ujung"
+          }
 
           $tag = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "v$v" }
           $base = "https://github.com/ikhsanhmr/larasan/releases/download/$tag"
