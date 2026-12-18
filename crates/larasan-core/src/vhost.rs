@@ -1,6 +1,7 @@
 //! Pembuatan virtual host untuk Apache dan Nginx, plus penyesuaian file
 //! konfigurasi bawaan dari paket resmi.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -331,30 +332,49 @@ pub fn write_vhosts(
     let dir = layout.vhost_dir();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
 
-    // Bersihkan file yang dibuat Larasan sebelumnya supaya situs yang dihapus
-    // tidak meninggalkan konfigurasi yatim.
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("apache-") || name.starts_with("nginx-") {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
+    // N-16: tidak ada pengosongan folder lebih dulu. Isi yang seharusnya
+    // dihitung di memori, dibandingkan dengan isi folder, lalu hanya yang
+    // berbeda ditulis dan hanya yang situsnya hilang dihapus. Folder yang
+    // sempat kosong membuat web server bisa restart tanpa satu pun vhost.
+    let mut desired: BTreeMap<String, String> = BTreeMap::new();
+    for site in sites {
+        desired.insert(
+            format!("apache-{}.conf", site.name),
+            apache_vhost(site, settings, layout),
+        );
+        desired.insert(
+            format!("nginx-{}.conf", site.name),
+            nginx_server(site, settings, layout),
+        );
     }
 
     let mut written = Vec::new();
     let mut changed = false;
-    for site in sites {
-        let apache_path = dir.join(format!("apache-{}.conf", site.name));
-        changed |= write_if_changed(&apache_path, &apache_vhost(site, settings, layout))?;
-        written.push(apache_path);
 
-        let nginx_path = dir.join(format!("nginx-{}.conf", site.name));
-        changed |= write_if_changed(&nginx_path, &nginx_server(site, settings, layout))?;
-        written.push(nginx_path);
+    for (name, content) in &desired {
+        let path = dir.join(name);
+        changed |= write_if_changed(&path, content)?;
+        written.push(path);
     }
-    // Situs yang dihapus juga berarti konfigurasi berubah.
+
+    // Berkas milik Larasan yang situsnya sudah tidak ada ikut dihapus, dan itu
+    // juga perubahan yang harus memicu reload.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !(name.starts_with("apache-") || name.starts_with("nginx-")) {
+                continue;
+            }
+            if desired.contains_key(&name) {
+                continue;
+            }
+            let path = entry.path();
+            if std::fs::remove_file(&path).is_ok() {
+                changed = true;
+            }
+        }
+    }
+
     Ok((written, changed))
 }
 
@@ -483,13 +503,25 @@ fn write_if_changed(path: &std::path::Path, content: &str) -> Result<bool> {
             return Ok(false);
         }
     }
-    std::fs::write(path, content).map_err(|e| Error::io(path, e))?;
+    // Berkas vhost dibaca Apache saat restart, jadi tidak boleh pernah
+    // terlihat setengah tertulis.
+    crate::paths::write_atomic(path, content.as_bytes())?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn site_uji(name: &str) -> Site {
+        Site {
+            name: name.to_string(),
+            root: std::path::PathBuf::from("C:/larasan/www").join(name),
+            php: true,
+            tls: false,
+            paused: false,
+        }
+    }
 
     fn layout_for(dir: &Path) -> Layout {
         Layout::new(dir)
@@ -660,5 +692,40 @@ mod tests {
         let include_pos = patched.find("nginx-*.conf").expect("include ada");
         let last_close = patched.rfind('}').expect("kurung tutup");
         assert!(include_pos < last_close);
+    }
+
+    #[test]
+    fn sync_kedua_tanpa_perubahan_tidak_menulis_ulang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let settings = Settings::default();
+        let sites = vec![site_uji("blog")];
+
+        let (_, pertama) = write_vhosts(&sites, &settings, &layout).expect("tulis pertama");
+        assert!(pertama, "penulisan pertama harus dianggap berubah");
+
+        let (_, kedua) = write_vhosts(&sites, &settings, &layout).expect("tulis kedua");
+        assert!(!kedua, "isi sama, jadi tidak ada yang berubah");
+    }
+
+    #[test]
+    fn situs_yang_dihapus_menandai_berubah_dan_berkasnya_hilang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let settings = Settings::default();
+
+        let (_, awal) = write_vhosts(&[site_uji("blog")], &settings, &layout).expect("awal");
+        assert!(awal);
+        let berkas = layout.vhost_dir().join("apache-blog.conf");
+        assert!(berkas.is_file());
+
+        let (_, sesudah) = write_vhosts(&[], &settings, &layout).expect("kosong");
+        assert!(sesudah, "menghapus situs adalah perubahan");
+        assert!(
+            !berkas.exists(),
+            "berkas vhost situs yang hilang harus dihapus"
+        );
     }
 }
