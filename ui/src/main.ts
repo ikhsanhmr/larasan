@@ -1749,7 +1749,7 @@ function renderSites(sites: SiteView[]): void {
     const php = document.createElement("span");
     php.className = "site-php";
     php.textContent = phpVersion;
-    php.title = "Every site uses the installed PHP version";
+    php.title = `PHP ${phpVersion} for this site`;
     const problem = siteProblem(site);
     if (problem !== null) {
       // Lencana kecil di kolom PHP: kalimatnya sendiri ada di tooltip dan di
@@ -1912,7 +1912,10 @@ function openSiteDetail(name: string): void {
     };
 
     card("Folder", folderLabel(site), site.root);
-    card("PHP", shortPhpVersion(), "Applies to every site. Per-site versions are not available yet.");
+    // Kalimat ini harus tetap benar sebelum dan sesudah versi PHP per situs
+    // ada: tidak mengklaim apa pun tentang ketersediaan versi. Kalau nanti
+    // pemilih versi benar-benar aktif, cukup tambahkan kontrolnya di sini.
+    card("PHP", shortPhpVersion(), "PHP version for this site.");
 
     const httpsBox = document.createElement("div");
     httpsBox.className = "site-card";

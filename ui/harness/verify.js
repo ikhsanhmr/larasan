@@ -975,6 +975,14 @@ const openPath = async (doc, labels) => {
   ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tiga kartu",
     detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,PHP,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
+  // Kalimat kartu PHP harus tetap benar sebelum dan sesudah versi per situs
+  // ada: tidak boleh mengklaim versi per situs belum tersedia.
+  const phpCard = [...document.querySelectorAll("#panel-body .site-cards .site-card")]
+    .find((box) => box.querySelector(".site-card-label")?.textContent === "PHP");
+  const phpHint = phpCard?.querySelector(".site-card-hint")?.textContent ?? "";
+  ok("detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs",
+    phpHint === "PHP version for this site.",
+    phpHint);
   ok("detail situs: PHP ditampilkan sebagai teks, bukan pemilih",
     !document.querySelector("#panel-body .site-cards select"),
     String(!!document.querySelector("#panel-body .site-cards select")));
