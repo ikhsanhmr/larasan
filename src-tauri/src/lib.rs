@@ -109,6 +109,7 @@ pub fn run() -> Result<(), String> {
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
             commands::start_with_defaults,
+            commands::can_start_with_defaults,
             commands::service_status,
             commands::start_all,
             commands::stop_all,

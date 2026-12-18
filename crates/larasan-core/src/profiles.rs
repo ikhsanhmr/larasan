@@ -200,6 +200,27 @@ fn bentuk_bawaan_historis() -> Vec<BawaanHistoris> {
     hasil
 }
 
+/// Apakah profil di state masih dianggap bawaan lama.
+///
+/// Perbandingan penuh terlalu ketat untuk berkas lama: `Profile` di 0.1.0
+/// sampai 0.1.2 belum punya `web_server` dan `php_version`, jadi profil
+/// bawaannya identik kecuali dua medan itu (None). Profil di state juga tidak
+/// ditulis ulang saat versi naik, jadi berkas 0.1.3 pun bisa memuatnya.
+///
+/// Aturannya: nama dan daftar layanan harus sama, dan medan yang ADA di state
+/// boleh kosong (berarti versi lama yang belum menulisnya) atau sama dengan
+/// bawaan lama. Pengguna yang sengaja memilih nginx atau PHP versi lain punya
+/// nilai yang berbeda, jadi tidak tersentuh.
+fn sama_dengan_bawaan(ada: &Profile, lama: &Profile) -> bool {
+    ada.name == lama.name
+        // Deskripsi sudah ada sejak 0.1.0, jadi membandingkannya aman dan
+        // menangkap profil yang disunting pengguna walau layanannya sama.
+        && ada.description == lama.description
+        && ada.services == lama.services
+        && (ada.web_server.is_none() || ada.web_server == lama.web_server)
+        && (ada.php_version.is_none() || ada.php_version == lama.php_version)
+}
+
 /// Alasan sebuah profil bawaan dihapus, dalam satu kalimat untuk pengguna.
 fn alasan_hapus(nama: &str) -> &'static str {
     match nama {
@@ -209,9 +230,10 @@ fn alasan_hapus(nama: &str) -> &'static str {
     }
 }
 
-/// Profil bawaan versi sebelumnya, apa adanya. Dipakai tes.
+/// Semua profil bawaan historis, digabung. Hanya untuk tes yang memang ingin
+/// seluruh era sekaligus; tes migrasi sebaiknya memakai fixture state.
 #[cfg(test)]
-fn profil_bawaan_lama() -> Vec<Profile> {
+fn profil_bawaan_semua_era_uji() -> Vec<Profile> {
     bentuk_bawaan_historis()
         .into_iter()
         .map(|bentuk| bentuk.profil)
@@ -268,7 +290,7 @@ pub fn segarkan_nama_profil_bawaan(
         let Some(ada) = profiles.get(&lama.name).cloned() else {
             continue;
         };
-        if ada != lama {
+        if !sama_dengan_bawaan(&ada, &lama) {
             continue;
         }
         // Dicocokkan lewat isi, bukan hanya daftar layanan: dua profil bawaan
@@ -314,7 +336,7 @@ pub fn segarkan_profil_bawaan(
         let Some(ada) = profiles.get(&lama.name) else {
             continue;
         };
-        if *ada != lama {
+        if !sama_dengan_bawaan(ada, &lama) {
             // Profil yang disunting pengguna tidak disentuh, sekalipun namanya
             // sama dengan nama bawaan lama.
             continue;
@@ -519,7 +541,7 @@ mod tes_profil_bawaan {
 
     #[test]
     fn catatan_muncul_untuk_profil_yang_dihapus_dan_diganti_nama() {
-        let mut profiles = peta(profil_bawaan_lama());
+        let mut profiles = peta(profil_bawaan_semua_era_uji());
         let catatan = segarkan_profil_bawaan(&mut profiles);
         assert_eq!(
             catatan.len(),
@@ -578,8 +600,94 @@ mod tes_profil_bawaan {
     }
 
     #[test]
+    fn profil_bawaan_tanpa_web_server_dan_php_version_tetap_dikenali() {
+        // Bentuk 0.1.0 sampai 0.1.2: nama, deskripsi, dan daftar layanan sama,
+        // tetapi web_server dan php_version belum ditulis.
+        let mut profiles: std::collections::BTreeMap<String, Profile> =
+            std::collections::BTreeMap::new();
+        let mut klasik = Profile::new(
+            "Web klasik",
+            "Apache, PHP, MySQL",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        );
+        klasik.web_server = None;
+        klasik.php_version = None;
+        profiles.insert(klasik.name.clone(), klasik);
+
+        let catatan = segarkan_profil_bawaan(&mut profiles);
+        assert!(
+            profiles.contains_key("Web classic"),
+            "profil lama tanpa web_server harus tetap dikenali: {:?}",
+            profiles.keys().collect::<Vec<_>>()
+        );
+        assert!(!profiles.contains_key("Web klasik"));
+        assert_eq!(catatan.len(), 1, "{catatan:?}");
+    }
+
+    #[test]
+    fn profil_bawaan_dengan_medan_sama_dikenali() {
+        let mut profiles = peta(default_profiles());
+        profiles.remove("Web classic");
+        let mut klasik = Profile::new(
+            "Web klasik",
+            "Apache, PHP, MySQL",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        );
+        klasik.web_server = Some("apache".to_string());
+        klasik.php_version = Some(DEFAULT_PHP_BRANCH.to_string());
+        profiles.insert(klasik.name.clone(), klasik);
+
+        segarkan_profil_bawaan(&mut profiles);
+        assert!(profiles.contains_key("Web classic"));
+        assert!(!profiles.contains_key("Web klasik"));
+    }
+
+    #[test]
+    fn profil_dengan_web_server_berbeda_tidak_disentuh() {
+        let mut profiles: std::collections::BTreeMap<String, Profile> =
+            std::collections::BTreeMap::new();
+        let mut pilihan_pengguna = Profile::new(
+            "Web klasik",
+            "Apache, PHP, MySQL",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        );
+        // Pengguna sengaja memakai nginx, bukan apache.
+        pilihan_pengguna.web_server = Some("nginx".to_string());
+        profiles.insert(pilihan_pengguna.name.clone(), pilihan_pengguna);
+
+        let catatan = segarkan_profil_bawaan(&mut profiles);
+        assert!(
+            profiles.contains_key("Web klasik"),
+            "pilihan web server pengguna tidak boleh ditimpa"
+        );
+        assert!(!profiles.contains_key("Web classic"));
+        assert!(catatan.is_empty(), "{catatan:?}");
+    }
+
+    #[test]
+    fn profil_dengan_php_version_berbeda_tidak_disentuh() {
+        let mut profiles: std::collections::BTreeMap<String, Profile> =
+            std::collections::BTreeMap::new();
+        let mut pilihan_pengguna = Profile::new(
+            "Web klasik",
+            "Apache, PHP, MySQL",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        );
+        pilihan_pengguna.web_server = Some("apache".to_string());
+        pilihan_pengguna.php_version = Some("8.2".to_string());
+        profiles.insert(pilihan_pengguna.name.clone(), pilihan_pengguna);
+
+        let catatan = segarkan_profil_bawaan(&mut profiles);
+        assert!(
+            profiles.contains_key("Web klasik"),
+            "pilihan versi PHP pengguna tidak boleh ditimpa"
+        );
+        assert!(catatan.is_empty(), "{catatan:?}");
+    }
+
+    #[test]
     fn migrasi_v1_tidak_menimpa_profil_pengguna_bernama_sama() {
-        let mut profiles = peta(profil_bawaan_lama());
+        let mut profiles = peta(profil_bawaan_semua_era_uji());
         // Pengguna sudah punya profil sendiri bernama "Web classic".
         let mut milik_pengguna = profiles.get("Web klasik").cloned().expect("Web klasik");
         milik_pengguna.name = "Web classic".to_string();
@@ -670,7 +778,7 @@ mod tes_profil_bawaan {
 
     #[test]
     fn migrasi_menghapus_profil_bawaan_lama_tapi_tidak_menyentuh_profil_pengguna() {
-        let mut profiles = peta(profil_bawaan_lama());
+        let mut profiles = peta(profil_bawaan_semua_era_uji());
         // Pengguna menyunting satu profil: isinya berbeda dari bawaan lama.
         let mut suntingan = profiles.get("Minimal").cloned().expect("Minimal");
         suntingan.description = "MariaDB saja, punya saya".to_string();

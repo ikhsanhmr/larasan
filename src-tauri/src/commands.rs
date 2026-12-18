@@ -35,6 +35,16 @@ pub async fn start_with_defaults(
     state.start_with_defaults()
 }
 
+/// Apakah tombol "mulai dengan pengaturan bawaan" masuk akal untuk ditawarkan.
+///
+/// False kalau galat pembukaan datang dari berkas state versi lebih baru:
+/// berkasnya benar, jadi yang perlu dilakukan pengguna adalah memasang versi
+/// Larasan yang lebih baru, bukan mengganti nama berkasnya.
+#[tauri::command]
+pub async fn can_start_with_defaults(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.can_start_with_defaults())
+}
+
 #[tauri::command]
 pub async fn service_status(
     state: State<'_, AppState>,

@@ -519,6 +519,45 @@ mod tests {
     }
 
     #[test]
+    fn migrasi_mengenali_state_010_sampai_012() {
+        // Di 0.1.0 sampai 0.1.2 struct Profile belum punya web_server dan
+        // php_version, jadi berkasnya memuat profil tanpa kedua medan itu.
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("state.json");
+        let mut json: serde_json::Value = serde_json::from_str(&state_013_014(true)).expect("json");
+        if let Some(profiles) = json
+            .get_mut("profiles")
+            .and_then(|nilai| nilai.as_object_mut())
+        {
+            for profil in profiles.values_mut() {
+                if let Some(objek) = profil.as_object_mut() {
+                    objek.remove("web_server");
+                    objek.remove("php_version");
+                }
+            }
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&json).expect("json")).expect("tulis");
+
+        let state = State::load(&path).expect("state 0.1.0-0.1.2 harus terbaca");
+        assert_eq!(state.schema_version, SCHEMA_VERSION);
+        assert!(
+            !state.profiles.contains_key("Node") && !state.profiles.contains_key("Python"),
+            "profil era 0.1.2 harus ikut dibersihkan: {:?}",
+            state.profiles.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            !state.profiles.contains_key("Web klasik"),
+            "nama lama harus berganti walau web_server belum ada di berkas"
+        );
+        assert!(state.profiles.contains_key("Web classic"));
+        assert!(
+            !state.load_notes.is_empty(),
+            "perubahan harus dicatat untuk pengguna"
+        );
+        assert!(state.profiles.contains_key("punya saya"));
+    }
+
+    #[test]
     fn migrasi_mengenali_state_013_dan_014() {
         let dir = crate::testutil::tempdir_aman();
         let path = dir.path().join("state.json");

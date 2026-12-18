@@ -67,6 +67,11 @@ impl AppState {
         }
     }
 
+    /// Apakah pemulihan dengan pengaturan bawaan masuk akal ditawarkan.
+    pub fn can_start_with_defaults(&self) -> bool {
+        !self.schema_error
+    }
+
     /// Mengganti nama state.json yang rusak lalu membuka Larasan dengan
     /// pengaturan bawaan. Berkas lama tidak dihapus, hanya diganti nama, jadi
     /// pengguna tetap bisa memeriksanya nanti.
