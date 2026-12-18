@@ -48,6 +48,88 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Apakah pengguna Windows lain bisa menulis ke folder ini.
+///
+/// Dipakai sebagai penjaga saat Larasan berjalan sebagai Administrator: folder
+/// yang bisa ditulisi pengguna lain memungkinkan orang lain menaruh berkas di
+/// sana, dan berkas itu ikut mendapat hak Administrator ketika Larasan
+/// dijalankan.
+#[cfg(windows)]
+pub fn users_can_write(path: &Path) -> Result<bool> {
+    let icacls = {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        PathBuf::from(root).join("System32").join("icacls.exe")
+    };
+    let mut command = Command::new(&icacls);
+    command
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let output = command.output().map_err(|err| {
+        Error::process(format!(
+            "could not run {} to read the folder permissions: {err}",
+            icacls.display()
+        ))
+    })?;
+    if !output.status.success() {
+        return Err(Error::process(format!(
+            "icacls could not read the permissions of {} (exit {})",
+            path.display(),
+            output.status
+        )));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(icacls_grants_write_to_other_users(&text))
+}
+
+/// Versi Unix: kepemilikan folder diperiksa di tempat lain, dan model izinnya
+/// berbeda, jadi penjaga ini tidak berlaku.
+#[cfg(not(windows))]
+pub fn users_can_write(_path: &Path) -> Result<bool> {
+    Ok(false)
+}
+
+/// Membaca keluaran `icacls` dan menjawab apakah ada grup pengguna biasa yang
+/// mendapat hak tulis.
+///
+/// Baris berbentuk `BUILTIN\\Users:(OI)(CI)(RX)` atau `Everyone:(F)`. Hak
+/// yang dianggap berbahaya: F (penuh), M (ubah), W (tulis), dan turunannya
+/// WD/AD/DC. Grup yang diperiksa: Everyone, Users, Authenticated Users
+/// (beserta SID-nya).
+pub fn icacls_grants_write_to_other_users(text: &str) -> bool {
+    const GRUP: [&str; 6] = [
+        "everyone",
+        "builtin\\users",
+        "\\users",
+        "authenticated users",
+        "s-1-1-0",
+        "s-1-5-32-545",
+    ];
+    for baris in text.lines() {
+        // Nama berkas di depan baris bisa memuat titik dua (D:), jadi yang
+        // dipakai pemisah terakhir sebelum daftar hak.
+        let Some((nama, hak)) = baris.rsplit_once(':') else {
+            continue;
+        };
+        let nama = nama.trim().to_lowercase();
+        let grup = GRUP
+            .iter()
+            .any(|pola| nama == *pola || nama.ends_with(pola));
+        if !grup {
+            continue;
+        }
+        let hak = hak.to_uppercase();
+        let menulis = ["(F)", "(M)", "(W)", "(WD)", "(AD)", "(DC)", "(GA)"]
+            .iter()
+            .any(|izin| hak.contains(izin));
+        if menulis {
+            return true;
+        }
+    }
+    false
+}
+
 /// Nama executable dari sebuah PID, dipakai untuk memastikan proses yang
 /// dibunuh memang proses komponen ini dan bukan PID yang sudah dipakai ulang.
 #[cfg(windows)]
@@ -318,6 +400,42 @@ pub fn exe_name(name: &str) -> String {
         format!("{name}.exe")
     } else {
         name.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests_icacls {
+    use super::*;
+
+    #[test]
+    fn users_dengan_hak_penuh_dikenali() {
+        let teks = "C:\\Larasan BUILTIN\\Administrators:(OI)(CI)(F)\n                  BUILTIN\\Users:(OI)(CI)(RX)\n";
+        assert!(
+            !icacls_grants_write_to_other_users(teks),
+            "Users hanya baca"
+        );
+
+        let teks = "C:\\Larasan BUILTIN\\Users:(OI)(CI)(F)\n";
+        assert!(icacls_grants_write_to_other_users(teks));
+    }
+
+    #[test]
+    fn everyone_dan_authenticated_users_dikenali() {
+        assert!(icacls_grants_write_to_other_users(
+            "D:\\portable Everyone:(OI)(CI)(M)\n"
+        ));
+        assert!(icacls_grants_write_to_other_users(
+            "D:\\portable NT AUTHORITY\\Authenticated Users:(W)\n"
+        ));
+        assert!(icacls_grants_write_to_other_users(
+            "D:\\portable S-1-5-32-545:(OI)(CI)(IO)(M)\n"
+        ));
+    }
+
+    #[test]
+    fn administrator_dan_pemilik_tidak_dihitung() {
+        let teks = "C:\\Larasan BUILTIN\\Administrators:(F)\n                  NT AUTHORITY\\SYSTEM:(F)\n                  DESKTOP\\ikhsan:(F)\n";
+        assert!(!icacls_grants_write_to_other_users(teks));
     }
 }
 

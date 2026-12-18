@@ -163,10 +163,14 @@ fn run_client(
                     )
                 })?;
             let mut command = Command::new(client);
+            // SQL dikirim lewat stdin, bukan --execute: argumen perintah bisa
+            // dibaca proses lain, dan isi berkas ini memuat kata sandi.
+            let sql = std::fs::File::open(sql_file).map_err(|err| Error::io(sql_file, err))?;
             command
                 .args(["--protocol=TCP", "-h", "127.0.0.1", "-P"])
                 .arg(port.to_string())
-                .args(["-u", "root"]);
+                .args(["-u", "root"])
+                .stdin(Stdio::from(sql));
             command
         }
         _ => {
@@ -189,13 +193,13 @@ fn run_client(
                 .args(["-U", "postgres", "-d", "postgres"])
                 .args(["-v", "ON_ERROR_STOP=1", "-q", "-f"])
                 .arg(sql_file)
+                .stdin(Stdio::null())
                 // Kata sandi lewat environment, bukan argumen perintah.
                 .env("PGPASSWORD", superuser);
             command
         }
     };
     command
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .current_dir(base);
@@ -263,6 +267,39 @@ mod tests {
         assert_eq!(hasil.user, "larasan");
         assert_eq!(hasil.host, "127.0.0.1");
         assert_eq!(hasil.port, 3306);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sql_mysql_sampai_ke_klien_lewat_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let base = dir.path().join("komponen");
+        std::fs::create_dir_all(base.join("bin")).expect("bin");
+        // Klien tiruan: menyalin stdin ke berkas di sebelah dirinya sendiri.
+        let client = base.join("bin").join("mariadb.exe");
+        std::fs::write(&client, "#!/bin/sh\ncat > \"$0.sql\"\n").expect("tulis klien");
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755))
+            .expect("izin eksekusi");
+
+        let hasil = ensure(&layout, "mysql", &base, 3306).expect("harus berhasil");
+        assert!(
+            hasil.ready,
+            "penanda hanya boleh ditulis kalau SQL terkirim"
+        );
+
+        let diterima = std::fs::read_to_string(client.with_extension("exe.sql"))
+            .expect("klien harus menerima SQL lewat stdin");
+        assert!(
+            diterima.contains("CREATE DATABASE IF NOT EXISTS `larasan`"),
+            "SQL yang diterima klien: {diterima:?}"
+        );
+        assert!(
+            diterima.contains("'larasan'@'localhost'"),
+            "SQL harus membuat user: {diterima:?}"
+        );
     }
 
     #[test]

@@ -130,7 +130,26 @@ pub struct Larasan {
 impl Larasan {
     pub fn open(layout: Layout) -> Result<Self> {
         layout.ensure()?;
-        let state = State::load(&layout.state_file())?;
+        let mut state = State::load(&layout.state_file())?;
+        let elevated = platform::is_elevated();
+        // Penjaga ACL: aplikasi yang berjalan sebagai Administrator dari folder
+        // yang bisa ditulisi pengguna lain menyerahkan hak Administrator kepada
+        // siapa pun yang bisa menaruh berkas di folder itu.
+        if elevated {
+            match platform::users_can_write(layout.root()) {
+                Ok(true) => {
+                    return Err(Error::config(format!(
+                        "Larasan is running as Administrator from {}, and other Windows users can write to that folder. A program planted there would run with Administrator rights. Move the folder to a place only administrators can write (for example C:\\Larasan) and start Larasan again",
+                        layout.root().display()
+                    )))
+                }
+                Ok(false) => {}
+                Err(err) => state.load_notes.push(format!(
+                    "the permissions of {} could not be checked ({err}), so Larasan cannot tell whether other Windows users can write to it",
+                    layout.root().display()
+                )),
+            }
+        }
         let hosts_path = state
             .settings
             .hosts_path
@@ -142,7 +161,7 @@ impl Larasan {
             state,
             manager,
             hosts_path,
-            elevated: platform::is_elevated(),
+            elevated,
         };
         engine.rebuild_specs();
         Ok(engine)
