@@ -722,6 +722,46 @@ impl Larasan {
         Ok(download.to_string())
     }
 
+    /// Isi httpd.conf yang seharusnya, dibuat di memori.
+    fn apache_conf_contents(&self) -> Result<String> {
+        let source = self
+            .component_exe("apache", "conf/httpd.conf")
+            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
+        let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
+        Ok(vhost::patch_httpd_conf(
+            &text,
+            &self.state.settings,
+            &self.layout,
+        ))
+    }
+
+    /// Isi nginx.conf yang seharusnya, dibuat di memori.
+    fn nginx_conf_contents(&self) -> Result<String> {
+        let source = self
+            .component_exe("nginx", "conf/nginx.conf")
+            .ok_or_else(|| Error::process("Nginx is not installed".to_string()))?;
+        let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
+        Ok(vhost::patch_nginx_conf(
+            &text,
+            &self.state.settings,
+            &self.layout,
+        ))
+    }
+
+    /// Isi my.ini yang seharusnya, dibuat di memori.
+    fn mysql_conf_contents(&self) -> Result<String> {
+        let base = self
+            .active_dir("mariadb")
+            .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
+        let data = self.layout.data().join("mysql");
+        Ok(format!(
+            "# dibuat otomatis oleh Larasan\n[mysqld]\nbasedir=\"{base}\"\ndatadir=\"{data}\"\nport={port}\nbind-address=127.0.0.1\nskip-name-resolve\n\n[client]\nport={port}\nhost=127.0.0.1\n",
+            base = self.layout.config_path(&base),
+            data = self.layout.config_path(&data),
+            port = self.state.settings.mysql_port
+        ))
+    }
+
     /// Mencari berkas mkcert apa pun namanya di folder komponen, memilih yang
     /// paling baru kalau ada beberapa.
     fn mkcert_exe(&self) -> Option<PathBuf> {
@@ -1114,11 +1154,23 @@ impl Larasan {
         let apache_installed = self.component_exe("apache", "bin/httpd.exe").is_some();
         let apache_target = self.layout.etc().join("apache").join("httpd.conf");
         if apache_installed {
+            // N-20: berkas lama tidak dihapus lebih dulu. Isi baru dibuat di
+            // memori lalu ditulis atomik; kalau gagal, konfigurasi lama tetap
+            // utuh dan Apache masih bisa menyala.
             if conf_needs_rewrite(
                 &apache_target,
                 &format!("Listen 127.0.0.1:{}", settings.http_port),
             ) {
-                let _ = std::fs::remove_file(&apache_target);
+                match self.apache_conf_contents() {
+                    Ok(text) => {
+                        if let Err(err) =
+                            crate::paths::write_atomic(&apache_target, text.as_bytes())
+                        {
+                            problems.push(format!("httpd.conf: {err}"));
+                        }
+                    }
+                    Err(err) => problems.push(format!("httpd.conf: {err}")),
+                }
             }
             if let Err(err) = self.ensure_apache_conf() {
                 problems.push(format!("httpd.conf: {err}"));
@@ -1140,7 +1192,15 @@ impl Larasan {
                 &nginx_target,
                 &format!("listen 127.0.0.1:{};", settings.http_port),
             ) {
-                let _ = std::fs::remove_file(&nginx_target);
+                match self.nginx_conf_contents() {
+                    Ok(text) => {
+                        if let Err(err) = crate::paths::write_atomic(&nginx_target, text.as_bytes())
+                        {
+                            problems.push(format!("nginx.conf: {err}"));
+                        }
+                    }
+                    Err(err) => problems.push(format!("nginx.conf: {err}")),
+                }
             }
             if let Err(err) = self.ensure_nginx_conf() {
                 problems.push(format!("nginx.conf: {err}"));
@@ -1151,7 +1211,15 @@ impl Larasan {
         let mysql_target = self.layout.etc().join("mysql").join("my.ini");
         if mysql_installed {
             if conf_needs_rewrite(&mysql_target, &format!("port={}", settings.mysql_port)) {
-                let _ = std::fs::remove_file(&mysql_target);
+                match self.mysql_conf_contents() {
+                    Ok(text) => {
+                        if let Err(err) = crate::paths::write_atomic(&mysql_target, text.as_bytes())
+                        {
+                            problems.push(format!("my.ini: {err}"));
+                        }
+                    }
+                    Err(err) => problems.push(format!("my.ini: {err}")),
+                }
             }
             if let Err(err) = self.ensure_mysql_conf() {
                 problems.push(format!("my.ini: {err}"));
