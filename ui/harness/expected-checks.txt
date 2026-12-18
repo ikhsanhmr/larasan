@@ -61,6 +61,11 @@ Database: konfirmasi menyebut data saat ini akan ditimpa
 Database: nama database yang salah menahan restore
 Database: restore_database menerima engine, database, berkas, dan konfirmasi
 Database: hasil restore menyebut cadangan pengaman
+ngrok: baris layanan menampilkan keadaan token dan tombol Set token
+ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
+ngrok: penanda token berubah jadi token set sesudah disimpan
+ngrok: URL publik tampil saat tunnel menyala
+hosts: pratinjau hosts bisa dibuka dari Preferences
 Database: ukuran backup kecil tampil dalam byte, bukan 0.0 MB
 Database: backup besar tetap tampil dalam MB
 Database: backup kosong tampil 0 bytes
@@ -95,11 +100,6 @@ service: klik alamat membuka peramban
 service: tautan View log membuka log service itu, 200 baris, dengan tombol muat ulang
 service: yang gagal menyala ditandai gagal dan menjelaskan dirinya di barisnya
 service: baris gagal menyediakan jalan ke log penuh
-Stop all: layanan yang dihentikan disebut stopped, bukan started
-Start all: layanan yang dinyalakan disebut started
-service: keterangan dari backend tampil di bawah baris layanannya
-service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali
-service: keterangan kosong tidak menampilkan apa pun
 Preferences: bagian bernama, bukan satu daftar datar
 Preferences: TLD, Port PHP FastCGI dan Keep backups punya penjelasan satu baris
 Preferences: tiap bagian yang punya aksi menampilkan tombolnya sendiri
@@ -190,15 +190,17 @@ layar galat: percobaan kedua benar-benar dijalankan dan layarnya berubah
 layar galat: tombol Try again bisa dipakai lagi setelah gagal
 layar galat: pemulihan yang ditolak backend menampilkan alasannya
 layar galat: pemulihan menyebut berkas state lama yang dipindahkan
+menu Stop: hasilnya tampil dengan kata kerja berhenti dan kegagalan sebagian disebut
+Database: tautan yang mati terlihat mati, bukan sama dengan yang hidup
 Sites: catatan menyebut nama folder sebagai sebab dilewati, bukan index file
 Database: database bawaan belum dibuat tidak menawarkan backup
 Database: keterangan database yang belum dibuat sejalan dengan blok status
 Database: backup yang gagal menunjuk banner yang memang ada di bawahnya
 Preferences: pesan pilih port yang gagal menunjuk banner di bawah, bukan di atas
 composer: folder log yang tidak bisa dibuka menampilkan alasannya
-ngrok: baris layanan menampilkan keadaan token dan tombol Set token
-ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
-ngrok: penanda token berubah jadi token set sesudah disimpan
-ngrok: URL publik tampil saat tunnel menyala
-hosts: pratinjau hosts bisa dibuka dari Preferences
+Stop all: layanan yang dihentikan disebut stopped, bukan started
+Start all: layanan yang dinyalakan disebut started
+service: keterangan dari backend tampil di bawah baris layanannya
+service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali
+service: keterangan kosong tidak menampilkan apa pun
 penutup: seluruh pemeriksaan dijalankan sampai akhir

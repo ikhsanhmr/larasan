@@ -569,7 +569,10 @@ html, body {
   font-size: 13px; cursor: pointer; padding: 0;
 }
 .link-btn:hover { text-decoration: underline; }
-.link-btn[disabled] { color: var(--muted); cursor: default; text-decoration: none; }
+/* Tautan yang mati harus terlihat mati: warna saja tidak cukup, karena
+   --muted masih gelap. Opacity dipakai supaya bedanya terbaca di ketiga tema,
+   sama seperti .site-detail-actions .panel-btn[disabled]. */
+.link-btn[disabled] { color: var(--muted); cursor: default; text-decoration: none; opacity: 0.6; }
 
 /* ---------- keadaan galat dashboard ---------- */
 .dash-error {

@@ -3202,6 +3202,25 @@ function serviceMenu(serviceId: string): MenuNode[] {
   return nodes;
 }
 
+// Menu Stop/Start menjalankan perintah yang sama dengan tautan di kepala
+// bagian Services, jadi hasilnya harus terlihat sama: banner dengan kata kerja
+// yang sesuai aksi dan daftar kegagalan apa adanya. Dulu jalur ini hanya
+// memanggil perintah lalu refresh, sehingga layanan yang gagal berhenti tidak
+// pernah diberitahukan kepada pengguna.
+async function jalankanSemuaLayanan(berhenti: boolean): Promise<void> {
+  try {
+    const report = await call<ActionReport>(berhenti ? "stop_all" : "start_all");
+    banner(
+      reportText(report, berhenti ? "stopped" : "started") ||
+        (berhenti ? "All services stopped" : "All services were asked to start"),
+      report.failed.length ? "error" : "success",
+    );
+  } catch {
+    // call() sudah menampilkan galatnya di banner.
+  }
+  await refresh();
+}
+
 function menuNodes(): MenuNode[] {
   const sites = snapshot?.sites ?? [];
   const webServer = snapshot?.settings.web_server === "nginx" ? "nginx" : "apache";
@@ -3321,22 +3340,8 @@ function menuNodes(): MenuNode[] {
     },
     { separator: true, label: "" },
     anyRunning
-      ? {
-          label: "Stop",
-          icon: "m_stop",
-          action: async () => {
-            await call("stop_all");
-            await refresh();
-          },
-        }
-      : {
-          label: "Start",
-          icon: "m_start",
-          action: async () => {
-            await call("start_all");
-            await refresh();
-          },
-        },
+      ? { label: "Stop", icon: "m_stop", action: () => void jalankanSemuaLayanan(true) }
+      : { label: "Start", icon: "m_start", action: () => void jalankanSemuaLayanan(false) },
     { separator: true, label: "" },
     { label: "Preferences...", icon: "m_prefs", action: openSettings },
   ];

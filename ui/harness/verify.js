@@ -1733,6 +1733,49 @@ const openPath = async (doc, labels) => {
     recoverBanner.slice(0, 120));
   recoverFrame.remove();
 
+  // Menu Stop/Start harus memberi tahu hasilnya, termasuk kegagalan sebagian.
+  const menuStopFrame = await frame("stopall=sebagian");
+  const msDoc = menuStopFrame.contentWindow.document;
+  await wait(400);
+  msDoc.getElementById("menu-button").click();
+  await wait(220);
+  const msStop = [...msDoc.querySelectorAll("#menu .menu-item")]
+    .find((node) => node.querySelector(".label")?.textContent === "Stop");
+  if (msStop) {
+    msStop.click();
+    await wait(700);
+  }
+  const msBanner = msDoc.getElementById("banner");
+  ok("menu Stop: hasilnya tampil dengan kata kerja berhenti dan kegagalan sebagian disebut",
+    msBanner.textContent.includes("stopped: apache, php") &&
+      msBanner.textContent.includes("failed: mysql: still running") &&
+      !msBanner.textContent.includes("started:") &&
+      msBanner.className.includes("banner--error"),
+    msBanner.textContent.slice(0, 120));
+  menuStopFrame.remove();
+
+  // Tautan yang mati harus terlihat mati, bukan sama gelapnya dengan yang hidup.
+  const matiFrame = await frame("noready=1");
+  const mtDoc = matiFrame.contentWindow.document;
+  await openPath(mtDoc, ["Tools", "Database..."]);
+  await wait(450);
+  const mtMati = [...mtDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((node) => node.textContent === "Back up now");
+  const mtHidup = [...mtDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((node) => node.textContent === "Open phpMyAdmin");
+  const gayaMati = mtMati ? getComputedStyle(mtMati) : null;
+  const gayaHidup = mtHidup ? getComputedStyle(mtHidup) : null;
+  ok("Database: tautan yang mati terlihat mati, bukan sama dengan yang hidup",
+    !!gayaMati && !!gayaHidup &&
+      mtMati.disabled === true &&
+      Number(gayaMati.opacity) < Number(gayaHidup.opacity) &&
+      gayaMati.color !== gayaHidup.color,
+    gayaMati
+      ? "mati: " + gayaMati.color + " opacity " + gayaMati.opacity +
+        " / hidup: " + gayaHidup.color + " opacity " + gayaHidup.opacity
+      : "tidak ada tombol");
+  matiFrame.remove();
+
   // Teks UI harus cocok dengan yang sebenarnya dilakukan backend.
   // (a) Folder dilewati karena namanya, bukan karena tidak punya index file.
   const skipFrame = await frame("sync=skipped");
