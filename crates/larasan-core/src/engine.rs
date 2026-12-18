@@ -2545,12 +2545,20 @@ fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
         {
             use std::io::Write;
             let path = layout.logs().join("security.log");
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-            {
-                let _ = writeln!(file, "{pesan}");
+            // Berkas log tidak boleh ditanam sebagai symlink, dan isinya tidak
+            // boleh membawa baris baru dari nama folder yang dicatat.
+            if !platform::is_reparse_point(&path) {
+                let bersih: String = pesan
+                    .chars()
+                    .map(|huruf| if huruf.is_control() { ' ' } else { huruf })
+                    .collect();
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                {
+                    let _ = writeln!(file, "{} {bersih}", crate::state::timestamp_nama_berkas());
+                }
             }
         }
         notes.push(pesan);
@@ -2587,6 +2595,9 @@ fn situs_di_luar_www(layout: &Layout) -> Option<String> {
             ))
         }
     };
+    // Anggaran entri dipakai bersama semua situs: folder situs besar tidak
+    // boleh membuat start lambat.
+    let mut sisa = 5000;
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -2617,6 +2628,52 @@ fn situs_di_luar_www(layout: &Layout) -> Option<String> {
                     "the site root {} could not be resolved ({err})",
                     path.display()
                 ))
+            }
+        }
+        // Junction atau symlink di dalam situs juga berbahaya: berkas yang
+        // ditunjuknya bisa berada di folder milik pengguna lain, dan Apache
+        // atau PHP menjalankannya sebagai Administrator.
+        if let Some(temuan) = reparse_di_dalam_situs(&path, &mut sisa) {
+            return Some(temuan);
+        }
+    }
+    None
+}
+
+/// Menelusuri isi folder situs untuk mencari junction, symlink, atau reparse
+/// point lain, dengan batas jumlah entri. Galat baca dihitung sebagai temuan.
+fn reparse_di_dalam_situs(dir: &Path, sisa: &mut usize) -> Option<String> {
+    if *sisa == 0 {
+        return None;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => return Some(format!("{} could not be read ({err})", dir.display())),
+    };
+    for entry in entries {
+        if *sisa == 0 {
+            return None;
+        }
+        *sisa -= 1;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                return Some(format!(
+                    "an entry in {} could not be read ({err})",
+                    dir.display()
+                ))
+            }
+        };
+        let path = entry.path();
+        if platform::is_reparse_point(&path) {
+            return Some(format!(
+                "{} is a junction or symlink, so it can point outside the Larasan folder",
+                path.display()
+            ));
+        }
+        if path.is_dir() {
+            if let Some(temuan) = reparse_di_dalam_situs(&path, sisa) {
+                return Some(temuan);
             }
         }
     }

@@ -213,7 +213,20 @@ pub fn sddl_allows_other_users(text: &str) -> bool {
 }
 
 fn hak_menulis(rights: &str) -> bool {
-    const TULIS: u32 = 0x2 | 0x4 | 0x10 | 0x100 | 0x1000_0000 | 0x4000_0000;
+    // 0x2/0x4/0x10/0x100: tulis data, tambah data, tulis atribut lanjutan,
+    // tulis atribut. 0x40 DC, 0x10000 SD, 0x40000 WD, 0x80000 WO: hak yang
+    // membuat folder bisa dihapus lalu dibuat ulang dengan ACL sendiri.
+    // GENERIC_ALL/GENERIC_WRITE mencakup semuanya.
+    const TULIS: u32 = 0x2
+        | 0x4
+        | 0x10
+        | 0x100
+        | 0x40
+        | 0x1_0000
+        | 0x4_0000
+        | 0x8_0000
+        | 0x1000_0000
+        | 0x4000_0000;
     let rights = rights.to_ascii_uppercase();
     if rights.starts_with("0X") {
         return u32::from_str_radix(rights.trim_start_matches("0X"), 16)
@@ -222,7 +235,7 @@ fn hak_menulis(rights: &str) -> bool {
     }
     // Kode boleh gabungan ("FRFW", "FRGW"), jadi dicari sebagai potongan.
     // FA = full, GA = generic all, GW = generic write, FW = file write.
-    ["FA", "GA", "GW", "FW"]
+    ["FA", "GA", "GW", "FW", "DC", "SD", "WD", "WO"]
         .iter()
         .any(|kode| rights.contains(kode))
 }
@@ -571,6 +584,12 @@ mod tests_sddl {
         ));
         assert!(sddl_allows_other_users("folder D:AI(A;OICI;FRFW;;;BU)\n"));
         assert!(sddl_allows_other_users("folder D:AI(A;OICI;FRGW;;;AU)\n"));
+        // Hak yang membuat folder bisa dihapus lalu dibuat ulang.
+        assert!(sddl_allows_other_users("folder D:AI(A;OICI;SD;;;BU)\n"));
+        assert!(sddl_allows_other_users(
+            "folder D:AI(A;OICI;0x40000;;;BU)\n"
+        ));
+        assert!(sddl_allows_other_users("folder D:AI(A;OICI;DC;;;AU)\n"));
     }
 
     #[test]

@@ -127,7 +127,7 @@ impl Default for State {
 
 /// Tanggal dan waktu lokal dalam bentuk yang aman untuk nama berkas
 /// (`20261218-193000`).
-fn timestamp_nama_berkas() -> String {
+pub(crate) fn timestamp_nama_berkas() -> String {
     let detik = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|delta| delta.as_secs())
