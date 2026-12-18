@@ -9,6 +9,7 @@ pub mod backup;
 pub mod bootstrap;
 pub mod catalog;
 pub mod checksum;
+pub mod checksum_bawaan;
 pub mod cleanup;
 pub mod composer;
 pub mod dbinit;

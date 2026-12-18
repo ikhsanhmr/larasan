@@ -757,6 +757,18 @@ function renderServices(services: ServiceStatus[]): void {
         : "The log has no new lines. Open the full log for the reason.";
       box.appendChild(pre);
       box.appendChild(actionButton("Show full log", () => openLog(service.id)));
+      // Jalan terakhir kalau pemeriksaan otomatis tidak cukup: buka folder
+      // komponennya sendiri supaya pengguna bisa melihat isinya.
+      box.appendChild(
+        actionButton(
+          service.id === "apache" ? "Open Apache folder" : "Open bin folder",
+          () => {
+            void call("open_path", {
+              kind: service.id === "apache" ? "apache-bin" : "bin",
+            }).catch(() => undefined);
+          },
+        ),
+      );
       list.appendChild(box);
     }
   });

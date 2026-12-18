@@ -124,6 +124,7 @@ situs baru: folder, vhost, hosts lalu peramban dijalankan berurutan
 situs baru: setiap langkah selesai atau dilewati dengan alasannya
 situs baru: hasil akhirnya disebut di banner
 situs baru: dialog tertutup setelah selesai
+kegagalan start Apache menawarkan buka folder Apache
 pemasangan ulang Apache dijelaskan di banner
 layar sambutan menampilkan ikon aplikasi
 penanda merek memakai berkas ikon resmi
