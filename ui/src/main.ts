@@ -853,8 +853,15 @@ function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHei
   build(body);
   panel.classList.toggle("panel-auto", autoHeight);
   panel.classList.remove("hidden");
+  // Panel non-modal tetap harus bisa dipakai papan ketik: ia menerima fokus
+  // saat dibuka, dan Escape menutupnya lalu mengembalikan fokus ke pembukanya.
+  panelPembuka = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  panel.focus();
   syncBannerSpace();
 }
+
+/// Pembuka panel yang sedang terbuka, supaya Escape bisa mengembalikan fokus.
+let panelPembuka: HTMLElement | null = null;
 
 function closePanel(): void {
   el("panel").classList.add("hidden");
@@ -863,12 +870,23 @@ function closePanel(): void {
   if (cleanup) {
     cleanup();
   }
+  // Fokus kembali ke tombol yang membuka panel, bukan tertinggal di panel yang
+  // sudah tersembunyi.
+  const pembuka = panelPembuka;
+  panelPembuka = null;
+  if (pembuka && document.contains(pembuka)) {
+    pembuka.focus();
+  }
   syncBannerSpace();
 }
 
 // Apakah panel dengan judul ini sedang terbuka. Dipakai sesudah aksi yang
 // menyegarkan tampilan: panel yang sudah ditutup pengguna tidak boleh dibuka
 // ulang sendiri.
+function panelIsOpen(): boolean {
+  return !el("panel").classList.contains("hidden");
+}
+
 function panelIs(title: string): boolean {
   return !el("panel").classList.contains("hidden") && el("panel-title").textContent === title;
 }
@@ -2761,6 +2779,41 @@ function openNewSite(): void {
   dialog.showModal();
 }
 
+/// Perangkap fokus untuk dialog: Tab dan Shift+Tab berputar di dalam dialog,
+/// jadi fokus tidak pernah jatuh ke body saat tombol submit sedang nonaktif.
+/// Peramban modern sudah melakukannya untuk showModal(); perangkap ini membuat
+/// perilakunya sama di semua peramban dan bisa diuji.
+const perangkapTerpasang = new WeakSet<HTMLDialogElement>();
+
+function pasangPerangkapFokus(dialog: HTMLDialogElement): void {
+  if (perangkapTerpasang.has(dialog)) {
+    return;
+  }
+  perangkapTerpasang.add(dialog);
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") {
+      return;
+    }
+    const daftar = [...dialog.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )].filter((node) => !node.hasAttribute("hidden") && !node.closest(".hidden"));
+    if (daftar.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const pertama = daftar[0];
+    const terakhir = daftar[daftar.length - 1];
+    const aktif = document.activeElement as HTMLElement | null;
+    if (event.shiftKey && (aktif === pertama || !dialog.contains(aktif))) {
+      event.preventDefault();
+      terakhir.focus();
+    } else if (!event.shiftKey && (aktif === terakhir || !dialog.contains(aktif))) {
+      event.preventDefault();
+      pertama.focus();
+    }
+  });
+}
+
 // ---------------------------------------------------------------- dialog
 
 type DialogField = {
@@ -2794,6 +2847,7 @@ function askForm(
 
   el("dialog-title").textContent = title;
   ok.textContent = submitLabel;
+  pasangPerangkapFokus(dialog);
   body.innerHTML = "";
   const inputs = new Map<string, HTMLInputElement>();
   const errors = new Map<string, HTMLSpanElement>();
@@ -3154,6 +3208,30 @@ function focusFirstItem(): void {
   }
 }
 
+/// Kontrol yang bisa difokus, dalam urutan dokumen, sama seperti Tab peramban.
+function kontrolBisaDifokus(): HTMLElement[] {
+  const pemilih =
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  return [...document.querySelectorAll<HTMLElement>(pemilih)].filter((node) => {
+    if (node.hasAttribute("hidden") || node.closest(".hidden")) {
+      return false;
+    }
+    const kotak = node.getBoundingClientRect();
+    return kotak.width > 0 || kotak.height > 0 || node === document.activeElement;
+  });
+}
+
+/// Memindahkan fokus sejumlah langkah dari sebuah kontrol, dengan pembungkusan.
+function geserFokus(dari: HTMLElement, langkah: number): void {
+  const daftar = kontrolBisaDifokus();
+  const posisi = daftar.indexOf(dari);
+  if (posisi < 0 || daftar.length === 0) {
+    return;
+  }
+  const tujuan = (posisi + langkah + daftar.length) % daftar.length;
+  daftar[tujuan].focus();
+}
+
 function openMenuAt(x: number, y: number): void {
   const menu = el<HTMLDivElement>("menu");
   menu.innerHTML = "";
@@ -3251,6 +3329,19 @@ function handleMenuKey(event: KeyboardEvent): void {
       }
       hideMenu();
       el("menu-button").focus();
+      break;
+    }
+    case "Tab": {
+      // Menu terbuka tidak boleh membiarkan Tab membuang fokus ke body atau ke
+      // tombol jendela di bawah menu: menu ditutup lebih dulu, fokus kembali ke
+      // tombol Menu, lalu dipindahkan ke kontrol sesudahnya (atau sebelumnya
+      // dengan Shift+Tab). Tidak ada keadaan menu tergambar tanpa fokus di
+      // dalamnya.
+      event.preventDefault();
+      hideMenu();
+      const pembuka = el("menu-button");
+      pembuka.focus();
+      geserFokus(pembuka, event.shiftKey ? -1 : 1);
       break;
     }
     case "Enter":
@@ -4810,6 +4901,21 @@ function wireUpdates(): void {
   });
 
   document.addEventListener("keydown", (event) => {
+    // Escape selalu menutup menu yang masih tergambar, juga saat fokus sudah
+    // berpindah keluar dari menu: keadaan "menu terbuka tanpa fokus di
+    // dalamnya" tidak boleh bertahan.
+    if (event.key === "Escape" && menuVisible()) {
+      hideMenu();
+      el("menu-button").focus();
+      event.preventDefault();
+      return;
+    }
+    // Panel non-modal ditutup dengan Escape, dan fokus kembali ke pembukanya.
+    if (event.key === "Escape" && panelIsOpen()) {
+      closePanel();
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Escape" && !popover.classList.contains("hidden")) {
       hideAll();
     }

@@ -134,6 +134,13 @@ lebar 1200 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1280 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1366 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1400 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+lebar 1440 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+lebar 1600 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+menu: Tab menutup menu dan tidak berhenti di body atau tombol jendela
+menu: Escape menutup menu walau fokus sudah di luar menu
+dialog New site: 40 Tab tidak pernah keluar ke body
+dialog punya nama aksesibel
+panel: punya nama, menerima fokus, dan Escape menutupnya
 layar sambutan menampilkan ikon aplikasi
 penanda merek memakai berkas ikon resmi
 chip judul jendela memakai ikon yang sama, bukan kotak warna
