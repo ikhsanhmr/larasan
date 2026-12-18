@@ -244,6 +244,10 @@ pub struct BackupItem {
     pub engine: String,
     pub database: String,
     pub created_at: u64,
+    /// Ukuran berkas backup dalam byte, dari metadata berkas. Berkas yang
+    /// tidak terbaca dilaporkan 0, bukan galat: daftar backup tetap berguna
+    /// walaupun satu berkas sudah dihapus pengguna.
+    pub byte_size: u64,
 }
 
 /// Daftar backup di `data/backups`, terbaru dulu.
@@ -259,6 +263,7 @@ pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupItem>,
             .into_iter()
             .map(|(entry, path)| BackupItem {
                 file: entry.file,
+                byte_size: std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
                 path: path.to_string_lossy().to_string(),
                 engine: entry.engine,
                 database: entry.database,
@@ -283,6 +288,21 @@ pub async fn restore_database(
         core.restore_backup(&engine, &database, std::path::Path::new(&dump), confirmed)
             .map_err(error_text)
     })
+}
+
+/// Apakah Larasan ikut dijalankan saat pengguna masuk. Dibaca dari sistem,
+/// bukan dari state, supaya centang di Preferences mencerminkan kenyataan.
+#[tauri::command]
+pub fn autostart() -> bool {
+    larasan_core::autostart::enabled()
+}
+
+/// Menyalakan atau mematikan autostart dan mengembalikan keadaan sebenarnya
+/// sesudah ditulis. Gagal menulis registry/LaunchAgent dilaporkan sebagai
+/// galat, bukan diam-diam dianggap berhasil.
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+    larasan_core::autostart::set(enabled)
 }
 
 #[tauri::command]

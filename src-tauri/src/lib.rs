@@ -144,6 +144,8 @@ pub fn run() -> Result<(), String> {
             commands::hosts_preview,
             commands::save_settings,
             commands::clean_postgres_remnants,
+            commands::autostart,
+            commands::set_autostart,
             commands::window_action,
             commands::open_url,
             commands::open_path,

@@ -27,6 +27,26 @@ impl AppState {
                 // B-19: service yang menyala saat aplikasi terakhir ditutup
                 // dinyalakan lagi, dan hasilnya dilaporkan sebagai catatan.
                 notes.extend(core.resume_desired());
+                // Centang "Start services when Larasan starts": kalau menyala,
+                // semua service dinyalakan saat aplikasi dibuka, bukan hanya
+                // yang tadi menyala. Sebelum ini nilainya tidak dibaca siapa
+                // pun, jadi centangnya tidak berpengaruh.
+                if core.settings().autostart_on_launch {
+                    let laporan = core.start_all();
+                    notes.extend(laporan.notes);
+                    notes.extend(
+                        laporan
+                            .started
+                            .iter()
+                            .map(|id| format!("started {id} because autostart on launch is on")),
+                    );
+                    notes.extend(
+                        laporan
+                            .failed
+                            .iter()
+                            .map(|id| format!("could not start {id}")),
+                    );
+                }
                 Self {
                     core: Mutex::new(Some(core)),
                     startup_error: Mutex::new(None),

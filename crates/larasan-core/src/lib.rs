@@ -4,6 +4,7 @@
 //! penting (service, port, hosts, virtual host, unduhan, backup) bisa dites
 //! tanpa membuka jendela aplikasi.
 
+pub mod autostart;
 pub mod backup;
 pub mod bootstrap;
 pub mod catalog;
