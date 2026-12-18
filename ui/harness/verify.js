@@ -619,6 +619,34 @@ const openPath = async (doc, labels) => {
     pfBanner.textContent);
   profileFailFrame.remove();
 
+  // Stop profile: hanya di baris profil yang layanannya menyala.
+  const stopProfileFrame = await frame("mysql=1");
+  const spDoc = stopProfileFrame.contentWindow.document;
+  await openPath(spDoc, ["Tools", "Profiles", "Profile details..."]);
+  const spRow = [...spDoc.querySelectorAll("#panel-body .setup-row")]
+    .find((row) => row.textContent.includes("Web klasik"));
+  const spStop = [...(spRow?.querySelectorAll(".link-btn") ?? [])]
+    .find((b) => b.textContent === "Stop profile");
+  ok("profil: tombol Stop profile muncul di profil yang sedang berjalan",
+    !!spStop, spRow ? [...spRow.querySelectorAll(".link-btn")].map((b) => b.textContent).join(",") : "baris tidak ada");
+  if (spStop) {
+    spStop.click();
+    await wait(500);
+  }
+  const stopProfileCall = stopProfileFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "stop_profile").pop();
+  ok("profil: Stop profile memanggil stop_profile dengan nama profilnya",
+    !!stopProfileCall && stopProfileCall.args.name === "Web klasik",
+    JSON.stringify(stopProfileCall && stopProfileCall.args));
+  stopProfileFrame.remove();
+
+  const noStopFrame = await frame("norun=1");
+  const nsDoc = noStopFrame.contentWindow.document;
+  await openPath(nsDoc, ["Tools", "Profiles", "Profile details..."]);
+  ok("profil: profil yang tidak berjalan tidak menawarkan Stop profile",
+    ![...nsDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Stop profile"),
+    [...nsDoc.querySelectorAll("#panel-body .link-btn")].map((b) => b.textContent).join(",").slice(0, 80));
+  noStopFrame.remove();
+
   // ---- B-27: SSL satu klik di panel Sites
   const sslFrame = await frame("scene=sites");
   const sslDoc = sslFrame.contentWindow.document;
@@ -1047,6 +1075,137 @@ const openPath = async (doc, labels) => {
       !!notesStatus && /^Saved \d\d:\d\d$/.test(notesStatus.textContent),
     (writeCall ? writeCall.args.text.slice(0, 20) : "tidak ada write") + " / " +
       (notesStatus ? notesStatus.textContent : ""));
+
+  // ---- composer di kartu PHP ----
+  const composerBox = document.querySelector("#panel-body .composer-actions");
+  const composerButtons = [...(composerBox?.querySelectorAll(".link-btn") ?? [])];
+  ok("composer: dua tombol di kartu PHP, bukan aksi utama",
+    composerButtons.length === 2 &&
+      composerButtons[0].textContent === "Composer install" &&
+      composerButtons[1].textContent === "Composer update" &&
+      composerButtons.every((b) => !b.classList.contains("primary")) &&
+      !!document.querySelector("#panel-body .site-cards .site-card .composer-actions"),
+    composerButtons.map((b) => b.textContent).join(","));
+  if (composerButtons[0]) {
+    composerButtons[0].click();
+    await wait(500);
+  }
+  const composerCall = window.__CALLS__.filter((call) => call.cmd === "composer_run").pop();
+  const composerStatus = document.querySelector("#panel-body .composer-status");
+  const logsButton = composerStatus?.querySelector(".composer-log");
+  ok("composer: install mengirim aksi install dan menyebut berkas lognya",
+    !!composerCall && composerCall.args.name === "laravel-app" && composerCall.args.action === "install" &&
+      !!composerStatus && composerStatus.textContent.includes("Composer install finished") &&
+      composerStatus.textContent.includes("laravel-app-composer.log") && !!logsButton,
+    composerStatus ? composerStatus.textContent.slice(0, 90) : "tidak ada status");
+  const openPathBefore = window.__CALLS__.filter((call) => call.cmd === "open_path").length;
+  if (logsButton) {
+    logsButton.click();
+    await wait(250);
+  }
+  const logsCall = window.__CALLS__.filter((call) => call.cmd === "open_path").pop();
+  ok("composer: jalan ke log membuka folder logs",
+    window.__CALLS__.filter((call) => call.cmd === "open_path").length === openPathBefore + 1 &&
+      logsCall.args.kind === "logs",
+    JSON.stringify(logsCall && logsCall.args));
+
+  // Situs tanpa Procfile: bagian Processes tidak muncul sama sekali.
+  const noProcFrame = await frame("noprocfile=1");
+  const npDoc = noProcFrame.contentWindow.document;
+  const npName = npDoc.querySelector("#site-list .site-name");
+  if (npName) {
+    npName.click();
+    await wait(600);
+  }
+  const npSection = npDoc.querySelector("#panel-body .site-processes");
+  ok("proses: situs tanpa Procfile tidak menampilkan bagian Processes",
+    !!npSection && npSection.classList.contains("hidden") &&
+      npDoc.querySelectorAll("#panel-body .site-process").length === 0,
+    npSection ? npSection.className : "tidak ada bagian");
+  noProcFrame.remove();
+
+  // Composer yang ditolak backend: pesannya apa adanya, statusnya jujur.
+  const composerFailFrame = await frame("composerfail=1");
+  const cfDoc = composerFailFrame.contentWindow.document;
+  const cfName = cfDoc.querySelector("#site-list .site-name");
+  if (cfName) {
+    cfName.click();
+    await wait(600);
+  }
+  const cfButton = [...cfDoc.querySelectorAll("#panel-body .composer-actions .link-btn")]
+    .find((b) => b.textContent === "Composer install");
+  if (cfButton) {
+    cfButton.click();
+    await wait(500);
+  }
+  const cfBanner = cfDoc.getElementById("banner").textContent;
+  const cfStatus = cfDoc.querySelector("#panel-body .composer-status")?.textContent ?? "";
+  ok("composer: penolakan backend tampil apa adanya dan statusnya jujur",
+    cfBanner.includes("Composer is not installed. Install it from Quick Add first.") &&
+      cfStatus === "Composer install was not run.",
+    cfBanner.slice(0, 90) + " / " + cfStatus);
+  composerFailFrame.remove();
+
+  // Composer yang selesai dengan kode keluar bukan nol.
+  const composerBadFrame = await frame("composerbad=1");
+  const cbDoc = composerBadFrame.contentWindow.document;
+  const cbName = cbDoc.querySelector("#site-list .site-name");
+  if (cbName) {
+    cbName.click();
+    await wait(600);
+  }
+  const cbButton = [...cbDoc.querySelectorAll("#panel-body .composer-actions .link-btn")]
+    .find((b) => b.textContent === "Composer update");
+  if (cbButton) {
+    cbButton.click();
+    await wait(500);
+  }
+  const cbStatus = cbDoc.querySelector("#panel-body .composer-status")?.textContent ?? "";
+  const cbBanner = cbDoc.getElementById("banner");
+  ok("composer: keluaran gagal menyebut kode keluar dan berkas lognya",
+    cbStatus.includes("Composer update failed (exit code 2)") &&
+      cbStatus.includes("laravel-app-composer.log") &&
+      cbBanner.className.includes("banner--error"),
+    cbStatus.slice(0, 100));
+  composerBadFrame.remove();
+
+  // ---- Processes dari Procfile ----
+  const processSection = document.querySelector("#panel-body .site-processes");
+  const processRows = [...document.querySelectorAll("#panel-body .site-process")];
+  const commandCell = processRows[1]?.querySelector(".site-process-command");
+  ok("proses: bagian Processes tampil dari list_site_services",
+    !!processSection && !processSection.classList.contains("hidden") && processRows.length === 2 &&
+      processRows[0].querySelector(".site-process-name").textContent === "web" &&
+      processRows[1].querySelector(".site-process-name").textContent === "worker",
+    processRows.map((r) => r.querySelector(".site-process-name").textContent).join(","));
+  ok("proses: keadaan berjalan atau berhenti terbaca, perintah dipotong dengan tooltip lengkap",
+    processRows[0]?.classList.contains("is-running") === true &&
+      processRows[0].querySelector(".site-process-state").textContent === "running" &&
+      processRows[1].querySelector(".site-process-state").textContent === "stopped" &&
+      getComputedStyle(commandCell).textOverflow === "ellipsis" &&
+      getComputedStyle(commandCell).whiteSpace === "nowrap" &&
+      getComputedStyle(commandCell).overflow === "hidden" &&
+      commandCell.title.startsWith("php artisan queue:work") &&
+      Math.round(processRows[1].getBoundingClientRect().height) <= 26,
+    (commandCell ? getComputedStyle(commandCell).textOverflow + " " + getComputedStyle(commandCell).whiteSpace : "tidak ada perintah") + " / tinggi " +
+      Math.round(processRows[1]?.getBoundingClientRect().height ?? 0));
+  const workerAction = processRows[1]?.querySelector(".link-btn");
+  ok("proses: entri berhenti menawarkan Start, entri menyala menawarkan Stop",
+    processRows[0]?.querySelector(".link-btn")?.textContent === "Stop" &&
+      workerAction?.textContent === "Start",
+    (processRows[0]?.querySelector(".link-btn")?.textContent ?? "") + "/" + (workerAction?.textContent ?? ""));
+  if (workerAction) {
+    workerAction.click();
+    await wait(600);
+  }
+  const startServiceCall = window.__CALLS__.filter((call) => call.cmd === "start_site_service").pop();
+  const workerRowAfter = [...document.querySelectorAll("#panel-body .site-process")][1];
+  ok("proses: Start mengirim nama situs dan nama entri, lalu keadaan diperbarui",
+    !!startServiceCall && startServiceCall.args.name === "laravel-app" && startServiceCall.args.service === "worker" &&
+      workerRowAfter?.classList.contains("is-running") === true &&
+      workerRowAfter?.querySelector(".link-btn")?.textContent === "Stop",
+    JSON.stringify(startServiceCall && startServiceCall.args) + " / " +
+      (workerRowAfter?.querySelector(".site-process-state")?.textContent ?? ""));
   document.getElementById("panel-close").click();
   await wait(150);
 
@@ -1155,7 +1314,38 @@ const openPath = async (doc, labels) => {
   ok("backup: entri yang berkasnya ada tetap bisa dipulihkan",
     !!backupRestore && backupRestore.disabled === false,
     backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol");
+  // phpMyAdmin: tombolnya tetap ada dan tetap aktif walau MariaDB berhenti
+  // atau phpMyAdmin belum terpasang; penolakan backend yang menjelaskan.
+  const pmaButton = [...sqlDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((b) => b.textContent === "Open phpMyAdmin");
+  ok("phpMyAdmin: tombol ada di panel Database dan tetap aktif",
+    !!pmaButton && pmaButton.disabled === false, pmaButton ? pmaButton.title : "tombol tidak ada");
+  if (pmaButton) {
+    pmaButton.click();
+    await wait(500);
+  }
+  const pmaCall = sqlFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "open_phpmyadmin").pop();
+  const pmaBanner = sqlDoc.getElementById("banner").textContent;
+  ok("phpMyAdmin: tombol memanggil open_phpmyadmin dan menyebut alamatnya",
+    !!pmaCall && pmaBanner.includes("phpMyAdmin opened at http://phpmyadmin.test"),
+    pmaBanner.slice(0, 90));
   sqlFrame.remove();
+
+  const pmaFailFrame = await frame("pmafail=1");
+  const pmaFailDoc = pmaFailFrame.contentWindow.document;
+  await openPath(pmaFailDoc, ["Tools", "Database..."]);
+  await wait(400);
+  const pmaFailButton = [...pmaFailDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((b) => b.textContent === "Open phpMyAdmin");
+  if (pmaFailButton) {
+    pmaFailButton.click();
+    await wait(500);
+  }
+  const pmaFailBanner = pmaFailDoc.getElementById("banner").textContent;
+  ok("phpMyAdmin: penolakan backend tampil apa adanya",
+    pmaFailBanner.includes("phpMyAdmin is not installed. Install it from Quick Add first."),
+    pmaFailBanner.slice(0, 110));
+  pmaFailFrame.remove();
 
   // ---- php_masalah per situs (backend tahap kedua) ----
   // Field yang belum ada di JSON berarti sehat: tidak ada lencana, tidak ada

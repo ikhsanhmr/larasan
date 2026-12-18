@@ -32,6 +32,14 @@
 //   emptyfiles=1           list_site_files mengembalikan folder kosong
 //   phpproblem=1           laravel-app membawa php_masalah terisi
 //   phpnull=1              semua situs membawa php_masalah: null secara eksplisit
+//   pmafail=1              open_phpmyadmin menolak karena belum terpasang
+//   composerfail=1         composer_run menolak karena composer belum terpasang
+//   composerjson=1         composer_run menolak karena tidak ada composer.json
+//   composerbad=1          composer_run selesai dengan exit code 2
+//   pmadbfail=1            open_phpmyadmin menolak karena MariaDB berhenti
+//   noprocfile=1           list_site_services mengembalikan daftar kosong
+//   procfail=1             start_site_service melaporkan kegagalan
+//   stopprofilefail=1      stop_profile menolak
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -114,6 +122,8 @@
   // Port yang sudah dipindahkan choose_free_ports pada sesi ini.
   let HTTP_PORT = null;
   let NOTES_TEXT = "";
+  // Keadaan proses Procfile tiruan: web menyala, worker berhenti.
+  const PROC_RUNNING = { web: true, worker: false };
   let SAVED = null;
   let SNAP_CALLS = 0;
   // Jeda singkat supaya keadaan "sedang bekerja" pada tombol bisa diperiksa.
@@ -206,6 +216,43 @@
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
       if (cmd === "backup_now") return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
       if (cmd === "profiles") return PROFILES;
+      if (cmd === "composer_run") {
+        if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("composerjson") === "1") throw "C:\\laragon\\www\\laravel-app has no composer.json, so there is nothing to " + args.action;
+        if (PARAMS.get("composerbad") === "1") {
+          return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app-composer.log" };
+        }
+        return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app-composer.log" };
+      }
+      if (cmd === "open_phpmyadmin") {
+        if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("pmadbfail") === "1") throw "MariaDB is not running, so phpMyAdmin cannot connect. Start MariaDB first.";
+        return "http://phpmyadmin.test";
+      }
+      if (cmd === "list_site_services") {
+        if (args.name !== "laravel-app") return [];
+        if (PARAMS.get("noprocfile") === "1") return [];
+        return [
+          { name: "web", id: args.name + ":web", command: "php -S 127.0.0.1:8081 -t public", running: PROC_RUNNING.web, log_path: "C:\\laragon\\logs\\laravel-app-web.log" },
+          { name: "worker", id: args.name + ":worker", command: "php artisan queue:work --tries=3 --timeout=90 --sleep=1 --memory=256", running: PROC_RUNNING.worker, log_path: "C:\\laragon\\logs\\laravel-app-worker.log" }
+        ];
+      }
+      if (cmd === "start_site_service") {
+        if (PARAMS.get("procfail") === "1") return { started: [], failed: [args.service + ": could not start: port 8081 is in use"], skipped: [], notes: [] };
+        if (args.service === "web") PROC_RUNNING.web = true;
+        if (args.service === "worker") PROC_RUNNING.worker = true;
+        return { started: [args.name + ":" + args.service], failed: [], skipped: [], notes: [] };
+      }
+      if (cmd === "stop_site_service") {
+        if (args.service === "web") PROC_RUNNING.web = false;
+        if (args.service === "worker") PROC_RUNNING.worker = false;
+        return { started: [], failed: [], skipped: [], notes: ["stopped " + args.name + ":" + args.service] };
+      }
+      if (cmd === "stop_profile") {
+        if (PARAMS.get("stopprofilefail") === "1") throw "profile 'Web klasik' does not exist";
+        const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
+        return { started: profile.services, failed: [], skipped: [], notes: [] };
+      }
       if (cmd === "start_profile") {
         if (PROFILEFAIL) return { started: [], failed: ["node: the service is not installed"], skipped: [], notes: ["ngrok is not installed"] };
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];

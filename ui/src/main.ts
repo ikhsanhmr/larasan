@@ -128,6 +128,27 @@ type BackupEntry = {
   byte_size?: number | null;
 };
 
+// Hasil composer_run: situs, aksi, berhasil atau tidak, kode keluar, dan
+// berkas log yang menerima seluruh keluaran composer.
+type ComposerReport = {
+  site: string;
+  action: string;
+  success: boolean;
+  exit_code: number | null;
+  log_path: string;
+};
+
+// Satu proses dari Procfile sebuah situs, apa adanya dari list_site_services.
+// `id` dipakai backend untuk menyalakan dan menghentikan; `name` yang
+// ditampilkan ke pengguna.
+type SiteServiceEntry = {
+  name: string;
+  id: string;
+  command: string;
+  running: boolean;
+  log_path: string;
+};
+
 // Satu entri di folder satu situs, apa adanya dari list_site_files. Backend
 // tidak mengirim jenis berkas lain, jadi tidak ada kolom tambahan di sini.
 type SiteFileEntry = {
@@ -1912,10 +1933,77 @@ function openSiteDetail(name: string): void {
     };
 
     card("Folder", folderLabel(site), site.root);
+    // Composer bergantung pada PHP, jadi tombolnya menempel di kartu PHP dan
+    // tampil sebagai aksi kedua, bukan aksi utama halaman.
+    const composerBox = document.createElement("div");
+    composerBox.className = "composer-actions";
+    const composerStatus = document.createElement("p");
+    composerStatus.className = "site-card-hint composer-status hidden";
+    const composerButtons: HTMLButtonElement[] = [];
+    const runComposer = (action: "install" | "update"): void => {
+      void (async () => {
+        for (const button of composerButtons) {
+          button.disabled = true;
+        }
+        composerStatus.classList.remove("hidden");
+        composerStatus.textContent = `Running composer ${action}...`;
+        try {
+          const report = await call<ComposerReport>("composer_run", {
+            name: site.name,
+            action,
+          });
+          const where = `Output: ${report.log_path}`;
+          if (report.success) {
+            composerStatus.textContent = `Composer ${report.action} finished. ${where}`;
+            banner(`Composer ${report.action} finished for ${site.name}. ${where}`, "success", report.log_path);
+          } else {
+            const code = report.exit_code === null ? "" : ` (exit code ${report.exit_code})`;
+            composerStatus.textContent = `Composer ${report.action} failed${code}. ${where}`;
+            banner(
+              `Composer ${report.action} failed for ${site.name}${code}. ${where}`,
+              "error",
+              report.log_path,
+            );
+          }
+          // Jalan ke log: berkasnya ada di folder logs, dan itulah yang bisa
+          // dibuka dari sini; nama berkasnya sudah disebut di atas.
+          if (!composerStatus.querySelector(".composer-log")) {
+            const openLogs = document.createElement("button");
+            openLogs.className = "link-btn composer-log";
+            openLogs.textContent = "Open logs folder";
+            openLogs.title = `Open the folder that holds ${report.log_path}`;
+            openLogs.addEventListener("click", () => {
+              void call("open_path", { kind: "logs" }).catch(() => undefined);
+            });
+            composerStatus.appendChild(document.createTextNode(" "));
+            composerStatus.appendChild(openLogs);
+          }
+        } catch {
+          // Penolakan backend (belum terpasang, tidak ada composer.json, PHP
+          // belum ada) tampil apa adanya lewat call().
+          composerStatus.textContent = `Composer ${action} was not run.`;
+        } finally {
+          for (const button of composerButtons) {
+            button.disabled = false;
+          }
+        }
+      })();
+    };
+    for (const [label, action] of [
+      ["Composer install", "install"],
+      ["Composer update", "update"],
+    ] as Array<[string, "install" | "update"]>) {
+      const button = actionButton(label, () => runComposer(action));
+      button.title = `Run composer ${action} in this site folder; the output goes to the site log`;
+      composerButtons.push(button);
+      composerBox.appendChild(button);
+    }
+    composerBox.appendChild(composerStatus);
+
     // Kalimat ini harus tetap benar sebelum dan sesudah versi PHP per situs
     // ada: tidak mengklaim apa pun tentang ketersediaan versi. Kalau nanti
     // pemilih versi benar-benar aktif, cukup tambahkan kontrolnya di sini.
-    card("PHP", shortPhpVersion(), "PHP version for this site.");
+    card("PHP", shortPhpVersion(), "PHP version for this site.", composerBox);
 
     const httpsBox = document.createElement("div");
     httpsBox.className = "site-card";
@@ -2073,6 +2161,76 @@ function openSiteDetail(name: string): void {
 
     columns.append(filesBox, notesBox);
     body.appendChild(columns);
+
+    // Proses dari Procfile situs ini. Situs tanpa Procfile tidak mendapat
+    // bagian ini sama sekali, bukan bagian kosong.
+    const processes = document.createElement("section");
+    processes.className = "site-card site-detail-card site-processes hidden";
+    const processLabel = document.createElement("p");
+    processLabel.className = "site-card-label";
+    processLabel.textContent = "Processes";
+    const processHint = document.createElement("p");
+    processHint.className = "site-card-hint";
+    processHint.textContent = "Started from the Procfile in this site folder.";
+    const processList = document.createElement("div");
+    processList.className = "site-process-list";
+    processes.append(processLabel, processHint, processList);
+    body.appendChild(processes);
+
+    const loadProcesses = async (): Promise<void> => {
+      try {
+        const entries = await invoke<SiteServiceEntry[]>("list_site_services", { name: site.name });
+        const list = Array.isArray(entries) ? entries : [];
+        processList.innerHTML = "";
+        if (list.length === 0) {
+          processes.classList.add("hidden");
+          return;
+        }
+        processes.classList.remove("hidden");
+        for (const entry of list) {
+          const row = document.createElement("div");
+          row.className = entry.running ? "site-process is-running" : "site-process";
+          const nameCell = document.createElement("span");
+          nameCell.className = "site-process-name";
+          nameCell.textContent = entry.name;
+          const commandCell = document.createElement("span");
+          commandCell.className = "site-process-command";
+          commandCell.textContent = entry.command;
+          commandCell.title = entry.command;
+          const stateCell = document.createElement("span");
+          stateCell.className = "site-process-state";
+          stateCell.textContent = entry.running ? "running" : "stopped";
+          const action = actionButton(entry.running ? "Stop" : "Start", () => {
+            void (async () => {
+              action.disabled = true;
+              try {
+                const report = await call<ActionReport>(
+                  entry.running ? "stop_site_service" : "start_site_service",
+                  { name: site.name, service: entry.name },
+                );
+                const text = reportText(report);
+                if (text) {
+                  banner(text, report.failed.length ? "error" : "success");
+                }
+              } catch {
+                // call() sudah menampilkan galatnya apa adanya.
+              }
+              await loadProcesses();
+            })();
+          });
+          action.title = entry.running
+            ? `Stop ${entry.name} (${entry.command})`
+            : `Start ${entry.name} (${entry.command})`;
+          row.append(nameCell, commandCell, stateCell, action);
+          processList.appendChild(row);
+        }
+      } catch (error) {
+        // Situs tanpa Procfile bukan galat; galat lain tetap dikatakan.
+        processList.textContent = `Larasan could not read the Procfile of ${site.name}: ${String(error)}`;
+        processes.classList.remove("hidden");
+      }
+    };
+    void loadProcesses();
   });
 }
 
@@ -3270,7 +3428,31 @@ function openDatabase(): void {
       backupButton.disabled = true;
       backupButton.title = "Start MariaDB once so Larasan creates its database";
     }
-    backupRow.appendChild(backupButton);
+    // phpMyAdmin dibuka dari sini karena di panel inilah pengguna sedang
+    // mengurus database. Tombolnya selalu aktif: "belum terpasang" dan
+    // "MariaDB belum menyala" adalah keadaan yang bisa berubah, dan backend
+    // sudah menjelaskannya dengan kalimat sendiri. Pesan itu ditampilkan apa
+    // adanya lewat call().
+    const phpmyadmin = actionButton("Open phpMyAdmin", () => {
+      void (async () => {
+        phpmyadmin.disabled = true;
+        try {
+          const url = await call<string>("open_phpmyadmin");
+          banner(`phpMyAdmin opened at ${url}`, "success", url);
+        } catch {
+          // call() sudah menampilkan penolakan backend apa adanya.
+        } finally {
+          phpmyadmin.disabled = false;
+        }
+      })();
+    });
+    phpmyadmin.title = "Open phpMyAdmin in the browser, connected to this MariaDB";
+    // Kedua tombol duduk berdampingan di ujung kiri baris, bukan terpisah di
+    // dua ujung.
+    const backupActions = document.createElement("span");
+    backupActions.className = "setup-actions";
+    backupActions.append(backupButton, phpmyadmin);
+    backupRow.appendChild(backupActions);
     body.append(backupHeading, backupStatus, backupRow);
 
     const heading = document.createElement("h3");
@@ -3424,6 +3606,17 @@ async function loadProfiles(): Promise<void> {
 // dan web server serta versi PHP-nya sama dengan pengaturan yang dipakai.
 // Profil dengan service terbanyak menang kalau beberapa cocok bersamaan
 // (Minimal cocok setiap kali MySQL berjalan).
+// Profil dianggap berjalan kalau semua layanannya menyala.
+function profileRunning(profile: Profile): boolean {
+  if (profile.services.length === 0) {
+    return false;
+  }
+  const running = new Set(
+    (snapshot?.services ?? []).filter((service) => service.running).map((service) => service.id),
+  );
+  return profile.services.every((id) => running.has(id));
+}
+
 function activeProfile(list: Profile[]): Profile | null {
   const running = new Set(
     (snapshot?.services ?? []).filter((service) => service.running).map((service) => service.id),
@@ -3545,6 +3738,32 @@ function openProfiles(): void {
         });
       });
       actions.appendChild(start);
+      // Profil yang layanannya menyala mendapat tombol Stop di baris yang
+      // sama; cara profil dinyalakan tidak berubah.
+      if (profileRunning(profile)) {
+        const stop = actionButton("Stop profile", () => {
+          stop.disabled = true;
+          void (async () => {
+            try {
+              const report = await call<ActionReport>("stop_profile", { name: profile.name });
+              const text = reportText(report);
+              if (text) {
+                banner(text, report.failed.length ? "error" : "success");
+              }
+              await refresh();
+              if (panelIs("Profiles")) {
+                openProfiles();
+              }
+            } catch {
+              // call() sudah menampilkan galatnya apa adanya.
+            } finally {
+              stop.disabled = false;
+            }
+          })();
+        });
+        stop.title = `Stop the services this profile started (${profile.services.join(", ")})`;
+        actions.appendChild(stop);
+      }
       row.append(name, state, actions);
       list.appendChild(row);
     }

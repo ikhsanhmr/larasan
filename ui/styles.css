@@ -1010,6 +1010,36 @@ select:focus-visible,
   color: var(--fg);
 }
 .site-notes-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* Proses dari Procfile: satu baris per entri, perintahnya dipotong dengan
+   elipsis (lengkap di tooltip) supaya baris tidak pernah jadi dua tingkat. */
+.site-processes { margin-top: 12px; }
+.site-process-list { display: grid; gap: 0; margin-top: 2px; }
+.site-process {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 62px auto;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.site-process:first-child { border-top: 0; }
+.site-process-name { font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-process-command {
+  color: var(--muted);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.site-process-state { color: var(--muted); font-size: 11.5px; text-align: right; white-space: nowrap; }
+.site-process.is-running .site-process-state { color: var(--status-ok); }
+.site-process .link-btn { font-size: 12px; }
+/* Tombol composer di kartu PHP: aksi kedua, sebaris, tidak menonjol. */
+.composer-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.composer-actions .link-btn { font-size: 12px; }
+.composer-status { margin: 0; overflow-wrap: anywhere; }
 .site-notes-status { margin: 0; }
 @media (max-width: 980px) {
   .site-detail-head { gap: 6px 10px; padding: 10px 12px 12px; }
@@ -1024,6 +1054,7 @@ select:focus-visible,
   .site-file { grid-template-columns: minmax(0, 1fr) 62px; }
   .site-file-time { display: none; }
   .site-notes { min-height: 76px; }
+  .site-process { grid-template-columns: 74px minmax(0, 1fr) 56px auto; gap: 8px; }
 }
 
 /* ---------- bagian Preferences ---------- */
