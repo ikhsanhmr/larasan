@@ -844,13 +844,29 @@ mod tests {
         let program = program_uji(dir.path(), "node");
         let path_var = std::ffi::OsString::from(dir.path().to_string_lossy().to_string());
         let ketemu = cari_di_path(Path::new("node"), Some(path_var.as_os_str()), None);
-        assert_eq!(ketemu.as_deref(), Some(program.as_path()));
+        let jalur = ketemu.expect("program harus ditemukan di PATH");
+        // Lewat testutil: Windows bisa memberi nama pendek 8.3 atau bentuk
+        // kanonik yang berbeda untuk folder yang sama.
+        assert!(
+            crate::testutil::sama_path(&jalur, &program),
+            "yang ditemukan harus berkas yang sama: {} vs {}",
+            jalur.display(),
+            program.display()
+        );
 
         // Folder lain di PATH tidak menghalangi pencarian di folder berikutnya.
         let kosong = tempfile::tempdir().expect("tempdir");
         let dua = std::env::join_paths([kosong.path(), dir.path()]).expect("gabung");
         let ketemu = cari_di_path(Path::new("node"), Some(&dua), None);
-        assert_eq!(ketemu.as_deref(), Some(program.as_path()));
+        let jalur = ketemu.expect("program harus ditemukan di PATH");
+        // Lewat testutil: Windows bisa memberi nama pendek 8.3 atau bentuk
+        // kanonik yang berbeda untuk folder yang sama.
+        assert!(
+            crate::testutil::sama_path(&jalur, &program),
+            "yang ditemukan harus berkas yang sama: {} vs {}",
+            jalur.display(),
+            program.display()
+        );
 
         // Nama yang tidak ada di PATH tidak ditemukan.
         assert!(cari_di_path(
@@ -873,7 +889,29 @@ mod tests {
             Some(pathext.as_os_str()),
         );
         if cfg!(windows) {
-            assert_eq!(ketemu.as_deref(), Some(exe.as_path()));
+            let jalur = ketemu.expect("nama tanpa akhiran harus ditemukan lewat PATHEXT");
+            // Huruf besar/kecil tidak dibandingkan: Windows mengembalikan nama
+            // seperti yang ada di disk, dan nama berkas di sana tidak peduli
+            // huruf besar/kecil.
+            assert!(
+                jalur.is_file(),
+                "yang dikembalikan harus berkas yang ada: {}",
+                jalur.display()
+            );
+            assert!(
+                crate::testutil::sama_path(&jalur, &exe),
+                "harus node.exe yang dibuat tes: {} vs {}",
+                jalur.display(),
+                exe.display()
+            );
+            let nama = jalur
+                .file_name()
+                .map(|nama| nama.to_string_lossy().to_string())
+                .unwrap_or_default();
+            assert!(
+                nama.eq_ignore_ascii_case("node.exe"),
+                "akhiran PATHEXT harus dipakai: {nama}"
+            );
         } else {
             // Di Linux PATHEXT bukan aturan sistem, jadi nama dicari apa adanya.
             assert!(ketemu.is_none());
