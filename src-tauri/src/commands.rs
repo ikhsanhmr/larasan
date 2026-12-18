@@ -229,13 +229,8 @@ pub async fn restore_database(
     state: State<'_, AppState>,
 ) -> Result<RestoreReport, String> {
     state.with(|core| {
-        core.restore_backup(
-            &engine,
-            &database,
-            std::path::Path::new(&dump),
-            confirmed,
-        )
-        .map_err(error_text)
+        core.restore_backup(&engine, &database, std::path::Path::new(&dump), confirmed)
+            .map_err(error_text)
     })
 }
 

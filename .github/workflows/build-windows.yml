@@ -74,6 +74,15 @@ jobs:
         working-directory: ui
         run: npm test --if-present
 
+      # Gerbang rilis: crate Tauri ikut diformat dan di-clippy di sini, bukan
+      # hanya larasan-core. Tanpa ini, kode yang tidak lolos fmt -D warnings
+      # tetap bisa terbit karena build installer tidak memeriksanya.
+      - name: Format lapisan Tauri
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Clippy lapisan Tauri
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
       # Versi dipin persis (bukan "^2") karena biner ini berjalan sambil
       # memegang kunci penandatangan updater. Perbarui lewat commit yang ditinjau.
       - name: Pasang Tauri CLI
