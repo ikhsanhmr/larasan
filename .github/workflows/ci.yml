@@ -42,6 +42,22 @@ jobs:
       - name: Clippy
         run: cargo clippy -p larasan-core --all-targets -- -D warnings
 
+      # Paket Apache Lounge yang sama dengan yang diunduh Larasan, disiapkan
+      # SEBELUM "Tes": tes konfigurasi Apache di job Windows sengaja gagal kalau
+      # variabel ini kosong, dan "Tes" menjalankan seluruh tes paket. Tanpa
+      # langkah ini, "Tes" gagal karena tes itu menolak dilewati, bukan karena
+      # ada yang salah pada kode.
+      - name: Siapkan paket Apache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "httpd.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          $dir = Join-Path $env:RUNNER_TEMP "apache"
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          "LARASAN_APACHE_ROOT=$(Join-Path $dir 'Apache24')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Tes
         run: cargo test -p larasan-core
 
@@ -53,14 +69,7 @@ jobs:
       - name: Apache menerima konfigurasi hasil generator
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $url = "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
-          $zip = Join-Path $env:RUNNER_TEMP "httpd.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-          $dir = Join-Path $env:RUNNER_TEMP "apache"
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $env:LARASAN_APACHE_ROOT = Join-Path $dir "Apache24"
-          cargo test -p larasan-core --test apache_conf_windows -- --nocapture
+        run: cargo test -p larasan-core --test apache_conf_windows -- --nocapture
 
       # Kode yang hanya dikompilasi di Windows tidak pernah dinilai clippy oleh
       # langkah di atas. Target Windows dikompilasi dari Linux supaya lint yang
