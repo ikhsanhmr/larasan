@@ -359,12 +359,16 @@ jobs:
           if [ "$fail" -ne 0 ]; then exit 1; fi
           echo "Semua URL di latest.json menunjuk berkas yang ada di daftar aset."
 
+      # Rilis dibuat sebagai DRAFT. Selama masih draft, klien tidak bisa
+      # membacanya, jadi tidak ada jendela waktu di mana latest.json versi baru
+      # sudah terbaca sementara installer belum terunggah.
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: Larasan ${{ needs.build.outputs.version }}
           generate_release_notes: true
           fail_on_unmatched_files: true
+          draft: true
           files: |
             dist/latest.json
 
@@ -381,3 +385,14 @@ jobs:
             echo "unggah: $f"
             gh release upload "${{ github.ref_name }}" "dist/$f" --clobber --repo "${{ github.repository }}"
           done < /tmp/assets.txt
+
+      # Penerbitan dilakukan paling akhir, setelah seluruh aset ada di rilis
+      # draft. Dengan urutan ini "terbit" selalu terjadi sesudah aset terakhir,
+      # tidak pernah sebelumnya.
+      - name: Terbitkan rilis setelah semua aset masuk
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release edit "${{ github.ref_name }}" --draft=false --latest --repo "${{ github.repository }}"
+          echo "Rilis ${{ github.ref_name }} diterbitkan setelah seluruh aset terunggah."
