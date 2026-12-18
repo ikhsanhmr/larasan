@@ -76,7 +76,7 @@
 
   // Isi manifest backup Larasan (file, engine, database, created_at).
   const BACKUPS = [
-    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100 }
+    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 }
   ];
 
   const PARAMS = new URLSearchParams(location.search);

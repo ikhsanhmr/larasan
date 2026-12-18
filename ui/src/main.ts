@@ -98,6 +98,9 @@ type BackupEntry = {
   engine: string;
   database: string;
   created_at: number;
+  // Belum dikirim backend. Kalau nanti ada, ukuran berkas langsung tampil
+  // di daftar; selama tidak ada, daftar tetap terbaca tanpa baris kosong.
+  byte_size?: number | null;
 };
 
 // Hasil restore_database: database yang dipulihkan dan berkas cadangan pengaman
@@ -2730,8 +2733,8 @@ function openDatabase(): void {
       backupButton.disabled = true;
       backupButton.title = "Start MariaDB once so Larasan creates its database";
     }
-    backupRow.append(backupButton, backupStatus);
-    body.append(backupHeading, backupRow);
+    backupRow.appendChild(backupButton);
+    body.append(backupHeading, backupStatus, backupRow);
 
     const heading = document.createElement("h3");
     heading.className = "help-heading";
@@ -2769,7 +2772,10 @@ function openDatabase(): void {
       for (const entry of sorted) {
         const option = document.createElement("option");
         option.value = entry.file;
-        option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}`;
+        const size = typeof entry.byte_size === "number" && entry.byte_size > 0
+          ? ` · ${megabytes(entry.byte_size)}`
+          : "";
+        option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}${size}`;
         select.appendChild(option);
       }
       const target = document.createElement("span");
