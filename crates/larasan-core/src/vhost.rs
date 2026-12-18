@@ -395,6 +395,9 @@ pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
         if trimmed.starts_with("Listen ") || trimmed.starts_with("Listen\t") {
             if !listen_written {
                 lines.push(format!("Listen 127.0.0.1:{}", settings.http_port));
+                // B-11: tanpa Listen di port HTTPS, blok <VirtualHost *:443>
+                // tidak pernah dilayani dan SSL mustahil walau sertifikat ada.
+                lines.push(format!("Listen 127.0.0.1:{}", settings.https_port));
                 listen_written = true;
             }
             continue;
@@ -419,6 +422,9 @@ pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
             "#LoadModule proxy_module",
             "#LoadModule proxy_fcgi_module",
             "#LoadModule headers_module",
+            // B-11: mod_ssl dibutuhkan setiap blok <VirtualHost *:443>.
+            "#LoadModule ssl_module",
+            "#LoadModule socache_shmcb_module",
         ];
         let mut handled = false;
         for pattern in uncomment {
@@ -435,6 +441,7 @@ pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
     }
 
     if !listen_written {
+        lines.insert(0, format!("Listen 127.0.0.1:{}", settings.https_port));
         lines.insert(0, format!("Listen 127.0.0.1:{}", settings.http_port));
     }
     if !has_include {
@@ -673,7 +680,13 @@ mod tests {
         let patched = patch_httpd_conf(sample, &settings, &layout);
 
         assert!(patched.contains("Listen 127.0.0.1:80"));
-        assert!(!patched.contains("Listen 127.0.0.1:80\nListen"));
+        // Dua baris Listen memang benar (HTTP dan HTTPS), tetapi port yang
+        // sama tidak boleh muncul dua kali.
+        assert_eq!(
+            patched.matches("Listen 127.0.0.1:80\n").count(),
+            1,
+            "port HTTP tidak boleh ditulis dua kali, isinya: {patched}"
+        );
         assert!(patched.contains("LoadModule rewrite_module modules/mod_rewrite.so"));
         assert!(patched.contains("IncludeOptional"));
         assert!(patched.contains("apache-*.conf"));
@@ -752,5 +765,29 @@ mod tests {
             isi.contains("8080"),
             "berkas harus memuat port baru, isinya: {isi}"
         );
+    }
+
+    #[test]
+    fn httpd_conf_mendengarkan_port_https_dan_mengaktifkan_mod_ssl() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let settings = Settings {
+            http_port: 80,
+            https_port: 443,
+            ..Default::default()
+        };
+        let sample =
+            "ServerRoot \"C:/Apache24\"\n#LoadModule ssl_module modules/mod_ssl.so\nListen 80\n";
+        let conf = patch_httpd_conf(sample, &settings, &layout);
+        assert!(
+            conf.contains("Listen 127.0.0.1:443"),
+            "port HTTPS harus didengarkan, isinya: {conf}"
+        );
+        assert!(
+            conf.contains("LoadModule ssl_module"),
+            "mod_ssl harus aktif"
+        );
+        assert!(!conf.contains("#LoadModule ssl_module"));
     }
 }
