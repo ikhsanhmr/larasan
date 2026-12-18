@@ -4465,8 +4465,8 @@ function wire(): void {
   // Jendela tanpa bingkai bawaan: tepi digeser lewat API jendela Tauri.
   // Galat diabaikan karena di peramban tiruan perintah ini tidak ada, dan
   // jendela asli tetap bisa diubah ukurannya dari judul sistem.
-  for (const tepi of document.querySelectorAll<HTMLElement>(".resize-edge")) {
-    tepi.addEventListener("pointerdown", (event) => {
+  document.querySelectorAll<HTMLElement>(".resize-edge").forEach((tepi) => {
+    tepi.addEventListener("pointerdown", (event: PointerEvent) => {
       if (event.button !== 0) {
         return;
       }
@@ -4479,7 +4479,7 @@ function wire(): void {
         () => undefined,
       );
     });
-  }
+  });
 
   for (const [id, action] of [
     ["win-min", "minimize"],
