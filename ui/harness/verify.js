@@ -4,7 +4,13 @@
 //
 // Pakai:  node ui/harness/verify.js
 //         CHROME=/usr/bin/chromium node ui/harness/verify.js
+//         CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node ui/harness/verify.js
 //         node ui/harness/verify.js --port 8899 --json
+//
+// Peramban dicari berurutan: --chrome, CHROME, CHROME_PATH, lalu lokasi baku
+// per sistem operasi. Nama "google-chrome" saja tidak cukup: di Windows
+// binernya chrome.exe di folder Program Files dan tidak ada di PATH, sehingga
+// spawn gagal dengan ENOENT.
 //
 // Keluar dengan kode 1 bila ada pemeriksaan yang gagal. Butuh `npm run build`
 // lebih dulu (dist/main.js, dist/bridge.js, dist/styles.css, dist/index.html).
@@ -24,7 +30,65 @@ const flag = (name, fallback) => {
 };
 const asJson = args.includes("--json");
 const port = Number(flag("--port", "8788"));
-const chrome = process.env.CHROME || flag("--chrome", "google-chrome");
+const chrome = resolveChrome();
+
+// Mencari peramban yang bisa dijalankan. Yang pertama ditemukan dipakai.
+function resolveChrome() {
+  const dipilih = flag("--chrome", null);
+  if (dipilih) {
+    return dipilih;
+  }
+  const dariEnv = [process.env.CHROME, process.env.CHROME_PATH].filter(Boolean);
+  for (const jalur of dariEnv) {
+    if (existsSync(jalur)) {
+      return jalur;
+    }
+    console.error(`Peramban dari environment tidak ditemukan: ${jalur}`);
+  }
+
+  const kandidat =
+    process.platform === "win32"
+      ? [
+          join(process.env["ProgramFiles"] || "C:\\Program Files", "Google\\Chrome\\Application\\chrome.exe"),
+          join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Google\\Chrome\\Application\\chrome.exe"),
+          join(process.env["LOCALAPPDATA"] || "", "Google\\Chrome\\Application\\chrome.exe"),
+          join(process.env["ProgramFiles"] || "C:\\Program Files", "Microsoft\\Edge\\Application\\msedge.exe"),
+        ]
+      : process.platform === "darwin"
+        ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+        : ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium"];
+
+  for (const jalur of kandidat) {
+    if (jalur && existsSync(jalur)) {
+      return jalur;
+    }
+  }
+  // Nama tanpa jalur: biarkan sistem mencari di PATH.
+  for (const nama of ["google-chrome", "chromium", "chromium-browser", "chrome"]) {
+    if (diPath(nama)) {
+      return nama;
+    }
+  }
+  console.error(
+    `Peramban tidak ditemukan. Setel CHROME_PATH ke chrome.exe/chromium yang ada, atau jalankan dengan --chrome <jalur>. Dicoba: ${kandidat.join(", ")}`,
+  );
+  process.exit(2);
+}
+
+// Apakah sebuah nama program bisa ditemukan di PATH.
+function diPath(nama) {
+  const pemisah = process.platform === "win32" ? ";" : ":";
+  const folder = (process.env.PATH || "").split(pemisah).filter(Boolean);
+  const akhiran = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
+  for (const direktori of folder) {
+    for (const ekstensi of akhiran) {
+      if (existsSync(join(direktori, nama + ekstensi))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 for (const file of ["index.html", "main.js", "bridge.js", "styles.css"]) {
   if (!existsSync(join(dist, file))) {
@@ -471,6 +535,13 @@ server.listen(port, "127.0.0.1", () => {
   let dom = "";
   child.stdout.on("data", (chunk) => {
     dom += chunk.toString();
+  });
+  // Tanpa ini, peramban yang gagal dijalankan berakhir sebagai galat spawn
+  // yang tidak tertangani dan seluruh pemeriksaan hilang tanpa penjelasan.
+  child.on("error", (error) => {
+    console.error(`Peramban tidak bisa dijalankan (${chrome}): ${error.message}`);
+    server.close();
+    process.exit(2);
   });
   child.on("close", () => {
     server.close();
