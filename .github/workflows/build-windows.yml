@@ -140,11 +140,18 @@ jobs:
           }
           $manifest | ConvertTo-Json -Depth 6 | Out-File -Encoding utf8 "dist-aset/latest.json"
 
+          # Daftar tunggal berkas yang benar-benar akan diunggah. Job publish
+          # memakai daftar ini, jadi manifest tidak mungkin menunjuk berkas di
+          # luar daftar.
+          @($nama, "$nama.sig", "$nama.sha256", "latest.json") |
+            Out-File -Encoding ascii -NoNewline:$false "dist-aset/ASSETS.txt"
+
           $file = Get-Item "dist-aset/$nama"
           "exe=dist-aset/$nama" >> $env:GITHUB_OUTPUT
           "sha=dist-aset/$nama.sha256" >> $env:GITHUB_OUTPUT
           Write-Host ("{0} | {1} byte | sha256 {2}" -f $nama, $file.Length, $hash)
           Write-Host "latest.json ditulis untuk platform windows-x86_64"
+          Write-Host ("Daftar aset: " + ((Get-Content dist-aset/ASSETS.txt) -join ", "))
 
       # Penjaga terakhir: manifest tidak boleh menunjuk berkas yang tidak ikut
       # diunggah, dan tanda tangan serta checksum harus cocok dengan berkasnya.
@@ -159,6 +166,11 @@ jobs:
           $url = $manifest.platforms.'windows-x86_64'.url
           if ([string]::IsNullOrWhiteSpace($url)) { throw "latest.json tidak punya platforms.windows-x86_64.url" }
           $nama = [System.IO.Path]::GetFileName(([uri]$url).AbsolutePath)
+
+          $daftar = @(Get-Content "dist-aset/ASSETS.txt" | Where-Object { $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
+          if ($daftar -notcontains $nama) {
+            throw "latest.json menunjuk '$nama' yang TIDAK ada di daftar aset yang akan diunggah ($($daftar -join ', '))."
+          }
           $path = "dist-aset/$nama"
           if (-not (Test-Path $path)) {
             $isi = (Get-ChildItem dist-aset | Select-Object -ExpandProperty Name) -join ", "
@@ -214,12 +226,27 @@ jobs:
       - name: Cek aset sebelum unggah
         run: |
           set -euo pipefail
-          v="${{ needs.build.outputs.version }}"
           ls -l dist
-          for f in "Larasan_${v}_x64-setup.exe" "Larasan_${v}_x64-setup.exe.sig" "Larasan_${v}_x64-setup.exe.sha256" "latest.json"; do
-            test -f "dist/$f" || { echo "::error::Aset $f tidak ada di artifact"; exit 1; }
-          done
-          echo "Semua aset yang dirujuk latest.json ada di artifact."
+          test -f dist/ASSETS.txt || { echo "::error::ASSETS.txt tidak ada di artifact"; exit 1; }
+          echo "Daftar aset:"; cat dist/ASSETS.txt
+
+          # Setiap berkas di daftar harus ada di artifact.
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            test -f "dist/$f" || { echo "::error::Aset $f ada di daftar tetapi tidak ada di artifact"; exit 1; }
+          done < dist/ASSETS.txt
+
+          # Setiap URL di latest.json harus menunjuk berkas yang ada di daftar.
+          fail=0
+          while IFS= read -r u; do
+            base=$(basename "$u")
+            if ! grep -qxF "$base" dist/ASSETS.txt; then
+              echo "::error::latest.json menunjuk $base yang tidak ada di daftar aset"
+              fail=1
+            fi
+          done < <(grep -o '"url"[[:space:]]*:[[:space:]]*"[^"]*"' dist/latest.json | sed 's/.*"url"[^"]*"//; s/"$//')
+          if [ "$fail" -ne 0 ]; then exit 1; fi
+          echo "Semua URL di latest.json menunjuk berkas yang ada di daftar aset."
 
       - uses: softprops/action-gh-release@v2
         with:
