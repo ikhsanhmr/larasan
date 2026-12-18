@@ -1284,4 +1284,104 @@ mod tests {
         let isi = std::fs::read_to_string(&hosts_path).expect("baca hosts");
         assert!(!isi.contains("toko.test"));
     }
+
+    fn tulis_php_ini(engine: &Larasan, isi: &[u8]) -> std::path::PathBuf {
+        let path = engine.php_ini_path();
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("mkdir");
+        std::fs::write(&path, isi).expect("tulis");
+        path
+    }
+
+    #[test]
+    fn php_ini_bukan_utf8_tidak_ditimpa() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_di(dir.path());
+        let path = tulis_php_ini(&engine, b"memory_limit = 128M\n\xff\xfe\n");
+        let sebelum = std::fs::read(&path).expect("baca");
+
+        let result = engine.set_php_directive("memory_limit", "256M");
+        let pesan = result
+            .expect_err("php.ini yang tidak terbaca sebagai UTF-8 harus ditolak")
+            .to_string();
+        assert!(pesan.contains("UTF-8"), "pesan harus menyebut UTF-8: {pesan}");
+        assert!(
+            pesan.contains("will not be overwritten"),
+            "pesan harus menjelaskan berkas tidak ditimpa: {pesan}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("baca"),
+            sebelum,
+            "php.ini tidak boleh berubah sedikit pun"
+        );
+    }
+
+    #[test]
+    fn set_php_directive_menulis_tanpa_berkas_sementara() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = engine_di(dir.path());
+        let path = tulis_php_ini(&engine, b"memory_limit = 128M\n");
+
+        engine
+            .set_php_directive("memory_limit", "256M")
+            .expect("set");
+        let isi = std::fs::read_to_string(&path).expect("baca");
+        assert!(isi.contains("memory_limit = 256M"));
+
+        let nama: Vec<String> = std::fs::read_dir(path.parent().expect("folder"))
+            .expect("baca folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            nama,
+            vec!["php.ini".to_string()],
+            "tidak boleh ada berkas sementara yang tertinggal"
+        );
+    }
+
+    #[test]
+    fn ensure_php_ini_menyalin_template_tanpa_berkas_sementara() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.path().join("hosts-uji"));
+        state.set_active("php", "8.3.14");
+        state.save(&layout.state_file()).expect("simpan state");
+        let engine = Larasan::open(layout).expect("buka engine");
+
+        let version_dir = engine.layout().component_version_dir("php", "8.3.14");
+        std::fs::create_dir_all(&version_dir).expect("mkdir");
+        std::fs::write(
+            version_dir.join("php.ini-development"),
+            b"; template resmi\nmemory_limit = 128M\n",
+        )
+        .expect("tulis template");
+
+        let path = engine.ensure_php_ini().expect("salin template");
+        let isi = std::fs::read_to_string(&path).expect("baca");
+        assert!(isi.contains("memory_limit = 128M"));
+
+        let mut nama: Vec<String> = std::fs::read_dir(&version_dir)
+            .expect("baca folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        nama.sort();
+        assert_eq!(
+            nama,
+            vec!["php.ini".to_string(), "php.ini-development".to_string()],
+            "tidak boleh ada berkas sementara yang tertinggal"
+        );
+    }
 }

@@ -234,4 +234,127 @@ mod tests {
         let result = run(&command);
         assert!(matches!(result, Err(Error::Process(_))));
     }
+
+    fn path_dari_args(command: &BackupCommand) -> String {
+        for arg in &command.args {
+            if let Some(rest) = arg.strip_prefix("--result-file=") {
+                return rest.to_string();
+            }
+            if let Some(rest) = arg.strip_prefix("--file=") {
+                return rest.to_string();
+            }
+        }
+        panic!("perintah dump tidak punya path keluaran");
+    }
+
+    #[test]
+    fn dump_mysql_menulis_ke_berkas_part() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let command = mysql_dump(&layout, &Settings::default(), dir.path(), "blog");
+        let out = path_dari_args(&command);
+        assert!(out.ends_with(".part"), "dump harus ditulis ke berkas .part: {out}");
+        assert_eq!(command.dest, layout.backups().join(command.dest.file_name().expect("nama")));
+        assert!(command
+            .dest
+            .file_name()
+            .expect("nama")
+            .to_string_lossy()
+            .ends_with(".sql"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_menolak_dump_terpotong_di_tengah() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut command = mysql_dump(&layout, &Settings::default(), dir.path(), "blog");
+        let out = path_dari_args(&command);
+        command.program = PathBuf::from("/bin/sh");
+        command.args = vec![
+            "-c".to_string(),
+            format!("printf 'INSERT INTO t VALUES (1,2' > {out}"),
+        ];
+
+        let result = run(&command);
+        assert!(
+            matches!(result, Err(Error::Process(_))),
+            "dump yang berhenti di tengah pernyataan harus ditolak"
+        );
+        assert!(!command.dest.exists(), "dump rusak tidak boleh memakai nama akhir");
+        assert!(
+            !PathBuf::from(format!("{}.part", command.dest.display())).exists(),
+            "berkas .part harus dibersihkan"
+        );
+    }
+
+    #[test]
+    fn nama_berkas_backup_unik_dan_aman() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        let pertama = backup_file(&layout, "blog", "mysql");
+        let kedua = backup_file(&layout, "blog", "mysql");
+        assert_ne!(
+            pertama, kedua,
+            "dua backup dalam detik yang sama tidak boleh saling menimpa"
+        );
+
+        let aneh = backup_file(&layout, "db*?|name", "mysql");
+        let nama = aneh
+            .file_name()
+            .expect("nama")
+            .to_string_lossy()
+            .to_string();
+        for karakter in ['*', '?', '|', '<', '>', ':', '"', '/', '\\'] {
+            assert!(
+                !nama.contains(karakter),
+                "nama berkas masih memuat {karakter}: {nama}"
+            );
+        }
+        assert!(nama.starts_with("mysql-"));
+        assert!(nama.ends_with(".sql"));
+    }
+
+    fn berkas_backup(dir: &Path, nama: &str) {
+        std::fs::write(dir.join(nama), "isi").expect("tulis");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    #[test]
+    fn prune_tidak_menghapus_berkas_pengguna() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for nama in ["catatan.sql", "manual.dump", "arsip.backup", "db-lama.sql"] {
+            std::fs::write(dir.path().join(nama), "milik pengguna").expect("tulis");
+        }
+        for detik in 0..4 {
+            berkas_backup(dir.path(), &format!("mysql-blog-17000000{detik:02}.sql"));
+        }
+
+        let removed = prune(dir.path(), 1).expect("prune");
+        for nama in ["catatan.sql", "manual.dump", "arsip.backup", "db-lama.sql"] {
+            assert!(
+                dir.path().join(nama).exists(),
+                "berkas pengguna {nama} tidak boleh dihapus"
+            );
+        }
+        assert_eq!(removed.len(), 3);
+        assert!(removed
+            .iter()
+            .all(|path| path.to_string_lossy().starts_with("mysql-blog-")));
+    }
+
+    #[test]
+    fn prune_selalu_menyisakan_yang_terbaru() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for detik in 0..3 {
+            berkas_backup(dir.path(), &format!("postgres-toko-17000000{detik:02}.sql"));
+        }
+        let terbaru = dir.path().join("postgres-toko-1700000002.sql");
+
+        let removed = prune(dir.path(), 0).expect("prune");
+        assert_eq!(removed.len(), 2);
+        assert!(terbaru.exists(), "backup terbaru tidak boleh ikut terhapus");
+    }
 }

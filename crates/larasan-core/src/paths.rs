@@ -175,4 +175,22 @@ mod tests {
         let rendered = layout.config_path(&PathBuf::from(r"C:\larasan\www\blog"));
         assert_eq!(rendered, "C:/larasan/www/blog");
     }
+
+    #[test]
+    fn root_relatif_diabsolutkan_terhadap_folder_exe() {
+        // Satu-satunya tes yang menyentuh variabel lingkungan ini.
+        std::env::set_var(ROOT_ENV, "data");
+        let hasil = Layout::discover();
+        std::env::remove_var(ROOT_ENV);
+
+        let layout = hasil.expect("discover");
+        let exe = std::env::current_exe().expect("exe");
+        let folder = exe.parent().expect("folder exe");
+        assert!(
+            layout.root().is_absolute(),
+            "root relatif harus diabsolutkan, bukan dipakai apa adanya: {:?}",
+            layout.root()
+        );
+        assert_eq!(layout.root(), folder.join("data"));
+    }
 }

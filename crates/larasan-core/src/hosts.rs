@@ -247,4 +247,94 @@ mod tests {
         assert!(backup_path(&path).exists());
         assert!(!sync_file(&path, &entries()).expect("sync kedua"));
     }
+
+    #[test]
+    fn blok_tanpa_end_tidak_menghapus_baris_pengguna() {
+        let existing = format!(
+            "127.0.0.1 localhost\n{BEGIN}\n127.0.0.1 blog.test\n10.0.0.5 nas.local\n# catatan pengguna\n"
+        );
+        let result = apply_block(&existing, &entries());
+        assert!(
+            result.contains("10.0.0.5 nas.local"),
+            "baris pengguna di bawah blok tanpa END tidak boleh hilang: {result}"
+        );
+        assert!(result.contains("# catatan pengguna"));
+        assert!(result.contains("127.0.0.1 localhost"));
+        assert_eq!(result.matches(BEGIN).count(), 1);
+        assert_eq!(result.matches(END).count(), 1);
+    }
+
+    #[test]
+    fn strip_block_tanpa_end_mempertahankan_baris_pengguna() {
+        let existing = format!("{BEGIN}\n127.0.0.1 blog.test\n10.0.0.5 nas.local\n");
+        let stripped = strip_block(&existing);
+        assert!(!stripped.contains(BEGIN));
+        assert!(
+            stripped.contains("10.0.0.5 nas.local"),
+            "baris pengguna tidak boleh hilang: {stripped}"
+        );
+    }
+
+    #[test]
+    fn sync_file_mencadangkan_sekali_sebelum_perubahan_pertama() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hosts");
+        let asli = "127.0.0.1 localhost\n";
+        std::fs::write(&path, asli).expect("tulis");
+
+        assert!(sync_file(&path, &entries()).expect("sync pertama"));
+        assert!(sync_file(
+            &path,
+            &[("127.0.0.1".to_string(), "lain.test".to_string())]
+        )
+        .expect("sync kedua"));
+
+        let cadangan = std::fs::read_to_string(backup_path(&path)).expect("baca cadangan");
+        assert_eq!(
+            cadangan, asli,
+            "cadangan harus tetap berisi isi asli, bukan hasil antara"
+        );
+    }
+
+    #[test]
+    fn sync_file_tidak_meninggalkan_berkas_sementara() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hosts");
+        std::fs::write(&path, "127.0.0.1 localhost\n").expect("tulis");
+        sync_file(&path, &entries()).expect("sync");
+
+        let mut nama: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("baca")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+            .collect();
+        nama.sort();
+        assert_eq!(
+            nama,
+            vec!["hosts".to_string(), "hosts.larasan.bak".to_string()],
+            "hanya hosts dan cadangannya yang boleh tertinggal"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_file_tanpa_izin_mengembalikan_elevation_required() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hosts");
+        std::fs::write(&path, "127.0.0.1 localhost\n").expect("tulis");
+
+        let asli = std::fs::metadata(dir.path()).expect("metadata").permissions();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555))
+            .expect("chmod");
+        let result = sync_file(&path, &entries());
+        std::fs::set_permissions(dir.path(), asli).expect("chmod balik");
+
+        assert!(
+            matches!(result, Err(Error::ElevationRequired(_))),
+            "penolakan izin harus menjadi ElevationRequired, bukan Io: {result:?}"
+        );
+        let isi = std::fs::read_to_string(&path).expect("baca");
+        assert_eq!(isi, "127.0.0.1 localhost\n", "hosts tidak boleh berubah");
+    }
 }

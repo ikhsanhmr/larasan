@@ -520,4 +520,75 @@ mod tests {
         assert_eq!(count, 1);
         assert!(dest.join("folder").join("file.txt").exists());
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gagal_menyalin_tidak_meninggalkan_komponen_setengah_jadi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        // Folder tmp di filesystem lain, supaya rename lintas device gagal dan
+        // jalur salin yang dulu bisa berhenti di tengah benar-benar dipakai.
+        std::fs::remove_dir_all(layout.tmp()).expect("hapus tmp");
+        std::os::unix::fs::symlink("/dev/shm", layout.tmp()).expect("symlink tmp");
+
+        let payload = {
+            let mut buffer = Vec::new();
+            {
+                let encoder =
+                    flate2::write::GzEncoder::new(&mut buffer, flate2::Compression::fast());
+                let mut builder = tar::Builder::new(encoder);
+                for (nama, data, mode) in [
+                    ("app/awal.txt", &b"satu"[..], 0o644u32),
+                    ("app/terkunci.txt", &b"dua"[..], 0o000u32),
+                ] {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_size(data.len() as u64);
+                    header.set_mode(mode);
+                    header.set_cksum();
+                    builder
+                        .append_data(&mut header, nama, data)
+                        .expect("append");
+                }
+                builder.finish().expect("finish");
+            }
+            buffer
+        };
+        let hash = {
+            let path = dir.path().join("hash-tar.bin");
+            std::fs::write(&path, &payload).expect("tulis");
+            checksum::sha256_file(&path).expect("hash")
+        };
+        let fetcher = FakeFetcher::new(payload, "");
+        let comp = component(
+            "https://example.invalid/app.tar.gz",
+            Some(&hash),
+            InstallKind::TarGz,
+            Some("app"),
+        );
+
+        let result = install_component(&comp, &layout, &fetcher);
+        let _ = std::fs::remove_dir_all(layout.tmp().join("ekstrak-uji-1.0.0"));
+
+        assert!(
+            result.is_err(),
+            "penyalinan yang gagal di tengah harus menjadi galat"
+        );
+        assert!(
+            !layout.component_version_dir("uji", "1.0.0").exists(),
+            "komponen setengah jadi tidak boleh memakai nama akhir"
+        );
+        let sisa: Vec<String> = std::fs::read_dir(layout.component_dir("uji"))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            sisa.iter().all(|nama| !nama.contains("part")),
+            "sisa berkas sementara tidak dibersihkan: {sisa:?}"
+        );
+    }
 }
