@@ -167,26 +167,53 @@ pub fn decode_icacls_save(bytes: &[u8]) -> String {
     }
 }
 
+/// Bagian SDDL dari satu baris keluaran `icacls /save`.
+///
+/// Keluaran aslinya **dua baris per objek**: nama folder, lalu SDDL-nya
+/// (`D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)`). Sebagian alat menulis keduanya
+/// dalam satu baris (`<path> D:AI(...)`), jadi kedua bentuk diterima.
+///
+/// Baris nama folder tidak boleh dianggap "tidak ada DACL": `C:\folder` tidak
+/// punya bagian SDDL sama sekali, dan dulu baris itu membuat setiap folder
+/// dianggap bisa ditulisi pengguna lain.
+fn bagian_sddl(baris: &str) -> Option<&str> {
+    let baris = baris.trim();
+    if baris.is_empty() {
+        return None;
+    }
+    let calon = match baris.rsplit_once(' ') {
+        Some((_, sisa)) => sisa,
+        None => baris,
+    };
+    let sisa = calon.strip_prefix("D:")?;
+    // `D:\folder` adalah path, bukan SDDL: sesudah "D:" ada pemisah path.
+    if sisa.starts_with('\\') || sisa.starts_with('/') {
+        return None;
+    }
+    Some(calon)
+}
+
 /// Apakah DACL di SDDL memberi hak tulis kepada pengguna biasa lain.
 ///
-/// Satu baris berbentuk `<path> D:AI(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)`.
+/// Bentuk barisnya `D:AI(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)`, sendiri atau
+/// sesudah nama folder di baris yang sama.
 /// Hanya ACE "allow" yang dihitung; ACE "deny" justru mengurangi hak. Trustee
 /// yang dianggap pengguna lain: Everyone (WD, S-1-1-0), Users (BU,
 /// S-1-5-32-545), Authenticated Users (AU, S-1-5-11), Interactive (IU,
 /// S-1-5-4), Power Users (PU, S-1-5-32-547), dan Domain Users (RID 513).
+///
+/// Teks tanpa satu pun bagian SDDL berarti DACL-nya tidak diketahui, dan itu
+/// diperlakukan sebagai bisa ditulisi.
 pub fn sddl_allows_other_users(text: &str) -> bool {
+    let mut ada_sddl = false;
     for baris in text.lines() {
-        if baris.trim().is_empty() {
+        let Some(sddl) = bagian_sddl(baris) else {
             continue;
-        }
-        let sddl = match baris.trim().rsplit_once(' ') {
-            Some((_, sddl)) => sddl,
-            // Baris tanpa SDDL sama saja dengan tidak ada DACL.
-            None => return true,
         };
+        ada_sddl = true;
         // DACL NULL berarti tidak ada pembatasan sama sekali: semua orang
-        // punya kendali penuh. SDDL tanpa bagian D: juga tidak membatasi.
-        if !sddl.contains("D:") || sddl.to_ascii_uppercase().contains("NO_ACCESS_CONTROL") {
+        // punya kendali penuh.
+        if sddl.to_ascii_uppercase().contains("NO_ACCESS_CONTROL") {
             return true;
         }
         for ace in sddl.split('(').skip(1) {
@@ -209,7 +236,7 @@ pub fn sddl_allows_other_users(text: &str) -> bool {
             }
         }
     }
-    false
+    !ada_sddl
 }
 
 fn hak_menulis(rights: &str) -> bool {
@@ -568,6 +595,22 @@ mod tests_sddl {
         assert!(!sddl_allows_other_users(
             "folder D:AI(D;OICI;FA;;;BU)(A;OICI;FA;;;BA)\n"
         ));
+    }
+
+    #[test]
+    fn keluaran_dua_baris_icacls_save_dibaca() {
+        // Bentuk asli `icacls /save`: nama folder, lalu SDDL di baris
+        // berikutnya. Baris nama folder tidak boleh dianggap DACL kosong.
+        let sempit = "C:\\larasan-uji\\folder\nD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)\n";
+        assert!(
+            !sddl_allows_other_users(sempit),
+            "folder yang hanya bisa ditulisi Administrator dan SYSTEM bukan temuan"
+        );
+        let longgar = "C:\\larasan-uji\\folder\nD:AI(A;OICI;FA;;;BA)(A;OICI;FA;;;WD)\n";
+        assert!(sddl_allows_other_users(longgar), "Everyone tetap temuan");
+        // Path di drive D tidak boleh dibaca sebagai SDDL.
+        let drive_d = "D:\\larasan-uji\\folder\nD:PAI(A;OICI;FA;;;BA)\n";
+        assert!(!sddl_allows_other_users(drive_d));
     }
 
     #[test]

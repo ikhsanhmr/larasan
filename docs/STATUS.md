@@ -8,7 +8,7 @@ Tanggal: 17 Desember 2026.
 
 _Diperbarui 18 Desember 2026._
 
-Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **252 tes lulus**.
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **253 tes lulus**.
 
 | Bagian | Yang diuji |
 | --- | --- |

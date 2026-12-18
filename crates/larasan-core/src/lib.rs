@@ -123,13 +123,45 @@ pub(crate) mod testutil {
                 sempitkan_acl(&cadangan);
                 if masih_longgar(&cadangan) {
                     panic!(
-                        "folder uji {} masih bisa ditulisi pengguna lain sesudah /inheritance:r, jadi penjaga folder aman akan menolaknya. Ini masalah helper tes, bukan penjaganya.",
-                        cadangan.display()
+                        "folder uji {} masih bisa ditulisi pengguna lain sesudah /inheritance:r, jadi penjaga folder aman akan menolaknya. Ini masalah helper tes, bukan penjaganya. SDDL-nya: {}",
+                        cadangan.display(),
+                        sddl_untuk_pesan(&cadangan)
                     );
                 }
                 cadangan
             }
         })
+    }
+
+    /// Isi DACL sebuah folder, untuk pesan galat.
+    ///
+    /// Kalau verifikasi gagal, ACE mana yang dihitung harus terlihat di log:
+    /// tanpa itu penyebabnya hanya bisa ditebak.
+    #[cfg(windows)]
+    fn sddl_untuk_pesan(folder: &Path) -> String {
+        use std::process::Command;
+
+        let icacls = std::path::PathBuf::from(
+            std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()),
+        )
+        .join("System32")
+        .join("icacls.exe");
+        let berkas = std::env::temp_dir().join(format!("larasan-sddl-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&berkas);
+        let keluaran = Command::new(&icacls)
+            .arg(folder)
+            .arg("/save")
+            .arg(&berkas)
+            .output();
+        let teks = match std::fs::read(&berkas) {
+            Ok(bytes) => crate::platform::decode_icacls_save(&bytes),
+            Err(_) => match keluaran {
+                Ok(output) => String::from_utf8_lossy(&output.stderr).to_string(),
+                Err(err) => format!("icacls could not be run: {err}"),
+            },
+        };
+        let _ = std::fs::remove_file(&berkas);
+        teks.trim().to_string()
     }
 
     /// Apakah penjaga folder aman masih akan menolak folder ini.
