@@ -205,7 +205,9 @@ jobs:
           $daftar.Add($namaExe)
           $daftar.Add("$namaExe.sig")
           $daftar.Add("$namaExe.sha256")
-          if ($namaMsiManual) { $daftar.Add($namaMsiManual) }
+          # Kalau artefak updater MSI memang berkas .msi itu sendiri (Tauri tanpa
+          # .msi.zip), jangan masukkan dua kali dengan nama yang sama.
+          if ($namaMsiManual -and $namaMsiManual -ne $namaUpd) { $daftar.Add($namaMsiManual) }
           $daftar.Add($namaUpd)
           $daftar.Add("$namaUpd.sig")
           $daftar.Add("$namaUpd.sha256")
