@@ -1296,20 +1296,20 @@ function openSettings(): void {
     const careSection = settingsSection(body, "Maintenance", "Leftovers from earlier versions of Larasan.");
     const sisaHeading = document.createElement("h3");
     sisaHeading.className = "help-heading";
-    sisaHeading.textContent = "Sisa PostgreSQL";
+    sisaHeading.textContent = "Leftover PostgreSQL";
     const sisaNote = document.createElement("p");
     sisaNote.className = "panel-note";
     sisaNote.textContent =
-      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres, bin/postgres, dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
+      "Larasan no longer uses PostgreSQL. This button deletes data/postgres, bin/postgres, and data/secrets/postgres-*.txt if they are still there, and it cannot be undone.";
     const sisaRow = document.createElement("div");
     sisaRow.className = "setup-row";
     const sisaStatus = document.createElement("span");
     sisaStatus.className = "setup-state";
     sisaStatus.setAttribute("role", "status");
-    const sisaButton = actionButton("Bersihkan sisa PostgreSQL", () => {
+    const sisaButton = actionButton("Remove PostgreSQL leftovers", () => {
       void (async () => {
         sisaButton.disabled = true;
-        sisaStatus.textContent = "Membersihkan...";
+        sisaStatus.textContent = "Cleaning up...";
         try {
           const report = await call<CleanupReport>("clean_postgres_remnants");
           const catatan = report.notes.length > 0 ? ` ${report.notes.join(" ")}` : "";
@@ -1317,7 +1317,7 @@ function openSettings(): void {
           banner(report.message, report.removed ? "success" : "info");
         } catch {
           // call() sudah menampilkan galatnya di banner.
-          sisaStatus.textContent = "Gagal membersihkan sisa PostgreSQL.";
+          sisaStatus.textContent = "Could not remove the PostgreSQL leftovers.";
         } finally {
           sisaButton.disabled = false;
         }
@@ -1330,11 +1330,11 @@ function openSettings(): void {
     // Explorer, dan tidak ada berkas yang hilang tanpa dia tahu.
     const backupHeading = document.createElement("h3");
     backupHeading.className = "help-heading";
-    backupHeading.textContent = "Cadangan PostgreSQL lama";
+    backupHeading.textContent = "Old PostgreSQL backups";
     const backupNote = document.createElement("p");
     backupNote.className = "panel-note";
     backupNote.textContent =
-      "Berkas postgres-*.sql di data/backups tidak dihapus otomatis karena itu data Anda, dan Larasan tidak menawarkannya untuk Restore. Hapus di sini kalau ruang disknya dibutuhkan.";
+      "postgres-*.sql files in data/backups are not deleted automatically because they are your data, and Larasan does not offer them for Restore. Delete them here if you need the disk space.";
     const backupStatus = document.createElement("p");
     backupStatus.className = "panel-note";
     backupStatus.setAttribute("role", "status");
@@ -1356,37 +1356,37 @@ function openSettings(): void {
       try {
         daftar = await call<PostgresBackup[]>("postgres_backups");
       } catch {
-        backupStatus.textContent = "Daftar cadangan PostgreSQL tidak bisa dibaca.";
+        backupStatus.textContent = "Could not read the list of PostgreSQL backups.";
         return;
       }
       if (daftar.length === 0) {
-        backupStatus.textContent = "Tidak ada cadangan postgres-*.sql di data/backups.";
+        backupStatus.textContent = "No postgres-*.sql backups in data/backups.";
         return;
       }
       const total = daftar.reduce((jumlah, item) => jumlah + item.bytes, 0);
-      backupStatus.textContent = `${daftar.length} berkas, total ${formatSize(total)}.`;
+      backupStatus.textContent = `${daftar.length} file${daftar.length === 1 ? "" : "s"}, ${formatSize(total)} total.`;
       for (const item of daftar) {
         const row = document.createElement("div");
         row.className = "setup-row";
         const label = document.createElement("span");
         label.className = "setup-state";
         label.textContent = `${item.file} · ${formatSize(item.bytes)} · ${backupTime(item.modified)}`;
-        const hapus = actionButton("Hapus", () => {
+        const hapus = actionButton("Delete", () => {
           void (async () => {
             const jawab = await askForm(
-              "Hapus cadangan PostgreSQL",
+              "Delete PostgreSQL backup",
               [
                 {
                   key: "file",
-                  label: `Ketik ${item.file} untuk konfirmasi`,
-                  hint: `Berkas ${item.file} (${formatSize(item.bytes)}) akan dihapus dari data/backups dan tidak bisa dikembalikan.`,
+                  label: `Type ${item.file} to confirm`,
+                  hint: `${item.file} (${formatSize(item.bytes)}) will be deleted from data/backups and cannot be brought back.`,
                   validate: (raw) =>
                     raw.trim() === item.file
                       ? null
-                      : `Ketik ${item.file} persis untuk konfirmasi.`,
+                      : `Type ${item.file} exactly to confirm.`,
                 },
               ],
-              "Hapus",
+              "Delete",
             );
             if (jawab === null) {
               return;
@@ -1395,7 +1395,7 @@ function openSettings(): void {
             try {
               await call("delete_postgres_backup", { name: item.file });
               banner(
-                `Cadangan ${item.file} dihapus: ${formatSize(item.bytes)} dibebaskan.`,
+                `Deleted ${item.file}: ${formatSize(item.bytes)} freed.`,
                 "success",
               );
               await renderBackups();

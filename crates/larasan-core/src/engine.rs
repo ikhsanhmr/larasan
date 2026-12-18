@@ -3535,7 +3535,7 @@ mod tests_baru {
                 .state()
                 .load_notes
                 .iter()
-                .any(|note| note.contains("sisa PostgreSQL dihapus")),
+                .any(|note| note.contains("PostgreSQL leftovers removed")),
             "banner harus menyebut pembersihan: {:?}",
             engine.state().load_notes
         );
