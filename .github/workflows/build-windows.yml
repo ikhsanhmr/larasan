@@ -10,16 +10,18 @@ on:
         required: false
         default: ""
 
+# Token hanya boleh membaca di seluruh workflow. Izin menulis repo diberikan
+# khusus ke job "publish" di bawah, bukan ke langkah build yang menjalankan
+# npm ci, cargo install, dan kode pihak ketiga.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Installer Windows x64 (NSIS)
     runs-on: windows-latest
-    env:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    outputs:
+      version: ${{ steps.versi.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -66,24 +68,38 @@ jobs:
           npm ci
           npm run build
 
+      # Versi dipin persis (bukan "^2") karena biner ini berjalan sambil
+      # memegang kunci penandatangan updater. Perbarui lewat commit yang ditinjau.
       - name: Pasang Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version 2.13.1 --locked
 
       - name: Pastikan kunci penandatangan updater tersedia
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw "Secret TAURI_SIGNING_PRIVATE_KEY belum diisi. Jalankan 'npx @tauri-apps/cli signer generate' di mesinmu, simpan isi berkas .key ke secret itu dan kata sandinya ke TAURI_SIGNING_PRIVATE_KEY_PASSWORD, lalu tempel public key-nya ke plugins.updater.pubkey di src-tauri/tauri.conf.json."
+            throw "Secret TAURI_SIGNING_PRIVATE_KEY belum diisi. Jalankan 'npx @tauri-apps/cli@2.13.1 signer generate' di mesinmu, simpan isi berkas .key ke secret itu dan kata sandinya ke TAURI_SIGNING_PRIVATE_KEY_PASSWORD, lalu tempel public key-nya ke plugins.updater.pubkey di src-tauri/tauri.conf.json."
           }
           Write-Host "Kunci penandatangan updater tersedia."
 
+      # Kunci hanya ada di langkah ini, tidak di level job, supaya npm ci,
+      # cargo install, dan proses anaknya tidak bisa membacanya.
       - name: Build aplikasi dan installer NSIS
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis
 
+      # createUpdaterArtifacts: true berarti artefak updater Windows adalah
+      # installer .exe itu sendiri plus <nama>.exe.sig (bukan .nsis.zip).
+      # Bentuk itu yang dipakai konsisten di sini: latest.json menunjuk .exe
+      # dan tanda tangannya diambil dari .exe.sig yang ikut diunggah.
       - name: Siapkan aset dengan nama tetap
         id: aset
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $v = "${{ steps.versi.outputs.version }}"
           $dir = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
           New-Item -ItemType Directory -Force -Path dist-aset | Out-Null
@@ -94,20 +110,12 @@ jobs:
           Copy-Item $exe.FullName "dist-aset/$nama"
 
           $sig = Get-ChildItem -Path $dir -Filter *.exe.sig -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($sig) {
-            Copy-Item $sig.FullName "dist-aset/$nama.sig"
-            $sigText = (Get-Content $sig.FullName -Raw).Trim()
-            $urlName = $nama
-          } else {
-            $zip = Get-ChildItem -Path $dir -Filter *.zip -ErrorAction SilentlyContinue | Select-Object -First 1
-            $zipSig = Get-ChildItem -Path $dir -Filter *.zip.sig -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $zip -or -not $zipSig) { throw "Artefak updater (.sig) tidak ditemukan. Pastikan createUpdaterArtifacts aktif dan kunci penandatangan benar." }
-            $namaZip = "Larasan_${v}_x64.nsis.zip"
-            Copy-Item $zip.FullName "dist-aset/$namaZip"
-            Copy-Item $zipSig.FullName "dist-aset/$namaZip.sig"
-            $sigText = (Get-Content $zipSig.FullName -Raw).Trim()
-            $urlName = $namaZip
+          if (-not $sig) {
+            $isi = (Get-ChildItem -Path $dir -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+            throw "Artefak updater $nama.sig tidak ditemukan di $dir (isi folder: $isi). Pastikan createUpdaterArtifacts aktif di src-tauri/tauri.conf.json dan kunci penandatangan benar."
           }
+          Copy-Item $sig.FullName "dist-aset/$nama.sig"
+          $sigText = (Get-Content $sig.FullName -Raw).Trim()
 
           $hash = (Get-FileHash "dist-aset/$nama" -Algorithm SHA256).Hash.ToLower()
           "$hash  $nama" | Out-File -Encoding ascii "dist-aset/$nama.sha256"
@@ -120,7 +128,7 @@ jobs:
             platforms = [ordered]@{
               "windows-x86_64" = [ordered]@{
                 signature = $sigText
-                url = "https://github.com/ikhsanhmr/larasan/releases/download/$tag/$urlName"
+                url = "https://github.com/ikhsanhmr/larasan/releases/download/$tag/$nama"
               }
             }
           }
@@ -132,35 +140,89 @@ jobs:
           Write-Host ("{0} | {1} byte | sha256 {2}" -f $nama, $file.Length, $hash)
           Write-Host "latest.json ditulis untuk platform windows-x86_64"
 
+      # Penjaga terakhir: manifest tidak boleh menunjuk berkas yang tidak ikut
+      # diunggah, dan tanda tangan serta checksum harus cocok dengan berkasnya.
+      - name: Verifikasi latest.json terhadap aset yang akan diunggah
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $v = "${{ steps.versi.outputs.version }}"
+          $manifest = Get-Content "dist-aset/latest.json" -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $v) { throw "latest.json version '$($manifest.version)' tidak sama dengan versi '$v'" }
+
+          $url = $manifest.platforms.'windows-x86_64'.url
+          if ([string]::IsNullOrWhiteSpace($url)) { throw "latest.json tidak punya platforms.windows-x86_64.url" }
+          $nama = [System.IO.Path]::GetFileName(([uri]$url).AbsolutePath)
+          $path = "dist-aset/$nama"
+          if (-not (Test-Path $path)) {
+            $isi = (Get-ChildItem dist-aset | Select-Object -ExpandProperty Name) -join ", "
+            throw "latest.json menunjuk '$nama' tetapi berkas itu tidak ada di dist-aset (isi: $isi)"
+          }
+
+          $sigPath = "$path.sig"
+          if (-not (Test-Path $sigPath)) { throw "Tanda tangan $nama.sig tidak ada di dist-aset" }
+          if ($manifest.platforms.'windows-x86_64'.signature -ne (Get-Content $sigPath -Raw).Trim()) {
+            throw "Signature di latest.json tidak sama dengan isi $nama.sig"
+          }
+
+          $shaPath = "$path.sha256"
+          if (-not (Test-Path $shaPath)) { throw "Checksum $nama.sha256 tidak ada di dist-aset" }
+          $expected = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+          if ($expected -ne $actual) { throw "SHA256 $nama tidak cocok: di manifest $expected, hasil hitung $actual" }
+
+          Write-Host "Verifikasi lolos: latest.json -> $nama (sha256 $actual, tanda tangan cocok)"
+
       - name: Simpan artifact
         uses: actions/upload-artifact@v4
         with:
           name: larasan-windows-x64
           if-no-files-found: error
           retention-days: 30
-          path: |
-            dist-aset/*
-            src-tauri/target/x86_64-pc-windows-msvc/release/larasan.exe
+          path: dist-aset/*
 
-      - name: Lampirkan ke GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: Larasan ${{ steps.versi.outputs.version }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            dist-aset/Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe
-            dist-aset/Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe.sha256
-            dist-aset/latest.json
-
-      - name: Ringkasan
+      - name: Ringkasan build
         shell: pwsh
         run: |
           @"
           ### Installer Windows
           - Aset: ``Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe``
+          - Tanda tangan updater: ``Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe.sig``
           - Checksum: ``Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe.sha256``
-          - Release: ${{ startsWith(github.ref, 'refs/tags/v') && 'dilampirkan ke rilis tag ini' || 'hanya artifact (bukan push tag)' }}
+          - Release: dilampirkan oleh job publish bila ref adalah tag v*
           "@ >> $env:GITHUB_STEP_SUMMARY
+
+  publish:
+    name: Lampirkan aset ke GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: larasan-windows-x64
+          path: dist
+
+      - name: Cek aset sebelum unggah
+        run: |
+          set -euo pipefail
+          v="${{ needs.build.outputs.version }}"
+          ls -l dist
+          for f in "Larasan_${v}_x64-setup.exe" "Larasan_${v}_x64-setup.exe.sig" "Larasan_${v}_x64-setup.exe.sha256" "latest.json"; do
+            test -f "dist/$f" || { echo "::error::Aset $f tidak ada di artifact"; exit 1; }
+          done
+          echo "Semua aset yang dirujuk latest.json ada di artifact."
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Larasan ${{ needs.build.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/Larasan_${{ needs.build.outputs.version }}_x64-setup.exe
+            dist/Larasan_${{ needs.build.outputs.version }}_x64-setup.exe.sig
+            dist/Larasan_${{ needs.build.outputs.version }}_x64-setup.exe.sha256
+            dist/latest.json
