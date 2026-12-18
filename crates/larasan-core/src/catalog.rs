@@ -155,7 +155,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             None,
-            "Paket embeddable resmi python.org.",
+            "Official python.org embeddable package. It has no pip, so packages cannot be installed until pip is added to it.",
         ),
         template(
             "composer",

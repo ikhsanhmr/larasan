@@ -61,6 +61,30 @@ pub fn default_profiles() -> Vec<Profile> {
     vec![
         Profile::new(
             "Web klasik",
+            "Apache, PHP and MariaDB",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        )
+        .with_web_server("apache")
+        .with_php(DEFAULT_PHP_BRANCH),
+        Profile::new(
+            "Web modern",
+            "Nginx and PHP",
+            vec!["nginx".into(), "php".into()],
+        )
+        .with_web_server("nginx")
+        .with_php(DEFAULT_PHP_BRANCH),
+        Profile::new("Minimal", "MariaDB only", vec!["mysql".into()]),
+    ]
+}
+
+/// Profil bawaan versi sebelumnya, apa adanya.
+///
+/// Dipakai migrasi: hanya profil yang isinya masih persis seperti bawaan lama
+/// yang diganti. Profil yang sudah disunting pengguna tidak disentuh.
+fn profil_bawaan_lama() -> Vec<Profile> {
+    vec![
+        Profile::new(
+            "Web klasik",
             "Apache, PHP, MySQL",
             vec!["apache".into(), "php".into(), "mysql".into()],
         )
@@ -87,6 +111,35 @@ pub fn default_profiles() -> Vec<Profile> {
         .with_web_server("nginx"),
         Profile::new("Minimal", "MySQL saja", vec!["mysql".into()]),
     ]
+}
+
+/// Mengganti profil bawaan lama dengan yang sekarang, tanpa menyentuh profil
+/// yang sudah disunting pengguna.
+///
+/// Profil yang tidak ada lagi di daftar bawaan (Node, Python) dihapus hanya
+/// kalau isinya masih persis bawaan lama: keduanya menyebut layanan yang tidak
+/// pernah bisa dinyalakan Larasan, jadi membiarkannya berarti pengguna terus
+/// melihat "not installed" untuk komponen yang sudah dia pasang.
+pub fn segarkan_profil_bawaan(profiles: &mut std::collections::BTreeMap<String, Profile>) {
+    for lama in profil_bawaan_lama() {
+        let Some(ada) = profiles.get(&lama.name) else {
+            continue;
+        };
+        if *ada != lama {
+            continue;
+        }
+        match default_profiles()
+            .into_iter()
+            .find(|baru| baru.name == lama.name)
+        {
+            Some(baru) => {
+                profiles.insert(baru.name.clone(), baru);
+            }
+            None => {
+                profiles.remove(&lama.name);
+            }
+        }
+    }
 }
 
 pub fn validate_profile(profile: &Profile) -> Result<()> {
@@ -212,6 +265,82 @@ mod tests {
 }
 
 #[cfg(test)]
+mod tes_profil_bawaan {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn peta(profiles: Vec<Profile>) -> BTreeMap<String, Profile> {
+        profiles
+            .into_iter()
+            .map(|profile| (profile.name.clone(), profile))
+            .collect()
+    }
+
+    #[test]
+    fn profil_bawaan_tidak_lagi_menyebut_node_atau_python() {
+        let bawaan = default_profiles();
+        assert!(
+            !bawaan
+                .iter()
+                .any(|profile| profile.name == "Node" || profile.name == "Python"),
+            "profil bawaan tidak boleh menyebut layanan yang tidak bisa dinyalakan"
+        );
+        for profile in &bawaan {
+            assert!(
+                !profile
+                    .services
+                    .iter()
+                    .any(|id| id == "node" || id == "python"),
+                "{} masih menyebut node/python: {:?}",
+                profile.name,
+                profile.services
+            );
+        }
+        // Deskripsi berbahasa Inggris, seperti sisa UI.
+        for profile in &bawaan {
+            for kata in ["sebagai", "saja"] {
+                assert!(
+                    !profile.description.contains(kata),
+                    "deskripsi {} masih berbahasa Indonesia: {}",
+                    profile.name,
+                    profile.description
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn migrasi_menghapus_profil_bawaan_lama_tapi_tidak_menyentuh_profil_pengguna() {
+        let mut profiles = peta(profil_bawaan_lama());
+        // Pengguna menyunting satu profil: isinya berbeda dari bawaan lama.
+        let mut suntingan = profiles.get("Minimal").cloned().expect("Minimal");
+        suntingan.description = "MariaDB saja, punya saya".to_string();
+        profiles.insert(suntingan.name.clone(), suntingan);
+
+        segarkan_profil_bawaan(&mut profiles);
+
+        assert!(
+            !profiles.contains_key("Node") && !profiles.contains_key("Python"),
+            "profil bawaan lama yang menyebut node/python harus hilang"
+        );
+        assert_eq!(
+            profiles
+                .get("Web klasik")
+                .map(|profile| profile.description.as_str()),
+            Some("Apache, PHP and MariaDB"),
+            "deskripsi bawaan harus disegarkan"
+        );
+        assert_eq!(
+            profiles
+                .get("Minimal")
+                .map(|profile| profile.description.as_str()),
+            Some("MariaDB saja, punya saya"),
+            "profil yang disunting pengguna tidak boleh diubah"
+        );
+    }
+}
+
+#[cfg(test)]
 mod temuan_review {
     use super::*;
 
@@ -240,14 +369,18 @@ mod temuan_review {
     }
 
     #[test]
-    fn profil_node_dan_python_memakai_nginx_tanpa_php() {
+    fn profil_node_dan_python_sudah_tidak_ada_lagi() {
+        // Node dan Python dipakai lewat Procfile, bukan sebagai layanan, jadi
+        // profil bawaannya dihapus: menyebut layanan yang tidak pernah bisa
+        // dinyalakan hanya membuat pengguna melihat "not installed" untuk
+        // komponen yang sudah dia pasang.
         for name in ["Node", "Python"] {
-            let profile = default_profiles()
-                .into_iter()
-                .find(|profile| profile.name == name)
-                .expect(name);
-            assert_eq!(profile.web_server.as_deref(), Some("nginx"), "{name}");
-            assert!(profile.php_version.is_none(), "{name}");
+            assert!(
+                !default_profiles()
+                    .iter()
+                    .any(|profile| profile.name == name),
+                "profil {name} tidak boleh ada lagi di daftar bawaan"
+            );
         }
     }
 

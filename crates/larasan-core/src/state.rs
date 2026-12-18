@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::profiles::{default_profiles, Profile};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// `#[serde(default)]` di tingkat struct: payload parsial dari webview (mis.
 /// hanya `theme`) tetap sah, dan field yang tidak dikirim memakai nilai bawaan
@@ -302,6 +302,7 @@ impl State {
         while self.schema_version < SCHEMA_VERSION {
             match self.schema_version {
                 0 => self.migrate_v0_to_v1(),
+                1 => self.migrate_v1_to_v2(),
                 lain => {
                     return Err(Error::config(format!(
                         "there is no migration from state schema {lain}"
@@ -331,6 +332,14 @@ impl State {
             self.settings.tld = "test".to_string();
         }
         self.schema_version = 1;
+    }
+
+    /// Schema 2: profil bawaan diperbarui. Profil Node dan Python dihapus
+    /// karena menyebut layanan yang tidak pernah bisa dinyalakan, dan deskripsi
+    /// profil bawaan diseragamkan ke bahasa Inggris seperti sisa UI.
+    fn migrate_v1_to_v2(&mut self) {
+        crate::profiles::segarkan_profil_bawaan(&mut self.profiles);
+        self.schema_version = 2;
     }
 
     /// TLD yang tidak sah tidak boleh membuat aplikasi tidak bisa dibuka.
