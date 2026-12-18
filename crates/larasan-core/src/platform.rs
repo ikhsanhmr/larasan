@@ -3,7 +3,7 @@
 //! Semua pemanggilan Windows diisolasi di sini supaya sisa kode tetap bisa
 //! dites di Linux (CI menjalankan tes yang sama di Ubuntu dan Windows).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::error::{Error, Result};
@@ -159,21 +159,46 @@ pub fn default_hosts_path() -> PathBuf {
 
 /// Hanya http dan https yang boleh dibuka. Tanpa ini, `file://` atau path
 /// UNC bisa dipakai untuk membuka apa pun lewat perintah yang sama.
+///
+/// Host dengan userinfo (`https://user@host/`) ditolak karena bagian sebelum
+/// `@` bisa menyamar sebagai host lain, dan karakter kontrol ditolak karena
+/// bisa memotong teks perintah di tengah jalan.
 pub fn validate_url(url: &str) -> Result<()> {
-    let lowered = url.trim().to_ascii_lowercase();
-    if lowered.starts_with("http://") || lowered.starts_with("https://") {
-        if url
-            .chars()
-            .any(|c| c.is_whitespace() || c == '"' || c == '\'')
-        {
-            return Err(Error::config(format!("invalid URL: {url}")));
-        }
-        Ok(())
-    } else {
-        Err(Error::config(format!(
-            "only http and https URLs can be opened, got: {url}"
-        )))
+    let trimmed = url.trim();
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\''))
+    {
+        return Err(Error::config(format!("invalid URL: {url}")));
     }
+    let lowered = trimmed.to_ascii_lowercase();
+    let scheme_len = if lowered.starts_with("https://") {
+        "https://".len()
+    } else if lowered.starts_with("http://") {
+        "http://".len()
+    } else {
+        return Err(Error::config(format!(
+            "only http and https URLs can be opened, got: {url}"
+        )));
+    };
+    let rest = &trimmed[scheme_len..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return Err(Error::config(format!("URL has no host: {url}")));
+    }
+    if authority.contains('@') {
+        return Err(Error::config(format!(
+            "URL must not contain userinfo: {url}"
+        )));
+    }
+    if authority
+        .chars()
+        .any(|c| matches!(c, '"' | '\'' | '\\' | '<' | '>'))
+    {
+        return Err(Error::config(format!("invalid URL: {url}")));
+    }
+    Ok(())
 }
 
 /// Membuka URL di browser default.
@@ -181,8 +206,10 @@ pub fn open_url(url: &str) -> Result<()> {
     validate_url(url)?;
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", ""]).arg(url);
+        // Tanpa `cmd /C start`: perantara shell akan menafsirkan ulang teks
+        // URL, jadi `&` di query string berubah menjadi pemisah perintah.
+        let mut cmd = Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler"]).arg(url);
         hide_console(&mut cmd);
         cmd.spawn()
             .map_err(|e| Error::process(format!("could not open {url}: {e}")))?;
@@ -199,14 +226,53 @@ pub fn open_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Karakter yang ditafsirkan `cmd.exe` sebagai pemisah perintah, ekspansi
+/// variabel, atau pengutip. Teks yang memuat salah satunya tidak pernah
+/// diserahkan ke baris perintah.
+fn is_shell_meta(c: char) -> bool {
+    c.is_control() || matches!(c, '&' | '|' | '>' | '<' | '^' | '%' | '"')
+}
+
+/// Memeriksa folder sebelum dibuka di terminal.
+///
+/// Folder datang dari webview, jadi teksnya tidak boleh langsung ditempel ke
+/// baris perintah: folder bernama `C:\a&calc.exe` akan menjalankan perintah
+/// lain kalau `cd /d` menerima teks mentah. Di sini folder harus benar-benar
+/// ada, benar-benar direktori, dan bebas karakter shell.
+pub fn validate_terminal_dir(dir: &Path) -> Result<PathBuf> {
+    let meta = std::fs::metadata(dir).map_err(|err| {
+        Error::config(format!(
+            "cannot open a terminal in {}: {err}",
+            dir.display()
+        ))
+    })?;
+    if !meta.is_dir() {
+        return Err(Error::config(format!(
+            "cannot open a terminal in {}: it is not a directory",
+            dir.display()
+        )));
+    }
+    let text = dir.to_string_lossy().to_string();
+    if let Some(bad) = text.chars().find(|c| is_shell_meta(*c)) {
+        return Err(Error::config(format!(
+            "refusing to open a terminal in a path that contains {bad:?}"
+        )));
+    }
+    Ok(PathBuf::from(text))
+}
+
 /// Membuka terminal di folder tertentu.
-pub fn open_terminal(dir: &std::path::Path) -> Result<()> {
+pub fn open_terminal(dir: &Path) -> Result<()> {
+    let dir = validate_terminal_dir(dir)?;
     let text = dir.to_string_lossy().to_string();
     #[cfg(windows)]
     {
+        // Path sudah diperiksa di atas, dan tiap bagian perintah dikirim
+        // sebagai argumen sendiri, jadi tidak ada teks bebas yang ikut
+        // ditafsirkan cmd.
         let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", "cmd.exe", "/K"])
-            .arg(format!("cd /d {text}"));
+        cmd.args(["/C", "start", "", "cmd.exe", "/K", "cd", "/d"])
+            .arg(&text);
         hide_console(&mut cmd);
         cmd.spawn()
             .map_err(|e| Error::process(format!("could not open a terminal in {text}: {e}")))?;
@@ -272,5 +338,75 @@ mod tests {
     #[test]
     fn hosts_path_tidak_kosong() {
         assert!(!default_hosts_path().as_os_str().is_empty());
+    }
+
+    #[test]
+    fn url_hanya_http_dan_https() {
+        assert!(validate_url("https://larasan.test/x").is_ok());
+        assert!(validate_url("http://localhost:8080/?a=1&b=2").is_ok());
+        for bad in [
+            "file:///C:/Windows/system32/calc.exe",
+            "javascript:alert(1)",
+            "ftp://example.test/x",
+            "not a url",
+            "//example.test/x",
+        ] {
+            assert!(validate_url(bad).is_err(), "{bad:?} harus ditolak");
+        }
+    }
+
+    #[test]
+    fn url_menolak_userinfo() {
+        assert!(validate_url("https://user:secret@example.test/x").is_err());
+        assert!(validate_url("https://user@example.test/x").is_err());
+        assert!(validate_url("http://@example.test/x").is_err());
+    }
+
+    #[test]
+    fn url_menolak_karakter_kontrol_dan_host_kosong() {
+        assert!(validate_url("http://example.test/a\u{7}b").is_err());
+        assert!(validate_url("http://example.test/a\rb").is_err());
+        assert!(validate_url("http:///tanpa-host").is_err());
+        assert!(validate_url("https://").is_err());
+    }
+
+    #[test]
+    fn terminal_menolak_folder_yang_tidak_ada() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("tidak-ada");
+        assert!(validate_terminal_dir(&missing).is_err());
+        assert!(open_terminal(&missing).is_err());
+    }
+
+    #[test]
+    fn terminal_menolak_berkas_biasa() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("berkas.txt");
+        std::fs::write(&file, b"x").expect("tulis");
+        assert!(validate_terminal_dir(&file).is_err());
+        assert!(open_terminal(&file).is_err());
+    }
+
+    #[test]
+    fn terminal_menolak_nama_berisi_karakter_shell() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["a&calc.exe", "a|b", "a>b", "a<b", "a^b", "a%PATH%"] {
+            let sub = dir.path().join(name);
+            std::fs::create_dir_all(&sub).expect("mkdir");
+            assert!(
+                validate_terminal_dir(&sub).is_err(),
+                "{name:?} harus ditolak"
+            );
+            assert!(open_terminal(&sub).is_err(), "{name:?} harus ditolak");
+        }
+    }
+
+    #[test]
+    fn terminal_menerima_folder_biasa() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sub = dir.path().join("proyek");
+        std::fs::create_dir_all(&sub).expect("mkdir");
+        let checked = validate_terminal_dir(&sub).expect("folder sah");
+        assert!(checked.is_dir());
     }
 }

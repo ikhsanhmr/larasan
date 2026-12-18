@@ -12,6 +12,7 @@
 //! - archive.mariadb.org: `sha256sums.txt` di folder versi.
 
 use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -84,8 +85,35 @@ pub fn parse_apache_index(html: &str) -> Result<String> {
     let (_, path) = best.ok_or_else(|| {
         Error::config("the Apache Lounge page did not list any Win64 httpd archive")
     })?;
-    if path.starts_with("http") {
-        return Ok(path);
+    apache_download_url(&path)
+}
+
+/// Menyusun URL unduhan Apache dari path tautan di halaman Apache Lounge.
+///
+/// Halaman itu boleh menautkan path relatif (`/download/VS18/binaries/...`)
+/// atau URL absolut. URL absolut hanya diterima kalau https dan hostnya
+/// apachelounge.com; tautan ke host lain atau http biasa ditolak, supaya
+/// halaman yang disusupi tidak bisa mengarahkan unduhan beserta checksumnya
+/// ke server lain.
+fn apache_download_url(path: &str) -> Result<String> {
+    let lowered = path.to_ascii_lowercase();
+    if lowered.starts_with("https://") {
+        let rest = &path["https://".len()..];
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let host = &rest[..end];
+        if host.eq_ignore_ascii_case("apachelounge.com")
+            || host.eq_ignore_ascii_case("www.apachelounge.com")
+        {
+            return Ok(path.to_string());
+        }
+        return Err(Error::config(format!(
+            "the Apache Lounge page pointed at another host, so the download was refused: {path}"
+        )));
+    }
+    if lowered.contains("://") || lowered.starts_with("//") || lowered.starts_with("\\\\") {
+        return Err(Error::config(format!(
+            "the Apache Lounge page pointed at a URL that is not https on apachelounge.com: {path}"
+        )));
     }
     Ok(format!("{APACHE_BINARIES_BASE}{path}"))
 }
@@ -150,6 +178,12 @@ pub fn parse_php_manifest(json: &str, branch: &str) -> Result<PhpBuild> {
         .and_then(|value| value.as_str())
         .ok_or_else(|| Error::config("releases.json entry has no version"))?
         .to_string();
+    if !is_safe_version(&version) {
+        return Err(Error::config(format!(
+            "releases.json lists PHP {branch} with version {version:?}, which is not a dotted number \
+             such as 8.4.29; the manifest was refused because that value becomes a folder name"
+        )));
+    }
 
     let mut candidates: Vec<&serde_json::Value> = Vec::new();
     if let Some(map) = entry.as_object() {
@@ -168,6 +202,11 @@ pub fn parse_php_manifest(json: &str, branch: &str) -> Result<PhpBuild> {
         .and_then(|value| value.as_str())
         .ok_or_else(|| Error::config("releases.json zip entry has no path"))?
         .to_string();
+    if !is_plain_file_name(&file) {
+        return Err(Error::config(format!(
+            "releases.json lists PHP {branch} with an archive name that is not a plain file name: {file:?}"
+        )));
+    }
     let sha256 = chosen
         .get("sha256")
         .and_then(|value| value.as_str())
@@ -268,6 +307,76 @@ pub fn items(
             strip_prefix: Some(format!("mariadb-{mariadb_version}-winx64")),
         },
     ]
+}
+
+/// Versi yang boleh dipakai sebagai nama folder komponen: angka bertitik
+/// dengan 2 sampai 4 bagian (`8.4`, `8.4.29`, `10.11.6.1`).
+///
+/// Nilai dari manifes dipakai apa adanya untuk membentuk path direktori
+/// komponen, jadi nilai seperti `../../evil` bisa keluar dari folder
+/// `bin/php`. Yang tidak cocok pola ini menolak seluruh manifes.
+pub fn is_safe_version(version: &str) -> bool {
+    let mut parts = 0usize;
+    for part in version.split('.') {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        parts += 1;
+    }
+    (2..=4).contains(&parts)
+}
+
+/// Nama berkas unduhan harus nama berkas biasa: tanpa pemisah path, tanpa
+/// `..`, dan berekstensi `.zip`.
+fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.ends_with(".zip")
+        && !name.contains(['/', '\\'])
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
+}
+
+/// Memeriksa folder PHP yang sudah terpasang di sistem sebelum dipakai.
+///
+/// Folder ini datang dari webview (`setup_use_system_php`), jadi isinya tidak
+/// boleh dipercaya begitu saja. Yang diperiksa: foldernya benar-benar ada dan
+/// berupa direktori, memuat `php.exe` dan `php-cgi.exe` yang dijalankan
+/// engine, dan berada di luar folder aplikasi supaya berkas hasil unduhan di
+/// dalam folder aplikasi tidak bisa disuruh jalan sebagai PHP.
+///
+/// Pemanggil mendapat path yang sudah dinormalkan, siap disimpan ke
+/// `Settings::system_php_dir`.
+pub fn validate_system_php_dir(dir: &Path, app_root: &Path) -> Result<PathBuf> {
+    let canonical = std::fs::canonicalize(dir).map_err(|err| {
+        Error::config(format!(
+            "PHP folder {} cannot be used: {err}",
+            dir.display()
+        ))
+    })?;
+    if !canonical.is_dir() {
+        return Err(Error::config(format!(
+            "PHP folder {} is not a directory",
+            canonical.display()
+        )));
+    }
+    for program in ["php", "php-cgi"] {
+        let exe = canonical.join(crate::platform::exe_name(program));
+        if !exe.is_file() {
+            return Err(Error::config(format!(
+                "PHP folder {} does not contain {}",
+                canonical.display(),
+                crate::platform::exe_name(program)
+            )));
+        }
+    }
+    let root = std::fs::canonicalize(app_root).unwrap_or_else(|_| app_root.to_path_buf());
+    if canonical.starts_with(&root) {
+        return Err(Error::config(format!(
+            "PHP folder {} is inside the Larasan folder, which is not allowed",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
 }
 
 /// Cari binary di PATH. Dipakai untuk menawarkan PHP yang sudah terpasang.
@@ -391,6 +500,145 @@ mod tests {
         assert!(found.is_some());
         assert!(find_in_path("php.exe", "C:\\kosong").is_none());
         let _ = std::fs::remove_file(&file);
+    }
+
+    fn manifes_php_dengan_versi(version: &str) -> String {
+        serde_json::json!({
+            "8.4": {
+                "version": version,
+                "nts-vs17-x64": {
+                    "zip": {
+                        "path": "php-8.4.29-nts-Win32-vs17-x64.zip",
+                        "sha256": "ed349675f2a8d34dd19867285465ee594e24157c4969c1fe7538366892f0eaa6",
+                    }
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn php_manifest_menolak_versi_bukan_angka_bertitik() {
+        for bad in [
+            "../../evil",
+            "8.4.29/../..",
+            "..\\..\\evil",
+            "v8.4.29",
+            "8..29",
+            "8.4.29-nts",
+            "8.4.29 ",
+            "",
+            "8",
+            "8.4.29.1.2",
+            "8.4.29\n",
+        ] {
+            let json = manifes_php_dengan_versi(bad);
+            assert!(
+                parse_php_manifest(&json, "8.4").is_err(),
+                "versi {bad:?} harus ditolak"
+            );
+        }
+    }
+
+    #[test]
+    fn php_manifest_menerima_versi_angka_bertitik() {
+        for good in ["8.4.29", "8.4", "10.11.6.1"] {
+            let json = manifes_php_dengan_versi(good);
+            let build = parse_php_manifest(&json, "8.4").expect("versi sah");
+            assert_eq!(build.version, good);
+        }
+    }
+
+    #[test]
+    fn php_manifest_menolak_nama_berkas_berisi_path() {
+        let json = serde_json::json!({
+            "8.4": {
+                "version": "8.4.29",
+                "nts-vs17-x64": {
+                    "zip": {
+                        "path": "../../evil/php.zip",
+                        "sha256": "ed349675f2a8d34dd19867285465ee594e24157c4969c1fe7538366892f0eaa6",
+                    }
+                }
+            }
+        })
+        .to_string();
+        assert!(parse_php_manifest(&json, "8.4").is_err());
+    }
+
+    #[test]
+    fn apache_index_menolak_url_absolut_host_lain() {
+        for html in [
+            r#"<a href="https://evil.test/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip">a</a>"#,
+            r#"<a href="https://www.apachelounge.com.evil.test/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip">a</a>"#,
+            r#"<a href="http://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip">a</a>"#,
+            r#"<a href="//evil.test/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip">a</a>"#,
+        ] {
+            assert!(parse_apache_index(html).is_err(), "{html} harus ditolak");
+        }
+    }
+
+    #[test]
+    fn apache_index_menerima_url_absolut_apachelounge() {
+        let html = r#"<a href="https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip">a</a>"#;
+        assert_eq!(
+            parse_apache_index(html).expect("url"),
+            "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
+        );
+    }
+
+    fn folder_php_dengan_exe(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).expect("mkdir");
+        for name in ["php", "php-cgi"] {
+            std::fs::write(dir.join(crate::platform::exe_name(name)), b"stub").expect("tulis");
+        }
+    }
+
+    #[test]
+    fn folder_php_sistem_yang_sah_diterima() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = dir.path().join("larasan");
+        let php = dir.path().join("php83");
+        std::fs::create_dir_all(&app).expect("mkdir");
+        folder_php_dengan_exe(&php);
+        let checked = validate_system_php_dir(&php, &app).expect("folder php sah");
+        assert!(checked.is_dir());
+    }
+
+    #[test]
+    fn folder_php_sistem_tanpa_php_exe_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = dir.path().join("larasan");
+        let php = dir.path().join("php83");
+        std::fs::create_dir_all(&app).expect("mkdir");
+        std::fs::create_dir_all(&php).expect("mkdir");
+        assert!(validate_system_php_dir(&php, &app).is_err());
+        std::fs::write(php.join(crate::platform::exe_name("php")), b"stub").expect("tulis");
+        assert!(
+            validate_system_php_dir(&php, &app).is_err(),
+            "folder tanpa php-cgi.exe harus ditolak"
+        );
+    }
+
+    #[test]
+    fn folder_php_sistem_di_dalam_folder_aplikasi_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = dir.path().join("larasan");
+        let php = app.join("bin").join("php").join("8.4.29");
+        folder_php_dengan_exe(&php);
+        assert!(validate_system_php_dir(&php, &app).is_err());
+        assert!(validate_system_php_dir(&app, &app).is_err());
+    }
+
+    #[test]
+    fn folder_php_sistem_yang_tidak_ada_atau_berkas_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = dir.path().join("larasan");
+        std::fs::create_dir_all(&app).expect("mkdir");
+        assert!(validate_system_php_dir(&dir.path().join("hilang"), &app).is_err());
+        let file = dir.path().join("php.txt");
+        std::fs::write(&file, b"x").expect("tulis");
+        assert!(validate_system_php_dir(&file, &app).is_err());
     }
 }
 

@@ -10,7 +10,10 @@ use crate::paths::Layout;
 pub fn parse_version(text: &str) -> Vec<u64> {
     text.split(|c: char| !c.is_ascii_digit())
         .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u64>().ok())
+        // Komponen yang lebih besar dari u64 tetap dihitung sebagai yang
+        // terbesar, bukan dibuang. Membuangnya membuat 1.99999999999999999999
+        // terbaca sebagai [1] dan kalah dari 1.5.
+        .map(|part| part.parse::<u64>().unwrap_or(u64::MAX))
         .collect()
 }
 
@@ -121,5 +124,52 @@ mod tests {
 
         let versions = installed_versions(&layout, "php").expect("list");
         assert_eq!(versions, vec!["8.3.14".to_string()]);
+    }
+
+    #[test]
+    fn versi_nol_sepuluh_lebih_baru_dari_nol_sembilan() {
+        assert_eq!(compare_versions("0.10", "0.9"), Ordering::Greater);
+        assert_eq!(compare_versions("0.9", "0.10"), Ordering::Less);
+        let mut versions = vec!["0.10".to_string(), "0.9".to_string()];
+        sort_versions(&mut versions);
+        assert_eq!(versions, vec!["0.9".to_string(), "0.10".to_string()]);
+    }
+
+    #[test]
+    fn versi_dua_empat_tujuh_puluh_dua_lebih_baru_dari_dua_empat_sembilan() {
+        assert_eq!(compare_versions("2.4.9", "2.4.72"), Ordering::Less);
+        assert_eq!(compare_versions("2.4.72", "2.4.9"), Ordering::Greater);
+        let mut versions = vec!["2.4.9".to_string(), "2.4.72".to_string()];
+        sort_versions(&mut versions);
+        assert_eq!(resolve_active(&versions, None), Some("2.4.72"));
+    }
+
+    #[test]
+    fn versi_terpasang_diurutkan_numerik() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        for version in ["2.4.72", "2.4.9", "2.4.10"] {
+            std::fs::create_dir_all(layout.component_version_dir("apache", version))
+                .expect("mkdir");
+        }
+        let versions = installed_versions(&layout, "apache").expect("list");
+        assert_eq!(
+            versions,
+            vec![
+                "2.4.9".to_string(),
+                "2.4.10".to_string(),
+                "2.4.72".to_string()
+            ]
+        );
+        assert_eq!(resolve_active(&versions, None), Some("2.4.72"));
+    }
+
+    #[test]
+    fn komponen_versi_sangat_besar_tidak_hilang() {
+        assert_eq!(
+            compare_versions("1.99999999999999999999", "1.5"),
+            Ordering::Greater
+        );
+        assert_eq!(parse_version("1.99999999999999999999").len(), 2);
     }
 }
