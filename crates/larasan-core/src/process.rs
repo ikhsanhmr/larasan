@@ -197,6 +197,14 @@ impl ServiceManager {
         let dir = self.layout.logs();
         std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         let path = self.log_path(id);
+        // Rotasi sederhana: satu generasi, supaya folder portable tidak
+        // membengkak tanpa batas.
+        const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+        if std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0) > MAX_LOG_BYTES {
+            let rotated = path.with_extension("log.1");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(&path, &rotated);
+        }
         OpenOptions::new()
             .create(true)
             .append(true)

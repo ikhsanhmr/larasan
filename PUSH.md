@@ -18,11 +18,11 @@ Kalau `git` meminta login, ikuti prompt-nya (browser atau token). Skrip ini tida
 2. Untuk membuat installer, buat tag versi lalu dorong tag itu:
 
    ```powershell
-   git tag v0.1.2
-   git push origin v0.1.2
+   git tag v0.1.3
+   git push origin v0.1.3
    ```
 
-   Tag `v*` memicu workflow **Build installer Windows**, yang membangun installer NSIS di runner Windows, menyimpannya sebagai artifact `larasan-windows-x64`, lalu melampirkan dua berkas ke GitHub Release: `Larasan_0.1.2_x64-setup.exe` dan `Larasan_0.1.2_x64-setup.exe.sha256`. Halaman `releases/latest` di README akan menunjuk ke rilis ini.
+   Tag `v*` memicu workflow **Build installer Windows**, yang membangun installer NSIS di runner Windows, menyimpannya sebagai artifact `larasan-windows-x64`, lalu melampirkan dua berkas ke GitHub Release: `Larasan_0.1.3_x64-setup.exe` dan `Larasan_0.1.3_x64-setup.exe.sha256`. Halaman `releases/latest` di README akan menunjuk ke rilis ini.
 3. Tanpa tag, workflow tetap bisa dijalankan manual dari tab Actions (**Run workflow**). Hasilnya hanya artifact, tidak ada rilis.
 
 Syarat nama aset: versi di `src-tauri/tauri.conf.json` dan `Cargo.toml` harus sama dengan angka di tag. Kalau berbeda, workflow tetap jalan tetapi menulis peringatan di ringkasan.

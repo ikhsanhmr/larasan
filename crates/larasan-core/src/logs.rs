@@ -15,10 +15,14 @@ pub fn tail(path: &Path, max_lines: usize) -> Result<Vec<String>> {
     }
 
     let chunk_size: u64 = 8 * 1024;
+    // Batas keras: berkas tanpa newline (log biner atau satu baris raksasa)
+    // tidak boleh menarik seluruh isi ke memori.
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
     let mut position = size;
     let mut collected: Vec<u8> = Vec::new();
+    let mut newlines = 0usize;
 
-    while position > 0 && count_newlines(&collected) <= max_lines {
+    while position > 0 && newlines <= max_lines && (collected.len() as u64) < MAX_BYTES {
         let read_size = chunk_size.min(position);
         position -= read_size;
         file.seek(SeekFrom::Start(position))
@@ -26,9 +30,11 @@ pub fn tail(path: &Path, max_lines: usize) -> Result<Vec<String>> {
         let mut buffer = vec![0u8; read_size as usize];
         let read = file.read(&mut buffer).map_err(|e| Error::io(path, e))?;
         buffer.truncate(read);
-        let mut combined = buffer;
-        combined.extend_from_slice(&collected);
-        collected = combined;
+        newlines += count_newlines(&buffer);
+        // Blok baru ditambahkan di depan, lalu digabung sekali per blok
+        // (bukan penyalinan kuadratik dari seluruh buffer).
+        buffer.extend_from_slice(&collected);
+        collected = buffer;
     }
 
     let text = String::from_utf8_lossy(&collected).to_string();

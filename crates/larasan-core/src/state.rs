@@ -124,10 +124,30 @@ impl State {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| Error::config(format!("state could not be serialized: {e}")))?;
         let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, text.as_bytes()).map_err(|e| Error::io(&temp, e))?;
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&temp, e))?;
+            file.write_all(text.as_bytes())
+                .map_err(|e| Error::io(&temp, e))?;
+            // Tanpa sync_all, isi berkas bisa kosong walau namanya sudah
+            // berganti ketika listrik mati di tengah rename.
+            file.sync_all().map_err(|e| Error::io(&temp, e))?;
+        }
         if path.exists() {
             let backup = path.with_extension("json.bak");
-            let _ = std::fs::copy(path, &backup);
+            let older = path.with_extension("json.bak2");
+            // Cadangan lama digeser dulu, dan hanya ditulis kalau isinya
+            // memang JSON yang sah.
+            if backup.exists() {
+                let _ = std::fs::copy(&backup, &older);
+            }
+            let readable = std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<State>(&text).ok())
+                .is_some();
+            if readable {
+                let _ = std::fs::copy(path, &backup);
+            }
         }
         std::fs::rename(&temp, path).map_err(|e| Error::io(path, e))?;
         Ok(())

@@ -31,13 +31,13 @@ Workflow menulis `latest.json` dari tanda tangan artefak dan mengunggahnya bersa
 
 ```json
 {
-  "version": "0.1.2",
-  "notes": "Larasan 0.1.2",
+  "version": "0.1.3",
+  "notes": "Larasan 0.1.3",
   "pub_date": "2026-12-18T00:00:00Z",
   "platforms": {
     "windows-x86_64": {
       "signature": "<isi berkas .sig>",
-      "url": "https://github.com/ikhsanhmr/larasan/releases/download/v0.1.2/Larasan_0.1.2_x64-setup.exe"
+      "url": "https://github.com/ikhsanhmr/larasan/releases/download/v0.1.3/Larasan_0.1.3_x64-setup.exe"
     }
   }
 }
@@ -74,7 +74,7 @@ Kalau repo tetap privat tetapi memakai repo rilis terpisah, ganti `endpoints` ke
 ## Alur merilis versi baru
 
 1. Ubah versi di `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `Cargo.toml`, dan `ui/package.json`. Semuanya harus sama.
-2. Commit, lalu `git tag v0.1.2` dan `git push origin v0.1.2`.
+2. Commit, lalu `git tag v0.1.3` dan `git push origin v0.1.3`.
 3. Workflow membangun installer, menandatanganinya, menulis `latest.json`, dan melampirkan semuanya ke rilis tag itu.
 4. Aplikasi versi lama akan melihat versi baru pada pemeriksaan berikutnya.
 

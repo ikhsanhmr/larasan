@@ -90,6 +90,9 @@ pub struct Larasan {
     state: State,
     manager: ServiceManager,
     hosts_path: PathBuf,
+    /// Hak Administrator tidak berubah selama proses hidup, dan memeriksanya
+    /// berarti membuat proses `net session` baru. Jadi dihitung sekali.
+    elevated: bool,
 }
 
 impl Larasan {
@@ -107,6 +110,7 @@ impl Larasan {
             state,
             manager,
             hosts_path,
+            elevated: platform::is_elevated(),
         };
         engine.rebuild_specs();
         Ok(engine)
@@ -912,7 +916,7 @@ impl Larasan {
             sites,
             components: self.components(),
             settings: self.state.settings.clone(),
-            elevated: platform::is_elevated(),
+            elevated: self.elevated,
             hosts_path: self.hosts_path.clone(),
             notes,
         }
