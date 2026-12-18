@@ -65,7 +65,10 @@ fn strip_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 /// Kalau `entries` kosong, blok dihapus seluruhnya.
 pub fn apply_block(text: &str, entries: &[(String, String)]) -> String {
     let separator = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mentah: Vec<&str> = text.lines().map(|line| line.trim_end_matches('\r')).collect();
+    let mentah: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
     let mut lines: Vec<String> = strip_lines(&mentah)
         .into_iter()
         .map(|line| line.to_string())
@@ -301,11 +304,10 @@ mod tests {
         std::fs::write(&path, asli).expect("tulis");
 
         assert!(sync_file(&path, &entries()).expect("sync pertama"));
-        assert!(sync_file(
-            &path,
-            &[("127.0.0.1".to_string(), "lain.test".to_string())]
-        )
-        .expect("sync kedua"));
+        assert!(
+            sync_file(&path, &[("127.0.0.1".to_string(), "lain.test".to_string())])
+                .expect("sync kedua")
+        );
 
         let cadangan = std::fs::read_to_string(backup_path(&path)).expect("baca cadangan");
         assert_eq!(
@@ -323,7 +325,13 @@ mod tests {
 
         let mut nama: Vec<String> = std::fs::read_dir(dir.path())
             .expect("baca")
-            .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .to_string()
+            })
             .collect();
         nama.sort();
         assert_eq!(
@@ -342,7 +350,9 @@ mod tests {
         let path = dir.path().join("hosts");
         std::fs::write(&path, "127.0.0.1 localhost\n").expect("tulis");
 
-        let asli = std::fs::metadata(dir.path()).expect("metadata").permissions();
+        let asli = std::fs::metadata(dir.path())
+            .expect("metadata")
+            .permissions();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555))
             .expect("chmod");
         let result = sync_file(&path, &entries());

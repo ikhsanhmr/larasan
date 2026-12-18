@@ -49,9 +49,8 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
 /// diabsolutkan terhadap folder executable.
 pub fn resolve_root(value: Option<PathBuf>, exe_dir: Option<&Path>) -> Result<PathBuf> {
     let Some(path) = value else {
-        let dir = exe_dir.ok_or_else(|| {
-            Error::config("could not determine the application folder")
-        })?;
+        let dir =
+            exe_dir.ok_or_else(|| Error::config("could not determine the application folder"))?;
         return Ok(dir.to_path_buf());
     };
     if path.as_os_str().is_empty() {

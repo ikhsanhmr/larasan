@@ -432,8 +432,8 @@ pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>> {
             }
             continue;
         }
-        let milik_kita = is_app_backup_name(&name)
-            || manifest.entries.iter().any(|entry| entry.file == name);
+        let milik_kita =
+            is_app_backup_name(&name) || manifest.entries.iter().any(|entry| entry.file == name);
         if !milik_kita {
             continue;
         }
@@ -475,6 +475,16 @@ pub struct RestoreCommand {
     pub database: String,
     pub dump: PathBuf,
     pub kind: DumpKind,
+}
+
+/// Hasil restore yang dilaporkan ke UI: berkas yang dipulihkan dan cadangan
+/// pengaman isi lama (kalau berhasil dibuat).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RestoreReport {
+    pub database: String,
+    pub engine: String,
+    pub dump: PathBuf,
+    pub safety_backup: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -532,10 +542,7 @@ pub fn plan_restore(
         )));
     }
     if !kanonik_dump.is_file() {
-        return Err(Error::config(format!(
-            "{} is not a file",
-            dump.display()
-        )));
+        return Err(Error::config(format!("{} is not a file", dump.display())));
     }
     let name = kanonik_dump
         .file_name()
@@ -588,11 +595,7 @@ pub fn mysql_restore(mysql_root: &Path, settings: &Settings, plan: &RestorePlan)
     }
 }
 
-pub fn pg_restore(
-    postgres_root: &Path,
-    settings: &Settings,
-    plan: &RestorePlan,
-) -> RestoreCommand {
+pub fn pg_restore(postgres_root: &Path, settings: &Settings, plan: &RestorePlan) -> RestoreCommand {
     RestoreCommand {
         program: postgres_root
             .join("bin")
@@ -670,10 +673,7 @@ fn begin_restore(layout: &Layout, plan: &RestorePlan) -> Result<()> {
     };
     let text = serde_json::to_string_pretty(&marker)
         .map_err(|e| Error::msg(format!("could not write the restore marker: {e}")))?;
-    crate::paths::write_atomic(
-        &layout.backups().join(RESTORE_MARKER),
-        text.as_bytes(),
-    )
+    crate::paths::write_atomic(&layout.backups().join(RESTORE_MARKER), text.as_bytes())
 }
 
 fn finish_restore(layout: &Layout) -> Result<()> {
@@ -794,8 +794,16 @@ mod tests {
         layout.ensure().expect("ensure");
         let command = mysql_dump(&layout, &Settings::default(), dir.path(), "blog");
         let out = path_dari_args(&command);
-        assert!(out.ends_with(".part"), "dump harus ditulis ke berkas .part: {out}");
-        assert_eq!(command.dest, layout.backups().join(command.dest.file_name().expect("nama")));
+        assert!(
+            out.ends_with(".part"),
+            "dump harus ditulis ke berkas .part: {out}"
+        );
+        assert_eq!(
+            command.dest,
+            layout
+                .backups()
+                .join(command.dest.file_name().expect("nama"))
+        );
         assert!(command
             .dest
             .file_name()
@@ -823,7 +831,10 @@ mod tests {
             matches!(result, Err(Error::Process(_))),
             "dump yang berhenti di tengah pernyataan harus ditolak"
         );
-        assert!(!command.dest.exists(), "dump rusak tidak boleh memakai nama akhir");
+        assert!(
+            !command.dest.exists(),
+            "dump rusak tidak boleh memakai nama akhir"
+        );
         assert!(
             !PathBuf::from(format!("{}.part", command.dest.display())).exists(),
             "berkas .part harus dibersihkan"
@@ -897,5 +908,208 @@ mod tests {
         let removed = prune(dir.path(), 0).expect("prune");
         assert_eq!(removed.len(), 2);
         assert!(terbaru.exists(), "backup terbaru tidak boleh ikut terhapus");
+    }
+    fn siapkan_backup(dir: &Path, nama: &str, kind: DumpKind, database: &str) -> PathBuf {
+        let backups = Layout::new(dir).backups();
+        std::fs::create_dir_all(&backups).expect("mkdir");
+        let path = backups.join(nama);
+        let isi: Vec<u8> = match kind {
+            DumpKind::MySql => b"CREATE TABLE x();\n".to_vec(),
+            DumpKind::Postgres => {
+                let mut buffer = b"PGDMP".to_vec();
+                buffer.resize(1024, 0);
+                buffer
+            }
+        };
+        std::fs::write(&path, isi).expect("tulis");
+        record_backup(&path, kind, database).expect("manifest");
+        path
+    }
+
+    #[test]
+    fn restore_menolak_tanpa_konfirmasi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let dump = siapkan_backup(
+            dir.path(),
+            "mysql-blog-1700000000.sql",
+            DumpKind::MySql,
+            "blog",
+        );
+
+        let hasil = plan_restore(&layout, "mysql", "blog", &dump, false);
+        assert!(
+            matches!(hasil, Err(Error::Config(_))),
+            "restore tanpa konfirmasi harus ditolak: {hasil:?}"
+        );
+    }
+
+    #[test]
+    fn restore_menolak_database_yang_salah() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let dump = siapkan_backup(
+            dir.path(),
+            "mysql-blog-1700000000.sql",
+            DumpKind::MySql,
+            "blog",
+        );
+
+        let pesan = plan_restore(&layout, "mysql", "toko", &dump, true)
+            .expect_err("database yang tidak cocok harus ditolak")
+            .to_string();
+        assert!(
+            pesan.contains("blog"),
+            "pesan harus menyebut database asal: {pesan}"
+        );
+        assert!(
+            pesan.contains("toko"),
+            "pesan harus menyebut database tujuan: {pesan}"
+        );
+    }
+
+    #[test]
+    fn restore_menolak_berkas_di_luar_folder_backup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let luar = dir.path().join("salinan.sql");
+        std::fs::write(&luar, "CREATE TABLE x();\n").expect("tulis");
+
+        let hasil = plan_restore(&layout, "mysql", "blog", &luar, true);
+        assert!(hasil.is_err(), "berkas di luar folder backup harus ditolak");
+    }
+
+    #[test]
+    fn restore_menolak_nama_database_tidak_sah() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let dump = siapkan_backup(
+            dir.path(),
+            "mysql-blog-1700000000.sql",
+            DumpKind::MySql,
+            "blog",
+        );
+
+        let hasil = plan_restore(&layout, "mysql", "blog; DROP TABLE x", &dump, true);
+        assert!(
+            hasil.is_err(),
+            "nama database dengan karakter aneh harus ditolak"
+        );
+        assert!(validate_database("blog_2026").is_ok());
+    }
+
+    #[test]
+    fn restore_menolak_berkas_manifest_tanpa_catatan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let backups = layout.backups();
+        let dump = backups.join("mysql-blog-1700000000.sql");
+        std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
+
+        let hasil = plan_restore(&layout, "mysql", "blog", &dump, true);
+        assert!(
+            hasil.is_err(),
+            "berkas tanpa catatan manifest harus ditolak"
+        );
+    }
+
+    #[test]
+    fn perintah_restore_memakai_database_yang_benar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let dump = siapkan_backup(
+            dir.path(),
+            "postgres-toko-1700000000.sql",
+            DumpKind::Postgres,
+            "toko",
+        );
+        let plan = plan_restore(&layout, "postgres", "toko", &dump, true).expect("rencana");
+
+        let mysql = mysql_restore(
+            dir.path(),
+            &Settings::default(),
+            &RestorePlan {
+                database: "toko".to_string(),
+                engine: "mysql".to_string(),
+                dump: dump.clone(),
+            },
+        );
+        assert_eq!(mysql.args.last().map(String::as_str), Some("toko"));
+
+        let pg = pg_restore(dir.path(), &Settings::default(), &plan);
+        assert!(pg.args.iter().any(|arg| arg == "--dbname=toko"));
+        assert!(pg.args.iter().any(|arg| arg == "--clean"));
+        assert!(pg.args.iter().any(|arg| arg == "--if-exists"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_mysql_mengirim_dump_lewat_stdin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let dump = siapkan_backup(
+            dir.path(),
+            "mysql-blog-1700000000.sql",
+            DumpKind::MySql,
+            "blog",
+        );
+        let keluar = dir.path().join("masuk.sql");
+        let command = RestoreCommand {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_string(), format!("cat > {}", keluar.display())],
+            database: "blog".to_string(),
+            dump: dump.clone(),
+            kind: DumpKind::MySql,
+        };
+
+        run_restore(&command).expect("restore");
+        assert_eq!(
+            std::fs::read_to_string(&keluar).expect("baca"),
+            std::fs::read_to_string(&dump).expect("baca dump")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_sukses_menghapus_penanda_dan_gagal_membiarkannya() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let dump = siapkan_backup(
+            dir.path(),
+            "mysql-blog-1700000000.sql",
+            DumpKind::MySql,
+            "blog",
+        );
+        let plan = plan_restore(&layout, "mysql", "blog", &dump, true).expect("rencana");
+
+        let gagal = RestoreCommand {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_string(), "exit 3".to_string()],
+            database: "blog".to_string(),
+            dump: dump.clone(),
+            kind: DumpKind::MySql,
+        };
+        assert!(restore(&layout, &plan, &gagal).is_err());
+        let penanda = pending_restore(&layout).expect("penanda harus tertinggal");
+        assert_eq!(penanda.database, "blog");
+        assert_eq!(penanda.engine, "mysql");
+
+        let sukses = RestoreCommand {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_string(), "exit 0".to_string()],
+            database: "blog".to_string(),
+            dump: dump.clone(),
+            kind: DumpKind::MySql,
+        };
+        restore(&layout, &plan, &sukses).expect("restore");
+        assert!(pending_restore(&layout).is_none());
     }
 }

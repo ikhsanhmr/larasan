@@ -880,25 +880,88 @@ impl Larasan {
         logs::tail(&path, lines)
     }
 
-    pub fn backup_now(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
-        let command = match engine {
+    /// Menyusun perintah dump untuk mesin database tertentu.
+    fn dump_command(&self, engine: &str, database: &str) -> Result<backup::BackupCommand> {
+        match engine {
             "mysql" => {
                 let root = self
                     .active_dir("mariadb")
                     .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
-                backup::mysql_dump(&self.layout, &self.state.settings, &root, database)
+                Ok(backup::mysql_dump(
+                    &self.layout,
+                    &self.state.settings,
+                    &root,
+                    database,
+                ))
             }
             "postgres" => {
                 let root = self
                     .active_dir("postgres")
                     .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
-                backup::pg_dump(&self.layout, &self.state.settings, &root, database)
+                Ok(backup::pg_dump(
+                    &self.layout,
+                    &self.state.settings,
+                    &root,
+                    database,
+                ))
             }
-            other => return Err(Error::config(format!("unknown database engine: {other}"))),
-        };
+            other => Err(Error::config(format!("unknown database engine: {other}"))),
+        }
+    }
+
+    pub fn backup_now(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
+        let command = self.dump_command(engine, database)?;
         let path = backup::run(&command)?;
         let _ = backup::prune(&self.layout.backups(), self.state.settings.backup_keep);
         Ok(path)
+    }
+
+    /// Restore database dari berkas backup Larasan. Cadangan pengaman dibuat
+    /// lebih dulu (tanpa prune, supaya berkas yang sedang dipulihkan tidak ikut
+    /// terhapus), jadi isi lama masih bisa dipulihkan kalau restore gagal.
+    pub fn restore_backup(
+        &mut self,
+        engine: &str,
+        database: &str,
+        dump: &Path,
+        confirmed: bool,
+    ) -> Result<backup::RestoreReport> {
+        let plan = backup::plan_restore(&self.layout, engine, database, dump, confirmed)?;
+        let safety = self
+            .dump_command(engine, database)
+            .and_then(|command| backup::run(&command))
+            .ok();
+        let command = match plan.engine.as_str() {
+            "mysql" => {
+                let root = self
+                    .active_dir("mariadb")
+                    .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
+                backup::mysql_restore(&root, &self.state.settings, &plan)
+            }
+            _ => {
+                let root = self
+                    .active_dir("postgres")
+                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
+                backup::pg_restore(&root, &self.state.settings, &plan)
+            }
+        };
+        match backup::restore(&self.layout, &plan, &command) {
+            Ok(()) => Ok(backup::RestoreReport {
+                database: plan.database,
+                engine: plan.engine,
+                dump: plan.dump,
+                safety_backup: safety,
+            }),
+            Err(err) => Err(Error::msg(format!(
+                "{err}. The previous contents were saved to {}",
+                safety
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| {
+                        "nothing: the database could not be dumped before restoring".to_string()
+                    })
+            ))),
+        }
     }
 
     pub fn quick_app(
@@ -1316,7 +1379,10 @@ mod tests {
         let pesan = result
             .expect_err("php.ini yang tidak terbaca sebagai UTF-8 harus ditolak")
             .to_string();
-        assert!(pesan.contains("UTF-8"), "pesan harus menyebut UTF-8: {pesan}");
+        assert!(
+            pesan.contains("UTF-8"),
+            "pesan harus menyebut UTF-8: {pesan}"
+        );
         assert!(
             pesan.contains("will not be overwritten"),
             "pesan harus menjelaskan berkas tidak ditimpa: {pesan}"
@@ -1396,5 +1462,31 @@ mod tests {
             vec!["php.ini".to_string(), "php.ini-development".to_string()],
             "tidak boleh ada berkas sementara yang tertinggal"
         );
+    }
+    #[test]
+    fn restore_backup_menolak_tanpa_konfirmasi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("mkdir");
+        let dump = backups.join("mysql-blog-1700000000.sql");
+        std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
+        crate::backup::record_backup(&dump, crate::backup::DumpKind::MySql, "blog")
+            .expect("manifest");
+
+        let hasil = engine.restore_backup("mysql", "blog", &dump, false);
+        assert!(hasil.is_err(), "restore tanpa konfirmasi harus ditolak");
+
+        // Konfirmasi benar, tetapi MariaDB belum terpasang: harus gagal dengan
+        // pesan yang menyebut komponennya, dan tanpa meninggalkan penanda.
+        let pesan = engine
+            .restore_backup("mysql", "blog", &dump, true)
+            .expect_err("tanpa MariaDB harus gagal")
+            .to_string();
+        assert!(
+            pesan.contains("MariaDB"),
+            "pesan harus menyebut MariaDB: {pesan}"
+        );
+        assert!(crate::backup::pending_restore(engine.layout()).is_none());
     }
 }

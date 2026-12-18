@@ -188,6 +188,20 @@ pub fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<usize> {
                 reason: e.to_string(),
             })?
             .to_path_buf();
+        // Hanya berkas biasa dan folder yang boleh diekstrak. Entri tautan
+        // (symlink/hardlink) bisa menunjuk keluar folder tujuan, jadi ditolak
+        // sebelum apa pun ditulis.
+        let jenis = entry.header().entry_type();
+        if !matches!(jenis, tar::EntryType::Regular | tar::EntryType::Directory) {
+            return Err(Error::Archive {
+                path: archive.to_path_buf(),
+                reason: format!(
+                    "entry {} is a {:?} entry and is not allowed in a component archive",
+                    path.display(),
+                    jenis
+                ),
+            });
+        }
         let out_path = safe_join(dest, &path)?;
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
@@ -217,7 +231,8 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn count_files(dir: &Path) -> usize {    let mut total = 0;
+fn count_files(dir: &Path) -> usize {
+    let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -348,53 +363,58 @@ pub fn install_component(
         std::fs::remove_dir_all(&staging).map_err(|e| Error::io(&staging, e))?;
     }
 
-    match component.install {
-        InstallKind::Zip => {
-            extract_zip(&download_path, &staging)?;
+    let hasil = (|| -> Result<InstallReport> {
+        match component.install {
+            InstallKind::Zip => {
+                extract_zip(&download_path, &staging)?;
+            }
+            InstallKind::TarGz => {
+                extract_tar_gz(&download_path, &staging)?;
+            }
+            InstallKind::SingleFile => {
+                std::fs::create_dir_all(&staging).map_err(|e| Error::io(&staging, e))?;
+                let target_file = staging.join(&file_name);
+                std::fs::copy(&download_path, &target_file)
+                    .map_err(|e| Error::io(&target_file, e))?;
+            }
         }
-        InstallKind::TarGz => {
-            extract_tar_gz(&download_path, &staging)?;
+
+        let source = match &component.strip_prefix {
+            Some(prefix) => staging.join(prefix),
+            None => staging.clone(),
+        };
+        if !source.exists() {
+            return Err(Error::Archive {
+                path: download_path.clone(),
+                reason: format!(
+                    "folder '{}' is missing from the archive; the archive layout may have changed",
+                    component
+                        .strip_prefix
+                        .clone()
+                        .unwrap_or_else(|| "(root)".to_string())
+                ),
+            });
         }
-        InstallKind::SingleFile => {
-            std::fs::create_dir_all(&staging).map_err(|e| Error::io(&staging, e))?;
-            let target_file = staging.join(&file_name);
-            std::fs::copy(&download_path, &target_file).map_err(|e| Error::io(&target_file, e))?;
+
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
-    }
+        install_tree(&source, &target)?;
 
-    let source = match &component.strip_prefix {
-        Some(prefix) => staging.join(prefix),
-        None => staging.clone(),
-    };
-    if !source.exists() {
-        return Err(Error::Archive {
-            path: download_path.clone(),
-            reason: format!(
-                "folder '{}' is missing from the archive; the archive layout may have changed",
-                component
-                    .strip_prefix
-                    .clone()
-                    .unwrap_or_else(|| "(root)".to_string())
-            ),
-        });
-    }
+        Ok(InstallReport {
+            id: component.id.clone(),
+            version: component.version.clone(),
+            dir: target.clone(),
+            files: count_files(&target),
+            checksum: expected.clone(),
+        })
+    })();
 
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-    }
-    install_tree(&source, &target)?;
-
-    let files = count_files(&target);
-    let _ = std::fs::remove_file(&download_path);
+    // Folder ekstrak dan arsip unduhan selalu dibersihkan, termasuk saat
+    // ekstraksi atau pemasangan gagal di tengah.
     let _ = std::fs::remove_dir_all(&staging);
-
-    Ok(InstallReport {
-        id: component.id.clone(),
-        version: component.version.clone(),
-        dir: target,
-        files,
-        checksum: expected,
-    })
+    let _ = std::fs::remove_file(&download_path);
+    hasil
 }
 
 #[cfg(test)]
@@ -650,5 +670,62 @@ mod tests {
             sisa.iter().all(|nama| !nama.contains("part")),
             "sisa berkas sementara tidak dibersihkan: {sisa:?}"
         );
+    }
+    #[test]
+    fn tar_dengan_symlink_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let archive = dir.path().join("tautan.tar.gz");
+        {
+            let file = File::create(&archive).expect("buat");
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            builder
+                .append_link(&mut header, "keluar", "/etc/passwd")
+                .expect("append link");
+            builder.finish().expect("finish");
+        }
+        let dest = dir.path().join("hasil");
+
+        let result = extract_tar_gz(&archive, &dest);
+        assert!(
+            matches!(result, Err(Error::Archive { .. })),
+            "entri symlink harus ditolak: {result:?}"
+        );
+        assert!(!dest.join("keluar").exists());
+    }
+
+    #[test]
+    fn ekstraksi_gagal_membersihkan_sisa_sementara() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        let payload = zip_bytes(&[("../keluar.txt", "x")]);
+        let hash = {
+            let path = dir.path().join("hash-zip.bin");
+            std::fs::write(&path, &payload).expect("tulis");
+            checksum::sha256_file(&path).expect("hash")
+        };
+        let fetcher = FakeFetcher::new(payload, "");
+        let comp = component(
+            "https://example.invalid/app.zip",
+            Some(&hash),
+            InstallKind::Zip,
+            None,
+        );
+
+        let result = install_component(&comp, &layout, &fetcher);
+        assert!(result.is_err(), "arsip dengan path berbahaya harus ditolak");
+        assert!(
+            !layout.tmp().join("ekstrak-uji-1.0.0").exists(),
+            "folder ekstrak harus dibersihkan"
+        );
+        assert!(
+            !layout.tmp().join("uji-1.0.0-app.zip").exists(),
+            "arsip unduhan harus dibersihkan"
+        );
+        assert!(!layout.component_version_dir("uji", "1.0.0").exists());
     }
 }
