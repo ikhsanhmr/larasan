@@ -29,19 +29,6 @@
           <button id="btn-question" class="icon-btn" title="About">?</button>
           <button id="btn-preferences" class="icon-btn" title="Settings">&#9881;</button>
           <button id="btn-update" class="icon-btn" title="Check for updates">&#8635;</button>
-          <div id="update-popover" class="update-popover hidden" role="dialog" aria-label="Updates">
-            <div class="update-head">
-              <span>Updates</span>
-              <button id="update-close" class="link-btn" title="Close">&#10005;</button>
-            </div>
-            <p id="update-status" class="update-status">Press Check for updates to ask GitHub for the newest release.</p>
-            <progress id="update-bar" class="update-bar" max="100" value="0" hidden></progress>
-            <div class="update-actions">
-              <button id="update-check" class="link-btn">Check for updates</button>
-              <button id="update-install" class="link-btn" hidden>Update now</button>
-              <button id="update-restart" class="link-btn" hidden>Restart now</button>
-            </div>
-          </div>
         </div>
       </div>
 
@@ -70,6 +57,20 @@
     </div>
 
     <div id="menu" class="menu hidden"></div>
+
+    <div id="update-popover" class="update-popover hidden" role="dialog" aria-label="Updates">
+      <div class="update-head">
+        <span>Updates</span>
+        <button id="update-close" class="link-btn" title="Close">&#10005;</button>
+      </div>
+      <p id="update-status" class="update-status">Press Check for updates to ask GitHub for the newest release.</p>
+      <progress id="update-bar" class="update-bar" max="100" value="0" hidden></progress>
+      <div class="update-actions">
+        <button id="update-check" class="link-btn">Check for updates</button>
+        <button id="update-install" class="link-btn" hidden>Update now</button>
+        <button id="update-restart" class="link-btn" hidden>Restart now</button>
+      </div>
+    </div>
 
     <dialog id="dialog">
       <form method="dialog" id="dialog-form">

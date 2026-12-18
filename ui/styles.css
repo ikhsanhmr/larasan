@@ -245,22 +245,24 @@ progress {
   accent-color: #0f766e;
 }
 
-/* Tombol dan popover pembaruan di pojok kanan atas. */
+/* Tombol dan popover pembaruan di pojok kanan atas. Popover berada di
+   bodi dokumen dengan posisi fixed, supaya tidak tertutup tata letak lain. */
 .icon-btn.active { background: #e7eef5; }
-.top-right { position: relative; }
 .update-popover {
-  position: absolute;
-  top: 26px;
-  right: 0;
+  position: fixed;
+  top: 78px;
+  right: 16px;
   width: 280px;
   padding: 10px 12px 12px;
   background: #ffffff;
   border: 1px solid #d8dde3;
   border-radius: 6px;
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
-  z-index: 40;
+  z-index: 1000;
   text-align: left;
+  pointer-events: auto;
 }
+.update-popover.hidden { display: none; }
 .update-head {
   display: flex;
   align-items: center;
@@ -268,6 +270,12 @@ progress {
   font-weight: 600;
   font-size: 12px;
   margin-bottom: 6px;
+}
+.update-head button {
+  position: relative;
+  z-index: 1;
+  padding: 2px 4px;
+  cursor: pointer;
 }
 .update-status { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: #111827; }
 .update-bar { width: 100%; height: 8px; accent-color: #0f766e; margin-bottom: 8px; }

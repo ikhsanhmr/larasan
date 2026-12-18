@@ -710,7 +710,14 @@ function wireUpdates(): void {
     popover.classList.add("hidden");
   };
 
+  const place = (): void => {
+    const rect = button.getBoundingClientRect();
+    popover.style.top = `${Math.round(rect.bottom + 6)}px`;
+    popover.style.right = `${Math.round(window.innerWidth - rect.right)}px`;
+  };
+
   const open = (): void => {
+    place();
     popover.classList.remove("hidden");
     button.classList.add("active");
   };
@@ -725,12 +732,18 @@ function wireUpdates(): void {
     }
   });
 
-  el("update-close").addEventListener("click", () => {
+  const hideAll = (): void => {
     close();
     button.classList.remove("active");
+  };
+
+  el("update-close").addEventListener("click", hideAll);
+
+  popover.addEventListener("pointerdown", (event) => {
+    event.stopPropagation();
   });
 
-  document.addEventListener("click", (event) => {
+  document.addEventListener("pointerdown", (event) => {
     const target = event.target as Node | null;
     if (popover.classList.contains("hidden")) {
       return;
@@ -738,8 +751,13 @@ function wireUpdates(): void {
     if (target !== null && (popover.contains(target) || button.contains(target))) {
       return;
     }
-    close();
-    button.classList.remove("active");
+    hideAll();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !popover.classList.contains("hidden")) {
+      hideAll();
+    }
   });
 
   checkButton.addEventListener("click", () => {
