@@ -99,6 +99,20 @@ pub struct ActionReport {
     pub notes: Vec<String>,
 }
 
+/// Satu proses dari `Procfile` sebuah situs, seperti yang dilihat UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SiteService {
+    /// Nama entri di Procfile (`web`, `worker`, ...).
+    pub name: String,
+    /// Id layanan yang dipakai untuk menyalakan dan menghentikan.
+    pub id: String,
+    /// Perintah apa adanya dari Procfile.
+    pub command: String,
+    pub running: bool,
+    /// Berkas log yang menerima keluaran proses ini.
+    pub log_path: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SyncReport {
     pub sites: Vec<SiteView>,
@@ -324,28 +338,71 @@ impl Larasan {
     /// Versi aktif memakai `settings.php_fastcgi_port` seperti sebelumnya;
     /// versi lain mendapat port bebas berikutnya. Port disimpan di state supaya
     /// tidak berubah setiap aplikasi dibuka.
-    fn port_php_untuk(&mut self, versi: &str) -> u16 {
-        if let Some(port) = self.state.php_fpm_port(versi) {
-            return port;
-        }
+    fn port_php_untuk(&mut self, versi: &str) -> Result<u16> {
         let dasar = self.state.settings.php_fastcgi_port;
-        let port = if self.state.component("php").active.as_deref() == Some(versi) {
+        let aktif = self.state.component("php").active.clone();
+        let versi_aktif = aktif.as_deref() == Some(versi);
+        // Port yang tidak boleh dipakai PHP: port web server, MySQL, dan port
+        // dasar PHP sendiri. Sama seperti daftar hindari di pastikan_port_bebas.
+        let hindari = [
+            self.state.settings.http_port,
+            self.state.settings.https_port,
+            self.state.settings.mysql_port,
+            dasar,
+        ];
+
+        if let Some(port) = self.state.php_fpm_port(versi) {
+            // Port tersimpan bisa saja sudah dipakai program lain sejak
+            // aplikasi terakhir ditutup. Versi aktif memakai port dasarnya
+            // seperti sebelumnya; versi lain dipindahkan.
+            if crate::ports::is_free(port) || (versi_aktif && port == dasar) {
+                return Ok(port);
+            }
+            let pemilik = crate::ports::port_owner(port);
+            let baru = self.cari_port_php(&hindari, versi)?;
+            self.state.set_php_fpm_port(versi, baru);
+            crate::cleanup::catat(
+                &self.layout,
+                &format!(
+                    "PHP {versi}: port {} is in use{}, so Larasan switched to {baru}",
+                    port,
+                    pemilik
+                        .map(|pid| format!(" (PID {pid})"))
+                        .unwrap_or_default()
+                ),
+            );
+            return Ok(baru);
+        }
+
+        let port = if versi_aktif {
             dasar
         } else {
-            let terpakai: Vec<u16> = self.state.php_fpm_ports.values().copied().collect();
-            let mut calon = dasar.saturating_add(1);
-            loop {
-                if calon != dasar && !terpakai.contains(&calon) && crate::ports::is_free(calon) {
-                    break calon;
-                }
-                calon = calon.saturating_add(1);
-                if calon > dasar.saturating_add(200) {
-                    break dasar;
-                }
-            }
+            self.cari_port_php(&hindari, versi)?
         };
         self.state.set_php_fpm_port(versi, port);
-        port
+        Ok(port)
+    }
+
+    /// Mencari port bebas untuk satu versi PHP, melewati port yang dihindari
+    /// dan port versi lain. Kalau tidak ada yang bebas, hasilnya galat yang
+    /// bisa dibaca pengguna, bukan port dasar yang mungkin sudah dipakai.
+    fn cari_port_php(&self, hindari: &[u16], versi: &str) -> Result<u16> {
+        let terpakai: Vec<u16> = self.state.php_fpm_ports.values().copied().collect();
+        let mut calon = self.state.settings.php_fastcgi_port.saturating_add(1);
+        for _ in 0..200 {
+            if !hindari.contains(&calon)
+                && !terpakai.contains(&calon)
+                && crate::ports::is_free(calon)
+            {
+                return Ok(calon);
+            }
+            calon = calon.saturating_add(1);
+        }
+        Err(Error::config(format!(
+            "no free port was found for PHP {versi} in ports {}-{}",
+            self.state.settings.php_fastcgi_port.saturating_add(1),
+            calon
+        )))
     }
 
     /// php.ini untuk satu versi: `etc/php/<versi>/php.ini` kalau ada, kalau
@@ -355,12 +412,52 @@ impl Larasan {
         if khusus.is_file() {
             return khusus;
         }
-        self.ensure_php_ini()
-            .unwrap_or_else(|_| self.layout.etc().join("php.ini"))
+        let bersama = self
+            .ensure_php_ini()
+            .unwrap_or_else(|_| self.layout.etc().join("php.ini"));
+        // Versi ini dipakai situs untuk pertama kali: php.ini bersama disalin
+        // sekali supaya setelan pengguna tidak hilang saat memakai versi kedua.
+        // Sesudah ada, berkas versi tidak pernah ditimpa lagi.
+        if bersama.is_file() && !khusus.exists() {
+            if let Some(parent) = khusus.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::copy(&bersama, &khusus) {
+                Ok(_) => crate::cleanup::catat(
+                    &self.layout,
+                    &format!(
+                        "php.ini for PHP {versi} was copied once from {} to {}",
+                        bersama.display(),
+                        khusus.display()
+                    ),
+                ),
+                Err(err) => crate::cleanup::catat(
+                    &self.layout,
+                    &format!(
+                        "php.ini for PHP {versi} could not be copied from {} ({err}), so the shared php.ini is used",
+                        bersama.display()
+                    ),
+                ),
+            }
+        }
+        if khusus.is_file() {
+            return khusus;
+        }
+        bersama
     }
 
     pub fn rebuild_specs(&mut self) -> Vec<String> {
         let mut notes = Vec::new();
+        // P3: port versi yang sudah tidak terpasang tidak ada gunanya lagi dan
+        // hanya menghabiskan jatah port.
+        if let Ok(terpasang) = version::installed_versions(&self.layout, "php") {
+            self.state
+                .php_fpm_ports
+                .retain(|versi, _| terpasang.iter().any(|ada| ada == versi));
+        }
+        // Port yang dialokasikan di sini harus tersimpan, bukan hanya di memori:
+        // kalau tidak, port satu versi berubah setiap aplikasi dibuka.
+        let port_sebelum = self.state.php_fpm_ports.clone();
         let settings = self.state.settings.clone();
         let mut specs: Vec<ServiceSpec> = Vec::new();
 
@@ -449,7 +546,13 @@ impl Larasan {
                     notes.push("PHP is installed, but no site uses it".to_string());
                 }
                 for versi in dipakai {
-                    let port = self.port_php_untuk(&versi);
+                    let port = match self.port_php_untuk(&versi) {
+                        Ok(port) => port,
+                        Err(err) => {
+                            notes.push(err.to_string());
+                            continue;
+                        }
+                    };
                     let ini = self.php_ini_untuk(&versi);
                     let id = self.id_layanan_php(&versi);
                     // Tiap versi punya php-cgi.exe sendiri; kalau folder versi
@@ -525,7 +628,81 @@ impl Larasan {
         }
 
         self.manager.replace_specs(specs);
+        if self.state.php_fpm_ports != port_sebelum {
+            if let Err(err) = self.save() {
+                notes.push(format!("the PHP FastCGI ports could not be saved: {err}"));
+            }
+        }
         notes
+    }
+
+    /// Proses dari `Procfile` satu situs, beserta keadaannya.
+    ///
+    /// Situs yang tidak punya Procfile menghasilkan daftar kosong, bukan galat:
+    /// Procfile memang pilihan, bukan syarat.
+    pub fn site_services(&mut self, name: &str) -> Result<Vec<SiteService>> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        let text = match std::fs::read_to_string(root.join("Procfile")) {
+            Ok(text) => text,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let entries = procfile::parse(&text)?;
+        let status = self.manager.statuses();
+        let log_path = self.manager.log_path_of(name).to_string_lossy().to_string();
+        Ok(entries
+            .into_iter()
+            .map(|entry| {
+                let id = format!("{name}:{}", entry.name);
+                let running = status
+                    .iter()
+                    .any(|status| status.id == id && status.running);
+                SiteService {
+                    name: entry.name,
+                    id,
+                    command: entry.command,
+                    running,
+                    log_path: log_path.clone(),
+                }
+            })
+            .collect())
+    }
+
+    /// Menyalakan satu proses dari Procfile sebuah situs.
+    pub fn start_site_service(&mut self, name: &str, layanan: &str) -> Result<ActionReport> {
+        let id = self.id_layanan_situs(name, layanan)?;
+        self.rebuild_specs();
+        let mut report = ActionReport::default();
+        match self.start_service(&id) {
+            Ok(_) => report.started.push(id),
+            Err(err) => report.failed.push(format!("{id}: {err}")),
+        }
+        Ok(report)
+    }
+
+    /// Menghentikan satu proses dari Procfile sebuah situs.
+    pub fn stop_site_service(&mut self, name: &str, layanan: &str) -> Result<ActionReport> {
+        let id = self.id_layanan_situs(name, layanan)?;
+        let mut report = ActionReport::default();
+        match self.stop_service(&id) {
+            Ok(_) => report.started.push(id),
+            Err(err) => report.failed.push(format!("{id}: {err}")),
+        }
+        Ok(report)
+    }
+
+    /// Id layanan satu entri Procfile, hanya kalau entri itu benar-benar ada
+    /// di Procfile situs tersebut.
+    fn id_layanan_situs(&self, name: &str, layanan: &str) -> Result<String> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        let text = std::fs::read_to_string(root.join("Procfile"))
+            .map_err(|_| Error::config(format!("{name} has no Procfile")))?;
+        let entries = procfile::parse(&text)?;
+        if !entries.iter().any(|entry| entry.name == layanan) {
+            return Err(Error::config(format!(
+                "{name} has no Procfile entry named {layanan}"
+            )));
+        }
+        Ok(format!("{name}:{layanan}"))
     }
 
     /// Service kustom dari `Procfile` di tiap folder `www/<situs>`.
@@ -561,7 +738,10 @@ impl Larasan {
                     format!("{} ({})", item.name, site_name),
                     program,
                     dir.clone(),
-                );
+                )
+                // Keluaran proses situs masuk ke log situs itu, bukan ke nama
+                // berkas yang memuat titik dua.
+                .log_name(site_name.clone());
                 for arg in args {
                     spec = spec.arg(arg);
                 }
@@ -1016,7 +1196,16 @@ impl Larasan {
                 .php_version
                 .clone()
                 .or_else(|| self.state.component("php").active.clone());
-            site.php_port = versi.map(|versi| self.port_php_untuk(&versi));
+            site.php_port = match versi {
+                Some(versi) => match self.port_php_untuk(&versi) {
+                    Ok(port) => Some(port),
+                    Err(err) => {
+                        self.state.load_notes.push(err.to_string());
+                        None
+                    }
+                },
+                None => None,
+            };
             sites.push(site);
         }
 
@@ -3142,6 +3331,106 @@ mod tests {
                 "vhost situs harus memakai port versinya ({port_lain}): {vhost}"
             );
         }
+    }
+
+    #[test]
+    fn port_versi_php_dipindah_kalau_sudah_dipakai_program_lain() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for nama in ["blog", "toko"] {
+            let root = engine.layout().www().join(nama);
+            std::fs::create_dir_all(&root).expect("mkdir");
+            std::fs::write(root.join("index.php"), "<?php").expect("index");
+        }
+        let php_dir = engine.layout().component_dir("php");
+        for versi in ["8.2.20", "8.3.14"] {
+            let dir = php_dir.join(versi);
+            std::fs::create_dir_all(&dir).expect("folder versi");
+            std::fs::write(dir.join("php-cgi.exe"), "").expect("exe versi");
+        }
+        engine.state_mut().set_active("php", "8.2.20");
+        engine.state_mut().set_active("php", "8.3.14");
+        engine.set_site_php("toko", "8.2.20").expect("versi toko");
+        let lama = engine
+            .state
+            .php_fpm_port("8.2.20")
+            .expect("port versi kedua harus tercatat");
+
+        // Port versi itu dipakai program lain sejak aplikasi terakhir ditutup.
+        let pendudukan = std::net::TcpListener::bind(("127.0.0.1", lama));
+        let pendudukan = match pendudukan {
+            Ok(listener) => listener,
+            // Port kebetulan tidak bisa diikat di mesin ini: lewati dengan
+            // jelas, bukan lulus diam-diam.
+            Err(err) => {
+                eprintln!("port {lama} tidak bisa diikat di mesin uji: {err}");
+                return;
+            }
+        };
+
+        engine.rebuild_specs();
+        let baru = engine
+            .state
+            .php_fpm_port("8.2.20")
+            .expect("port pengganti harus tercatat");
+        assert_ne!(baru, lama, "port yang dipakai program lain harus dipindah");
+        let log = std::fs::read_to_string(engine.layout().logs().join("larasan.log")).expect("log");
+        assert!(
+            log.contains(&format!("port {lama} is in use"))
+                && log.contains(&format!("switched to {baru}")),
+            "perpindahan port harus tercatat: {log}"
+        );
+        drop(pendudukan);
+    }
+
+    #[test]
+    fn php_ini_versi_baru_disalin_sekali_dan_tidak_ditimpa() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        let php_dir = engine.layout().component_dir("php");
+        for versi in ["8.2.20", "8.3.14"] {
+            let dir = php_dir.join(versi);
+            std::fs::create_dir_all(&dir).expect("folder versi");
+            std::fs::write(dir.join("php-cgi.exe"), "").expect("exe versi");
+        }
+        engine.state_mut().set_active("php", "8.2.20");
+        engine.state_mut().set_active("php", "8.3.14");
+
+        // php.ini bersama yang sudah disetel pengguna.
+        let bersama = engine.layout().etc().join("php.ini");
+        std::fs::create_dir_all(engine.layout().etc()).expect("etc");
+        std::fs::write(&bersama, "memory_limit = 512M\n").expect("ini bersama");
+
+        engine.set_site_php("blog", "8.2.20").expect("versi blog");
+        engine.rebuild_specs();
+        let khusus = engine
+            .layout()
+            .etc()
+            .join("php")
+            .join("8.2.20")
+            .join("php.ini");
+        assert!(khusus.is_file(), "php.ini versi harus disalin");
+        assert_eq!(
+            std::fs::read_to_string(&khusus).expect("isi"),
+            "memory_limit = 512M\n"
+        );
+        let log = std::fs::read_to_string(engine.layout().logs().join("larasan.log")).expect("log");
+        assert!(
+            log.contains("was copied once from"),
+            "penyalinan harus tercatat: {log}"
+        );
+
+        // Setelan versi itu diubah; pemakaian berikutnya tidak boleh menimpa.
+        std::fs::write(&khusus, "memory_limit = 128M\n").expect("ubah");
+        engine.rebuild_specs();
+        assert_eq!(
+            std::fs::read_to_string(&khusus).expect("isi"),
+            "memory_limit = 128M\n",
+            "php.ini versi tidak boleh ditimpa lagi"
+        );
     }
 
     #[test]

@@ -38,6 +38,14 @@ pub struct ServiceSpec {
     /// Service database: proses yang lambat siap tidak dibunuh saat timeout.
     #[serde(default)]
     pub never_kill_on_timeout: bool,
+    /// Nama berkas log, kalau berbeda dari id.
+    ///
+    /// Service dari Procfile memakai nama situs, supaya keluarannya masuk ke
+    /// log situs itu. Ini juga menghindari id berbentuk `situs:nama` dipakai
+    /// sebagai nama berkas: titik dua bukan karakter yang sah di nama berkas
+    /// Windows.
+    #[serde(default)]
+    pub log_name: Option<String>,
 }
 
 impl ServiceSpec {
@@ -58,11 +66,18 @@ impl ServiceSpec {
             ready_port: None,
             ready_timeout_secs: 20,
             never_kill_on_timeout: false,
+            log_name: None,
         }
     }
 
     pub fn arg(mut self, value: impl Into<String>) -> Self {
         self.args.push(value.into());
+        self
+    }
+
+    /// Menyimpan log service ini ke `logs/<nama>.log`, bukan ke id-nya.
+    pub fn log_name(mut self, value: impl Into<String>) -> Self {
+        self.log_name = Some(value.into());
         self
     }
 
@@ -323,10 +338,11 @@ impl ServiceManager {
 
         std::fs::create_dir_all(&spec.cwd).map_err(|e| Error::io(&spec.cwd, e))?;
 
-        let log = self.open_log(id)?;
+        let nama_log = spec.log_name.clone().unwrap_or_else(|| id.to_string());
+        let log = self.open_log(&nama_log)?;
         let log_err = log
             .try_clone()
-            .map_err(|e| Error::io(self.log_path(id), e))?;
+            .map_err(|e| Error::io(self.log_path(&nama_log), e))?;
 
         let mut command = Command::new(&spec.program);
         command
