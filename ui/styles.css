@@ -7,6 +7,7 @@
    src/contrast.test.ts). */
 
 :root {
+  --logo-bg: #0e8c82;
   color-scheme: light;
 
   --bg: #f9f9f9;
@@ -233,7 +234,7 @@ html, body {
 }
 .title-icon {
   width: 14px; height: 14px; border-radius: 3px;
-  background: linear-gradient(140deg, #2f9e63, #7ee2a8);
+  background: var(--logo-bg);
   flex: none;
 }
 .title-text {
@@ -272,17 +273,8 @@ html, body {
 }
 .mark {
   width: 46px; height: 46px; border-radius: 10px;
-  background: radial-gradient(circle at 32% 28%, #8ef0b4, #2f9e63 62%, #1c6b45);
-  box-shadow: inset 0 -6px 10px rgba(0,0,0,0.12);
+  background: var(--logo-bg) url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 1024 1024%22%3E%3Crect x=%22236%22 y=%22176%22 width=%22104%22 height=%22672%22 rx=%2252%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22460%22 y=%22176%22 width=%22104%22 height=%22672%22 rx=%2252%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22684%22 y=%22176%22 width=%22104%22 height=%22672%22 rx=%2252%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22183%22 y=%22251%22 width=%22210%22 height=%22158%22 rx=%2279%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22407%22 y=%22521%22 width=%22210%22 height=%22158%22 rx=%2279%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22631%22 y=%22349%22 width=%22210%22 height=%22158%22 rx=%2279%22 fill=%22%23FFFFFF%22/%3E%3C/svg%3E") center/74% no-repeat;
   flex: none;
-  position: relative;
-}
-.mark::after {
-  content: "";
-  position: absolute; left: 12px; top: 13px;
-  width: 22px; height: 4px; border-radius: 2px;
-  background: rgba(255,255,255,0.85);
-  box-shadow: 0 8px 0 rgba(255,255,255,0.7), 0 16px 0 rgba(255,255,255,0.55);
 }
 .menu-label { font-size: 15px; }
 .menu-button:hover .menu-label { text-decoration: underline; }
