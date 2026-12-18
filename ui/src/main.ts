@@ -23,7 +23,31 @@ type ServiceStatus = {
 
 type PortInfo = { port: number; free: boolean; state: string };
 
-type SiteView = { name: string; url: string; root: string; paused: boolean; tls: boolean; php: boolean };
+// Satu situs di daftar situs. `php_masalah` berisi satu kalimat siap tampil
+// kalau PHP versi situs ini gagal dinyalakan; null atau tidak ada berarti
+// situs ini sehat. Field-nya opsional supaya UI tetap jalan dengan backend
+// yang belum mengirimnya.
+type SiteView = {
+  name: string;
+  url: string;
+  root: string;
+  paused: boolean;
+  tls: boolean;
+  php: boolean;
+  php_masalah?: string | null;
+};
+
+// Kalimat masalah PHP satu situs, atau null kalau tidak ada. Backend lama
+// belum mengirim field ini: tidak ada field, null, dan string kosong semuanya
+// berarti sehat, dan tidak ada apa pun yang ditampilkan.
+function siteProblem(site: SiteView): string | null {
+  const raw = (site as { php_masalah?: unknown }).php_masalah;
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const text = raw.trim();
+  return text === "" ? null : text;
+}
 
 type ComponentView = { id: string; display: string; installed: string[]; active: string | null };
 
@@ -98,9 +122,40 @@ type BackupEntry = {
   engine: string;
   database: string;
   created_at: number;
-  // Belum dikirim backend. Kalau nanti ada, ukuran berkas langsung tampil
-  // di daftar; selama tidak ada, daftar tetap terbaca tanpa baris kosong.
+  // Ukuran berkas dari metadata. 0 berarti berkasnya tidak ada atau tidak
+  // terbaca: backend tetap menampilkan backup seperti itu, dan restore-nya
+  // dimatikan di baris itu.
   byte_size?: number | null;
+};
+
+// Hasil composer_run: situs, aksi, berhasil atau tidak, kode keluar, dan
+// berkas log yang menerima seluruh keluaran composer.
+type ComposerReport = {
+  site: string;
+  action: string;
+  success: boolean;
+  exit_code: number | null;
+  log_path: string;
+};
+
+// Satu proses dari Procfile sebuah situs, apa adanya dari list_site_services.
+// `id` dipakai backend untuk menyalakan dan menghentikan; `name` yang
+// ditampilkan ke pengguna.
+type SiteServiceEntry = {
+  name: string;
+  id: string;
+  command: string;
+  running: boolean;
+  log_path: string;
+};
+
+// Satu entri di folder satu situs, apa adanya dari list_site_files. Backend
+// tidak mengirim jenis berkas lain, jadi tidak ada kolom tambahan di sini.
+type SiteFileEntry = {
+  name: string;
+  is_dir: boolean;
+  byte_size: number;
+  modified_at: number;
 };
 
 // Hasil restore_database: database yang dipulihkan dan berkas cadangan pengaman
@@ -168,6 +223,7 @@ const ICONS: Record<string, string> = {
   m_stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
   m_restart: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>',
   m_help: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7"/><path d="M12 17h.01"/></svg>',
+  warn: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17h.01"/></svg>',
   m_prefs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
 };
 
@@ -338,6 +394,31 @@ function applyTheme(name: string): void {
 
 function megabytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+// Waktu ubah berkas situs, pendek dan tetap terbaca: 15 Nov 2023, 05:13.
+function shortTime(epochSeconds: number): string {
+  return new Date(epochSeconds * 1000).toLocaleString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+// Ukuran satu entri folder situs: byte, KB, atau MB.
+function bytesLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1048576) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return megabytes(bytes);
 }
 
 // ---------------------------------------------------------------- dashboard
@@ -1689,7 +1770,22 @@ function renderSites(sites: SiteView[]): void {
     const php = document.createElement("span");
     php.className = "site-php";
     php.textContent = phpVersion;
-    php.title = "Every site uses the installed PHP version";
+    php.title = `PHP ${phpVersion} for this site`;
+    const problem = siteProblem(site);
+    if (problem !== null) {
+      // Lencana kecil di kolom PHP: kalimatnya sendiri ada di tooltip dan di
+      // panel detail, jadi kolom 52 px tidak perlu melebar dan tata letak
+      // baris tidak bergeser.
+      php.textContent = "";
+      const version = document.createElement("span");
+      version.textContent = phpVersion;
+      const badge = document.createElement("span");
+      badge.className = "site-badge-warn";
+      badge.innerHTML = ICONS.warn;
+      badge.title = problem;
+      badge.setAttribute("aria-label", `PHP problem: ${problem}`);
+      php.append(version, badge);
+    }
     row.appendChild(php);
 
     const httpsCell = document.createElement("span");
@@ -1798,6 +1894,22 @@ function openSiteDetail(name: string): void {
     head.append(crumb, main, actions);
     body.appendChild(head);
 
+    // Masalah PHP milik situs ini saja: satu baris peringatan, dan tidak ada
+    // apa pun kalau situsnya sehat.
+    const detailProblem = siteProblem(site);
+    if (detailProblem !== null) {
+      const warning = document.createElement("p");
+      warning.className = "site-detail-warning";
+      warning.setAttribute("role", "status");
+      const iconSpan = document.createElement("span");
+      iconSpan.className = "site-detail-warning-icon";
+      iconSpan.innerHTML = ICONS.warn;
+      const textSpan = document.createElement("span");
+      textSpan.textContent = detailProblem;
+      warning.append(iconSpan, textSpan);
+      body.appendChild(warning);
+    }
+
     const cards = document.createElement("div");
     cards.className = "site-cards";
 
@@ -1821,7 +1933,77 @@ function openSiteDetail(name: string): void {
     };
 
     card("Folder", folderLabel(site), site.root);
-    card("PHP", shortPhpVersion(), "Applies to every site. Per-site versions are not available yet.");
+    // Composer bergantung pada PHP, jadi tombolnya menempel di kartu PHP dan
+    // tampil sebagai aksi kedua, bukan aksi utama halaman.
+    const composerBox = document.createElement("div");
+    composerBox.className = "composer-actions";
+    const composerStatus = document.createElement("p");
+    composerStatus.className = "site-card-hint composer-status hidden";
+    const composerButtons: HTMLButtonElement[] = [];
+    const runComposer = (action: "install" | "update"): void => {
+      void (async () => {
+        for (const button of composerButtons) {
+          button.disabled = true;
+        }
+        composerStatus.classList.remove("hidden");
+        composerStatus.textContent = `Running composer ${action}...`;
+        try {
+          const report = await call<ComposerReport>("composer_run", {
+            name: site.name,
+            action,
+          });
+          const where = `Output: ${report.log_path}`;
+          if (report.success) {
+            composerStatus.textContent = `Composer ${report.action} finished. ${where}`;
+            banner(`Composer ${report.action} finished for ${site.name}. ${where}`, "success", report.log_path);
+          } else {
+            const code = report.exit_code === null ? "" : ` (exit code ${report.exit_code})`;
+            composerStatus.textContent = `Composer ${report.action} failed${code}. ${where}`;
+            banner(
+              `Composer ${report.action} failed for ${site.name}${code}. ${where}`,
+              "error",
+              report.log_path,
+            );
+          }
+          // Jalan ke log: berkasnya ada di folder logs, dan itulah yang bisa
+          // dibuka dari sini; nama berkasnya sudah disebut di atas.
+          if (!composerStatus.querySelector(".composer-log")) {
+            const openLogs = document.createElement("button");
+            openLogs.className = "link-btn composer-log";
+            openLogs.textContent = "Open logs folder";
+            openLogs.title = `Open the folder that holds ${report.log_path}`;
+            openLogs.addEventListener("click", () => {
+              void call("open_path", { kind: "logs" }).catch(() => undefined);
+            });
+            composerStatus.appendChild(document.createTextNode(" "));
+            composerStatus.appendChild(openLogs);
+          }
+        } catch {
+          // Penolakan backend (belum terpasang, tidak ada composer.json, PHP
+          // belum ada) tampil apa adanya lewat call().
+          composerStatus.textContent = `Composer ${action} was not run.`;
+        } finally {
+          for (const button of composerButtons) {
+            button.disabled = false;
+          }
+        }
+      })();
+    };
+    for (const [label, action] of [
+      ["Composer install", "install"],
+      ["Composer update", "update"],
+    ] as Array<[string, "install" | "update"]>) {
+      const button = actionButton(label, () => runComposer(action));
+      button.title = `Run composer ${action} in this site folder; the output goes to the site log`;
+      composerButtons.push(button);
+      composerBox.appendChild(button);
+    }
+    composerBox.appendChild(composerStatus);
+
+    // Kalimat ini harus tetap benar sebelum dan sesudah versi PHP per situs
+    // ada: tidak mengklaim apa pun tentang ketersediaan versi. Kalau nanti
+    // pemilih versi benar-benar aktif, cukup tambahkan kontrolnya di sini.
+    card("PHP", shortPhpVersion(), "PHP version for this site.", composerBox);
 
     const httpsBox = document.createElement("div");
     httpsBox.className = "site-card";
@@ -1868,6 +2050,187 @@ function openSiteDetail(name: string): void {
     }
     cards.appendChild(httpsBox);
     body.appendChild(cards);
+
+    // Berkas dan catatan situs. Keduanya membaca satu folder situs lewat
+    // list_site_files / read_site_notes; tidak ada kolom yang tidak dikirim
+    // backend. Di jendela sempit keduanya menumpuk, Berkas lebih dulu.
+    const columns = document.createElement("div");
+    columns.className = "site-detail-columns";
+
+    const filesBox = document.createElement("section");
+    filesBox.className = "site-card site-detail-card";
+    const filesLabel = document.createElement("p");
+    filesLabel.className = "site-card-label";
+    filesLabel.textContent = "Berkas";
+    const filesHint = document.createElement("p");
+    filesHint.className = "site-card-hint";
+    filesHint.textContent = `One level of ${folderLabel(site)}, sorted by name.`;
+    const filesList = document.createElement("div");
+    filesList.className = "site-files";
+    filesList.textContent = "Reading the folder...";
+    filesBox.append(filesLabel, filesHint, filesList);
+
+    void (async () => {
+      try {
+        const entries = await invoke<SiteFileEntry[]>("list_site_files", { name: site.name });
+        const list = Array.isArray(entries) ? entries : [];
+        filesList.innerHTML = "";
+        if (list.length === 0) {
+          filesList.textContent = "This folder is empty.";
+          return;
+        }
+        for (const entry of list) {
+          const row = document.createElement("div");
+          row.className = entry.is_dir ? "site-file is-folder" : "site-file";
+          const nameCell = document.createElement("span");
+          nameCell.className = "site-file-name";
+          nameCell.textContent = entry.is_dir ? `${entry.name}/` : entry.name;
+          nameCell.title = entry.is_dir ? `${entry.name} is a folder` : entry.name;
+          const sizeCell = document.createElement("span");
+          sizeCell.className = "site-file-size";
+          sizeCell.textContent = entry.is_dir ? "folder" : bytesLabel(entry.byte_size);
+          const timeCell = document.createElement("span");
+          timeCell.className = "site-file-time";
+          // Waktu ubah dalam bentuk pendek supaya tidak membungkus jadi dua
+          // baris di kolom sempit; entri tanpa waktu dibiarkan kosong.
+          timeCell.textContent = entry.modified_at > 0 ? shortTime(entry.modified_at) : "";
+          row.append(nameCell, sizeCell, timeCell);
+          filesList.appendChild(row);
+        }
+      } catch (error) {
+        filesList.textContent = `Larasan could not read ${folderLabel(site)}: ${String(error)}`;
+      }
+    })();
+
+    const notesBox = document.createElement("section");
+    notesBox.className = "site-card site-detail-card";
+    const notesLabel = document.createElement("p");
+    notesLabel.className = "site-card-label";
+    notesLabel.textContent = "Catatan";
+    const notesHint = document.createElement("p");
+    notesHint.className = "site-card-hint";
+    notesHint.textContent = `Saved in .larasan-notes.txt inside ${folderLabel(site)}.`;
+    const notesInput = document.createElement("textarea");
+    notesInput.className = "site-notes";
+    notesInput.rows = 6;
+    notesInput.placeholder = "Notes for this site";
+    notesInput.setAttribute("aria-label", "Site notes");
+    const notesActions = document.createElement("div");
+    notesActions.className = "site-notes-actions";
+    const saveNotes = document.createElement("button");
+    saveNotes.className = "link-btn panel-btn primary";
+    saveNotes.textContent = "Save notes";
+    saveNotes.disabled = true;
+    const notesStatus = document.createElement("span");
+    notesStatus.className = "site-card-hint site-notes-status";
+    notesStatus.textContent = "Reading the notes...";
+    notesActions.append(saveNotes, notesStatus);
+    notesBox.append(notesLabel, notesHint, notesInput, notesActions);
+
+    // Catatan yang belum pernah ditulis berarti kosong, bukan galat.
+    void (async () => {
+      try {
+        const text = await invoke<string>("read_site_notes", { name: site.name });
+        notesInput.value = typeof text === "string" ? text : "";
+        notesStatus.textContent = "";
+      } catch (error) {
+        notesStatus.textContent = `Larasan could not read the notes: ${String(error)}`;
+      } finally {
+        saveNotes.disabled = false;
+      }
+    })();
+
+    saveNotes.addEventListener("click", () => {
+      void (async () => {
+        saveNotes.disabled = true;
+        notesStatus.textContent = "Saving...";
+        try {
+          await call("write_site_notes", { name: site.name, text: notesInput.value });
+          const now = new Date();
+          const stamp = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+          notesStatus.textContent = `Saved ${stamp}`;
+        } catch {
+          // call() menampilkan pesan backend apa adanya, termasuk penolakan
+          // karena catatan lebih dari 1 MB.
+          notesStatus.textContent = "Not saved.";
+        } finally {
+          saveNotes.disabled = false;
+        }
+      })();
+    });
+
+    columns.append(filesBox, notesBox);
+    body.appendChild(columns);
+
+    // Proses dari Procfile situs ini. Situs tanpa Procfile tidak mendapat
+    // bagian ini sama sekali, bukan bagian kosong.
+    const processes = document.createElement("section");
+    processes.className = "site-card site-detail-card site-processes hidden";
+    const processLabel = document.createElement("p");
+    processLabel.className = "site-card-label";
+    processLabel.textContent = "Processes";
+    const processHint = document.createElement("p");
+    processHint.className = "site-card-hint";
+    processHint.textContent = "Started from the Procfile in this site folder.";
+    const processList = document.createElement("div");
+    processList.className = "site-process-list";
+    processes.append(processLabel, processHint, processList);
+    body.appendChild(processes);
+
+    const loadProcesses = async (): Promise<void> => {
+      try {
+        const entries = await invoke<SiteServiceEntry[]>("list_site_services", { name: site.name });
+        const list = Array.isArray(entries) ? entries : [];
+        processList.innerHTML = "";
+        if (list.length === 0) {
+          processes.classList.add("hidden");
+          return;
+        }
+        processes.classList.remove("hidden");
+        for (const entry of list) {
+          const row = document.createElement("div");
+          row.className = entry.running ? "site-process is-running" : "site-process";
+          const nameCell = document.createElement("span");
+          nameCell.className = "site-process-name";
+          nameCell.textContent = entry.name;
+          const commandCell = document.createElement("span");
+          commandCell.className = "site-process-command";
+          commandCell.textContent = entry.command;
+          commandCell.title = entry.command;
+          const stateCell = document.createElement("span");
+          stateCell.className = "site-process-state";
+          stateCell.textContent = entry.running ? "running" : "stopped";
+          const action = actionButton(entry.running ? "Stop" : "Start", () => {
+            void (async () => {
+              action.disabled = true;
+              try {
+                const report = await call<ActionReport>(
+                  entry.running ? "stop_site_service" : "start_site_service",
+                  { name: site.name, service: entry.name },
+                );
+                const text = reportText(report);
+                if (text) {
+                  banner(text, report.failed.length ? "error" : "success");
+                }
+              } catch {
+                // call() sudah menampilkan galatnya apa adanya.
+              }
+              await loadProcesses();
+            })();
+          });
+          action.title = entry.running
+            ? `Stop ${entry.name} (${entry.command})`
+            : `Start ${entry.name} (${entry.command})`;
+          row.append(nameCell, commandCell, stateCell, action);
+          processList.appendChild(row);
+        }
+      } catch (error) {
+        // Situs tanpa Procfile bukan galat; galat lain tetap dikatakan.
+        processList.textContent = `Larasan could not read the Procfile of ${site.name}: ${String(error)}`;
+        processes.classList.remove("hidden");
+      }
+    };
+    void loadProcesses();
   });
 }
 
@@ -2938,6 +3301,13 @@ function engineLabel(engine: string): string {
 
 // Waktu dibuat dari manifest backup (detik Unix). Nilai yang tidak masuk akal
 // ditampilkan sebagai "unknown time", bukan tanggal 1970.
+// Backup yang berkasnya sudah tidak ada tetap terdaftar di manifest dengan
+// byte_size 0 (backend tidak lagi menyembunyikannya). Entri seperti itu tidak
+// bisa dipulihkan, jadi tombolnya dimatikan dan barisnya diberi keterangan.
+function isMissingBackup(entry: BackupEntry): boolean {
+  return !(typeof entry.byte_size === "number" && entry.byte_size > 0);
+}
+
 function backupTime(createdAt: number): string {
   if (!Number.isFinite(createdAt) || createdAt <= 0) {
     return "unknown time";
@@ -3058,7 +3428,31 @@ function openDatabase(): void {
       backupButton.disabled = true;
       backupButton.title = "Start MariaDB once so Larasan creates its database";
     }
-    backupRow.appendChild(backupButton);
+    // phpMyAdmin dibuka dari sini karena di panel inilah pengguna sedang
+    // mengurus database. Tombolnya selalu aktif: "belum terpasang" dan
+    // "MariaDB belum menyala" adalah keadaan yang bisa berubah, dan backend
+    // sudah menjelaskannya dengan kalimat sendiri. Pesan itu ditampilkan apa
+    // adanya lewat call().
+    const phpmyadmin = actionButton("Open phpMyAdmin", () => {
+      void (async () => {
+        phpmyadmin.disabled = true;
+        try {
+          const url = await call<string>("open_phpmyadmin");
+          banner(`phpMyAdmin opened at ${url}`, "success", url);
+        } catch {
+          // call() sudah menampilkan penolakan backend apa adanya.
+        } finally {
+          phpmyadmin.disabled = false;
+        }
+      })();
+    });
+    phpmyadmin.title = "Open phpMyAdmin in the browser, connected to this MariaDB";
+    // Kedua tombol duduk berdampingan di ujung kiri baris, bukan terpisah di
+    // dua ujung.
+    const backupActions = document.createElement("span");
+    backupActions.className = "setup-actions";
+    backupActions.append(backupButton, phpmyadmin);
+    backupRow.appendChild(backupActions);
     body.append(backupHeading, backupStatus, backupRow);
 
     const heading = document.createElement("h3");
@@ -3076,7 +3470,10 @@ function openDatabase(): void {
         const entries = await invoke<BackupEntry[]>("list_backups");
         render(Array.isArray(entries) ? entries : []);
       } catch (error) {
-        status.textContent = `Larasan could not read the list of backups in data/backups: ${String(error)}`;
+        // Keadaan galat juga menyebut langkah berikutnya, bukan hanya sebabnya.
+        status.textContent =
+          `Larasan could not read the list of backups in data/backups: ${String(error)}. ` +
+          "Check that the folder exists and can be read, or make a new backup from MySQL > Backup database.";
       }
     };
 
@@ -3097,9 +3494,12 @@ function openDatabase(): void {
       for (const entry of sorted) {
         const option = document.createElement("option");
         option.value = entry.file;
-        const size = typeof entry.byte_size === "number" && entry.byte_size > 0
-          ? ` · ${megabytes(entry.byte_size)}`
-          : "";
+        const missing = isMissingBackup(entry);
+        const size = missing
+          ? " · file not found"
+          : typeof entry.byte_size === "number" && entry.byte_size > 0
+            ? ` · ${megabytes(entry.byte_size)}`
+            : "";
         option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}${size}`;
         select.appendChild(option);
       }
@@ -3109,16 +3509,29 @@ function openDatabase(): void {
         sorted.find((entry) => entry.file === select.value) ?? sorted[0];
       const describe = (): void => {
         const entry = current();
-        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
+        const base = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
+        if (isMissingBackup(entry)) {
+          // Berkasnya sudah tidak ada: restore dimatikan dan barisnya
+          // mengatakan kenapa, bukan membiarkan tombol gagal saat ditekan.
+          target.textContent = `${base} · the backup file is not in data/backups any more`;
+          restore.disabled = true;
+          restore.title = `${entry.file} is not in data/backups, so there is nothing to restore from.`;
+        } else {
+          target.textContent = base;
+          restore.disabled = false;
+          restore.title = `Restore ${entry.database} from ${entry.file}`;
+        }
       };
       select.addEventListener("change", describe);
-      describe();
 
       const actions = document.createElement("span");
       actions.className = "setup-actions";
       const restore = actionButton("Restore...", () => {
         void (async () => {
           const entry = current();
+          if (isMissingBackup(entry)) {
+            return;
+          }
           const answer = await askForm(
             "Restore database",
             [
@@ -3166,6 +3579,9 @@ function openDatabase(): void {
         })();
       });
       actions.appendChild(restore);
+      // Baru setelah tombol Restore ada: describe() mematikan tombol itu saat
+      // berkas backup-nya sudah tidak ada.
+      describe();
       row.append(select, target, actions);
       list.appendChild(row);
     };
@@ -3190,6 +3606,17 @@ async function loadProfiles(): Promise<void> {
 // dan web server serta versi PHP-nya sama dengan pengaturan yang dipakai.
 // Profil dengan service terbanyak menang kalau beberapa cocok bersamaan
 // (Minimal cocok setiap kali MySQL berjalan).
+// Profil dianggap berjalan kalau semua layanannya menyala.
+function profileRunning(profile: Profile): boolean {
+  if (profile.services.length === 0) {
+    return false;
+  }
+  const running = new Set(
+    (snapshot?.services ?? []).filter((service) => service.running).map((service) => service.id),
+  );
+  return profile.services.every((id) => running.has(id));
+}
+
 function activeProfile(list: Profile[]): Profile | null {
   const running = new Set(
     (snapshot?.services ?? []).filter((service) => service.running).map((service) => service.id),
@@ -3311,6 +3738,77 @@ function openProfiles(): void {
         });
       });
       actions.appendChild(start);
+      // Profil yang layanannya menyala mendapat tombol Stop di baris yang
+      // sama; cara profil dinyalakan tidak berubah.
+      if (profileRunning(profile)) {
+        const stop = actionButton("Stop profile", () => {
+          stop.disabled = true;
+          void (async () => {
+            // Tidak ada yang dihentikan tanpa konfirmasi: stop_profile hanya
+            // menyentuh layanan yang tercantum di profil ini, jadi nama profil
+            // dan daftar layanannya disebut lebih dulu, termasuk layanan yang
+            // juga dipakai profil lain yang sedang berjalan.
+            const shared = profile.services.filter((id) =>
+              profiles.some(
+                (other) =>
+                  other.name !== profile.name &&
+                  profileRunning(other) &&
+                  other.services.includes(id),
+              ),
+            );
+            const others = profiles
+              .filter(
+                (other) =>
+                  other.name !== profile.name &&
+                  profileRunning(other) &&
+                  other.services.some((id) => profile.services.includes(id)),
+              )
+              .map((other) => other.name);
+            const lines = [`Stopping ${profile.name} stops: ${profile.services.join(", ")}.`];
+            if (shared.length > 0) {
+              lines.push(
+                `${shared.join(", ")} ${shared.length === 1 ? "is" : "are"} also used by ${others.join(", ")}, so ${shared.length === 1 ? "it" : "they"} will stop too.`,
+              );
+            }
+            const answer = await askForm(
+              `Stop profile ${profile.name}`,
+              [
+                {
+                  key: "name",
+                  label: `Type ${profile.name} to confirm`,
+                  hint: lines.join(" "),
+                  validate: (raw) =>
+                    raw.trim() === profile.name
+                      ? null
+                      : `Type ${profile.name} exactly to confirm.`,
+                },
+              ],
+              "Stop profile",
+            );
+            if (answer === null) {
+              stop.disabled = false;
+              return;
+            }
+            try {
+              const report = await call<ActionReport>("stop_profile", { name: profile.name });
+              const text = reportText(report);
+              if (text) {
+                banner(text, report.failed.length ? "error" : "success");
+              }
+              await refresh();
+              if (panelIs("Profiles")) {
+                openProfiles();
+              }
+            } catch {
+              // call() sudah menampilkan galatnya apa adanya.
+            } finally {
+              stop.disabled = false;
+            }
+          })();
+        });
+        stop.title = `Stop the services this profile started (${profile.services.join(", ")})`;
+        actions.appendChild(stop);
+      }
       row.append(name, state, actions);
       list.appendChild(row);
     }

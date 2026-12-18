@@ -461,9 +461,11 @@ const openPath = async (doc, labels) => {
   await openPath(document, ["Tools", "Database..."]);
   await wait(450);
   const dbSelect = document.querySelector("#panel-body select");
+  // Dua entri: satu berkasnya ada, satu berkasnya sudah dihapus (byte_size 0).
   ok("Database: daftar backup dari manifest tampil",
-    !!dbSelect && dbSelect.options.length === 1 &&
-      dbSelect.options[0]?.value === "mysql-blog-1700000100.sql",
+    !!dbSelect && dbSelect.options.length === 2 &&
+      dbSelect.options[0]?.value === "mysql-blog-1700000100.sql" &&
+      dbSelect.options[1]?.value === "mysql-blog-1699990000.sql",
     dbSelect ? [...dbSelect.options].map((option) => option.value).join(",") : "tidak ada select");
   const dbTarget = document.querySelector("#panel-body .setup-state")?.textContent ?? "";
   ok("Database: nama database tujuan ditampilkan", dbTarget === "target database: blog (MariaDB)", dbTarget);
@@ -523,6 +525,10 @@ const openPath = async (doc, labels) => {
   const nlButton = [...nlDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
   ok("Database: tanpa daftar backup tidak ada tombol setengah jadi",
     nlText.includes("could not read the list of backups") && !nlButton, nlText.slice(0, 160));
+  ok("Database: galat daftar backup menyebut langkah berikutnya",
+    nlText.includes("Check that the folder exists and can be read") &&
+      nlText.includes("make a new backup from MySQL"),
+    nlText.slice(-140));
   noListFrame.remove();
 
   const emptyFrame = await frame("nobackups=1");
@@ -612,6 +618,72 @@ const openPath = async (doc, labels) => {
     pfBanner.className.includes("banner--error") && pfBanner.textContent.includes("failed"),
     pfBanner.textContent);
   profileFailFrame.remove();
+
+  // Stop profile: hanya di baris profil yang layanannya menyala.
+  const stopProfileFrame = await frame("mysql=1");
+  const spDoc = stopProfileFrame.contentWindow.document;
+  await openPath(spDoc, ["Tools", "Profiles", "Profile details..."]);
+  const spRow = [...spDoc.querySelectorAll("#panel-body .setup-row")]
+    .find((row) => row.textContent.includes("Web klasik"));
+  const spStop = [...(spRow?.querySelectorAll(".link-btn") ?? [])]
+    .find((b) => b.textContent === "Stop profile");
+  ok("profil: tombol Stop profile muncul di profil yang sedang berjalan",
+    !!spStop, spRow ? [...spRow.querySelectorAll(".link-btn")].map((b) => b.textContent).join(",") : "baris tidak ada");
+  if (spStop) {
+    spStop.click();
+    await wait(400);
+  }
+  const spDialog = spDoc.getElementById("dialog");
+  const spTitle = spDoc.getElementById("dialog-title").textContent;
+  const spHint = spDoc.querySelector("#dialog-body .panel-note")?.textContent ?? "";
+  const spCallsBefore = stopProfileFrame.contentWindow.__CALLS__
+    .filter((call) => call.cmd === "stop_profile").length;
+  ok("profil: Stop profile minta konfirmasi dulu, menyebut profil dan layanannya",
+    spDialog.open === true && spTitle === "Stop profile Web klasik" &&
+      spHint.includes("Stopping Web klasik stops: apache, php, mysql") &&
+      spCallsBefore === 0,
+    spTitle + " / " + spHint.slice(0, 80) + " / panggilan=" + spCallsBefore);
+  const spInput = spDoc.querySelector("#dialog-body input");
+  if (spInput) {
+    spInput.value = "Web klasik";
+    spInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(150);
+    spDoc.getElementById("dialog-form").requestSubmit();
+    await wait(500);
+  }
+  const stopProfileCall = stopProfileFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "stop_profile").pop();
+  ok("profil: sesudah dikonfirmasi, stop_profile dipanggil dengan nama profilnya",
+    !!stopProfileCall && stopProfileCall.args.name === "Web klasik",
+    JSON.stringify(stopProfileCall && stopProfileCall.args));
+  stopProfileFrame.remove();
+
+  // Layanan yang dipakai bersama profil lain yang sedang berjalan disebut di
+  // konfirmasi, karena stop_profile akan menghentikannya juga.
+  const shareFrame = await frame("mysql=1");
+  const shDoc = shareFrame.contentWindow.document;
+  await openPath(shDoc, ["Tools", "Profiles", "Profile details..."]);
+  const shRow = [...shDoc.querySelectorAll("#panel-body .setup-row")]
+    .find((row) => row.textContent.includes("Minimal"));
+  const shStop = [...(shRow?.querySelectorAll(".link-btn") ?? [])]
+    .find((b) => b.textContent === "Stop profile");
+  if (shStop) {
+    shStop.click();
+    await wait(400);
+  }
+  const shHint = shDoc.querySelector("#dialog-body .panel-note")?.textContent ?? "";
+  ok("profil: konfirmasi menyebut layanan yang dipakai profil lain yang berjalan",
+    shHint.includes("Stopping Minimal stops: mysql") &&
+      shHint.includes("also used by Web klasik") && shHint.includes("will stop too"),
+    shHint.slice(0, 140));
+  shareFrame.remove();
+
+  const noStopFrame = await frame("norun=1");
+  const nsDoc = noStopFrame.contentWindow.document;
+  await openPath(nsDoc, ["Tools", "Profiles", "Profile details..."]);
+  ok("profil: profil yang tidak berjalan tidak menawarkan Stop profile",
+    ![...nsDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Stop profile"),
+    [...nsDoc.querySelectorAll("#panel-body .link-btn")].map((b) => b.textContent).join(",").slice(0, 80));
+  noStopFrame.remove();
 
   // ---- B-27: SSL satu klik di panel Sites
   const sslFrame = await frame("scene=sites");
@@ -969,10 +1041,18 @@ const openPath = async (doc, labels) => {
   }
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
-  const detailCards = [...document.querySelectorAll("#panel-body .site-card-label")].map((n) => n.textContent);
+  const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
   ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tiga kartu",
     detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,PHP,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
+  // Kalimat kartu PHP harus tetap benar sebelum dan sesudah versi per situs
+  // ada: tidak boleh mengklaim versi per situs belum tersedia.
+  const phpCard = [...document.querySelectorAll("#panel-body .site-cards .site-card")]
+    .find((box) => box.querySelector(".site-card-label")?.textContent === "PHP");
+  const phpHint = phpCard?.querySelector(".site-card-hint")?.textContent ?? "";
+  ok("detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs",
+    phpHint === "PHP version for this site.",
+    phpHint);
   ok("detail situs: PHP ditampilkan sebagai teks, bukan pemilih",
     !document.querySelector("#panel-body .site-cards select"),
     String(!!document.querySelector("#panel-body .site-cards select")));
@@ -993,8 +1073,218 @@ const openPath = async (doc, labels) => {
       return !!sqlsan && sqlsan.disabled === true && sqlsan.title.includes("Start MariaDB");
     })(),
     "");
+  // Berkas: satu tingkat, urut nama, folder dibedakan, ukuran dan waktu ubah.
+  const fileRows = [...document.querySelectorAll("#panel-body .site-files .site-file")];
+  const fileNames = fileRows.map((row) => row.querySelector(".site-file-name").textContent);
+  const folderRow = fileRows.find((row) => row.classList.contains("is-folder"));
+  const bigRow = fileRows.find((row) => row.querySelector(".site-file-name").textContent === "README.md");
+  ok("Berkas: daftar satu tingkat dari list_site_files, urut seperti dikirim backend",
+    fileNames.join(",") === "app/,public/,.larasan-notes.txt,index.php,README.md",
+    fileNames.join(","));
+  ok("Berkas: folder dibedakan dari berkas dan ukurannya terbaca",
+    !!folderRow && folderRow.querySelector(".site-file-size").textContent === "folder" &&
+      !!bigRow && bigRow.querySelector(".site-file-size").textContent === "2.0 MB" &&
+      document.querySelector("#panel-body .site-files .site-file-name").getAttribute("title").includes("folder"),
+    (folderRow ? folderRow.querySelector(".site-file-size").textContent : "tidak ada folder") + " / " +
+      (bigRow ? bigRow.querySelector(".site-file-size").textContent : "tidak ada README"));
+  ok("Berkas: waktu ubah tampil dan entri tanpa waktu dibiarkan kosong",
+    !!bigRow && bigRow.querySelector(".site-file-time").textContent.length > 0,
+    bigRow ? bigRow.querySelector(".site-file-time").textContent : "");
+
+  // Catatan: dibaca saat halaman dibuka, disimpan lewat tombol, lalu bertanda.
+  const notesInput = document.querySelector("#panel-body .site-notes");
+  const notesSave = [...document.querySelectorAll("#panel-body .site-notes-actions .panel-btn")]
+    .find((b) => b.textContent === "Save notes");
+  const notesCalls = window.__CALLS__.filter((call) => call.cmd === "read_site_notes");
+  ok("Catatan: berkas yang belum ada dibaca sebagai catatan kosong, bukan galat",
+    !!notesInput && notesInput.value === "" && notesSave && notesSave.disabled === false &&
+      notesCalls.length === 1 && notesCalls[0].args.name === "laravel-app",
+    notesInput ? JSON.stringify(notesInput.value) : "tidak ada kotak catatan");
+  if (notesInput && notesSave) {
+    notesInput.value = "Deploy lewat git pull. Jangan hapus folder public.";
+    notesSave.click();
+    await wait(400);
+  }
+  const writeCall = window.__CALLS__.filter((call) => call.cmd === "write_site_notes").pop();
+  const notesStatus = document.querySelector("#panel-body .site-notes-status");
+  ok("Catatan: Save mengirim isi kotak catatan dan menandai waktu tersimpan",
+    !!writeCall && writeCall.args.name === "laravel-app" &&
+      writeCall.args.text === "Deploy lewat git pull. Jangan hapus folder public." &&
+      !!notesStatus && /^Saved \d\d:\d\d$/.test(notesStatus.textContent),
+    (writeCall ? writeCall.args.text.slice(0, 20) : "tidak ada write") + " / " +
+      (notesStatus ? notesStatus.textContent : ""));
+
+  // ---- composer di kartu PHP ----
+  const composerBox = document.querySelector("#panel-body .composer-actions");
+  const composerButtons = [...(composerBox?.querySelectorAll(".link-btn") ?? [])];
+  ok("composer: dua tombol di kartu PHP, bukan aksi utama",
+    composerButtons.length === 2 &&
+      composerButtons[0].textContent === "Composer install" &&
+      composerButtons[1].textContent === "Composer update" &&
+      composerButtons.every((b) => !b.classList.contains("primary")) &&
+      !!document.querySelector("#panel-body .site-cards .site-card .composer-actions"),
+    composerButtons.map((b) => b.textContent).join(","));
+  if (composerButtons[0]) {
+    composerButtons[0].click();
+    await wait(500);
+  }
+  const composerCall = window.__CALLS__.filter((call) => call.cmd === "composer_run").pop();
+  const composerStatus = document.querySelector("#panel-body .composer-status");
+  const logsButton = composerStatus?.querySelector(".composer-log");
+  ok("composer: install mengirim aksi install dan menyebut berkas lognya",
+    !!composerCall && composerCall.args.name === "laravel-app" && composerCall.args.action === "install" &&
+      !!composerStatus && composerStatus.textContent.includes("Composer install finished") &&
+      composerStatus.textContent.includes("laravel-app-composer.log") && !!logsButton,
+    composerStatus ? composerStatus.textContent.slice(0, 90) : "tidak ada status");
+  const openPathBefore = window.__CALLS__.filter((call) => call.cmd === "open_path").length;
+  if (logsButton) {
+    logsButton.click();
+    await wait(250);
+  }
+  const logsCall = window.__CALLS__.filter((call) => call.cmd === "open_path").pop();
+  ok("composer: jalan ke log membuka folder logs",
+    window.__CALLS__.filter((call) => call.cmd === "open_path").length === openPathBefore + 1 &&
+      logsCall.args.kind === "logs",
+    JSON.stringify(logsCall && logsCall.args));
+
+  // Situs tanpa Procfile: bagian Processes tidak muncul sama sekali.
+  const noProcFrame = await frame("noprocfile=1");
+  const npDoc = noProcFrame.contentWindow.document;
+  const npName = npDoc.querySelector("#site-list .site-name");
+  if (npName) {
+    npName.click();
+    await wait(600);
+  }
+  const npSection = npDoc.querySelector("#panel-body .site-processes");
+  ok("proses: situs tanpa Procfile tidak menampilkan bagian Processes",
+    !!npSection && npSection.classList.contains("hidden") &&
+      npDoc.querySelectorAll("#panel-body .site-process").length === 0,
+    npSection ? npSection.className : "tidak ada bagian");
+  noProcFrame.remove();
+
+  // Composer yang ditolak backend: pesannya apa adanya, statusnya jujur.
+  const composerFailFrame = await frame("composerfail=1");
+  const cfDoc = composerFailFrame.contentWindow.document;
+  const cfName = cfDoc.querySelector("#site-list .site-name");
+  if (cfName) {
+    cfName.click();
+    await wait(600);
+  }
+  const cfButton = [...cfDoc.querySelectorAll("#panel-body .composer-actions .link-btn")]
+    .find((b) => b.textContent === "Composer install");
+  if (cfButton) {
+    cfButton.click();
+    await wait(500);
+  }
+  const cfBanner = cfDoc.getElementById("banner").textContent;
+  const cfStatus = cfDoc.querySelector("#panel-body .composer-status")?.textContent ?? "";
+  ok("composer: penolakan backend tampil apa adanya dan statusnya jujur",
+    cfBanner.includes("Composer is not installed. Install it from Quick Add first.") &&
+      cfStatus === "Composer install was not run.",
+    cfBanner.slice(0, 90) + " / " + cfStatus);
+  composerFailFrame.remove();
+
+  // Composer yang selesai dengan kode keluar bukan nol.
+  const composerBadFrame = await frame("composerbad=1");
+  const cbDoc = composerBadFrame.contentWindow.document;
+  const cbName = cbDoc.querySelector("#site-list .site-name");
+  if (cbName) {
+    cbName.click();
+    await wait(600);
+  }
+  const cbButton = [...cbDoc.querySelectorAll("#panel-body .composer-actions .link-btn")]
+    .find((b) => b.textContent === "Composer update");
+  if (cbButton) {
+    cbButton.click();
+    await wait(500);
+  }
+  const cbStatus = cbDoc.querySelector("#panel-body .composer-status")?.textContent ?? "";
+  const cbBanner = cbDoc.getElementById("banner");
+  ok("composer: keluaran gagal menyebut kode keluar dan berkas lognya",
+    cbStatus.includes("Composer update failed (exit code 2)") &&
+      cbStatus.includes("laravel-app-composer.log") &&
+      cbBanner.className.includes("banner--error"),
+    cbStatus.slice(0, 100));
+  composerBadFrame.remove();
+
+  // ---- Processes dari Procfile ----
+  const processSection = document.querySelector("#panel-body .site-processes");
+  const processRows = [...document.querySelectorAll("#panel-body .site-process")];
+  const commandCell = processRows[1]?.querySelector(".site-process-command");
+  ok("proses: bagian Processes tampil dari list_site_services",
+    !!processSection && !processSection.classList.contains("hidden") && processRows.length === 2 &&
+      processRows[0].querySelector(".site-process-name").textContent === "web" &&
+      processRows[1].querySelector(".site-process-name").textContent === "worker",
+    processRows.map((r) => r.querySelector(".site-process-name").textContent).join(","));
+  ok("proses: keadaan berjalan atau berhenti terbaca, perintah dipotong dengan tooltip lengkap",
+    processRows[0]?.classList.contains("is-running") === true &&
+      processRows[0].querySelector(".site-process-state").textContent === "running" &&
+      processRows[1].querySelector(".site-process-state").textContent === "stopped" &&
+      getComputedStyle(commandCell).textOverflow === "ellipsis" &&
+      getComputedStyle(commandCell).whiteSpace === "nowrap" &&
+      getComputedStyle(commandCell).overflow === "hidden" &&
+      commandCell.title.startsWith("php artisan queue:work") &&
+      Math.round(processRows[1].getBoundingClientRect().height) <= 26,
+    (commandCell ? getComputedStyle(commandCell).textOverflow + " " + getComputedStyle(commandCell).whiteSpace : "tidak ada perintah") + " / tinggi " +
+      Math.round(processRows[1]?.getBoundingClientRect().height ?? 0));
+  const workerAction = processRows[1]?.querySelector(".link-btn");
+  ok("proses: entri berhenti menawarkan Start, entri menyala menawarkan Stop",
+    processRows[0]?.querySelector(".link-btn")?.textContent === "Stop" &&
+      workerAction?.textContent === "Start",
+    (processRows[0]?.querySelector(".link-btn")?.textContent ?? "") + "/" + (workerAction?.textContent ?? ""));
+  if (workerAction) {
+    workerAction.click();
+    await wait(600);
+  }
+  const startServiceCall = window.__CALLS__.filter((call) => call.cmd === "start_site_service").pop();
+  const workerRowAfter = [...document.querySelectorAll("#panel-body .site-process")][1];
+  ok("proses: Start mengirim nama situs dan nama entri, lalu keadaan diperbarui",
+    !!startServiceCall && startServiceCall.args.name === "laravel-app" && startServiceCall.args.service === "worker" &&
+      workerRowAfter?.classList.contains("is-running") === true &&
+      workerRowAfter?.querySelector(".link-btn")?.textContent === "Stop",
+    JSON.stringify(startServiceCall && startServiceCall.args) + " / " +
+      (workerRowAfter?.querySelector(".site-process-state")?.textContent ?? ""));
   document.getElementById("panel-close").click();
   await wait(150);
+
+  // Catatan yang ditolak backend (lebih dari 1 MB) tampil apa adanya.
+  const notesFailFrame = await frame("notesfail=1");
+  const nfDoc = notesFailFrame.contentWindow.document;
+  await openPath(nfDoc, ["www", "Sites"]);
+  const nfName = nfDoc.querySelector("#site-list .site-name");
+  if (nfName) {
+    nfName.click();
+    await wait(500);
+  }
+  const nfInput = nfDoc.querySelector("#panel-body .site-notes");
+  const nfSave = [...nfDoc.querySelectorAll("#panel-body .site-notes-actions .panel-btn")]
+    .find((b) => b.textContent === "Save notes");
+  if (nfInput && nfSave) {
+    nfInput.value = "x".repeat(64);
+    nfSave.click();
+    await wait(500);
+  }
+  const nfBanner = nfDoc.getElementById("banner").textContent;
+  const nfStatus = nfDoc.querySelector("#panel-body .site-notes-status");
+  ok("Catatan: penolakan karena lebih dari 1 MB ditampilkan apa adanya",
+    nfBanner.includes("more than the 1048576 byte limit") &&
+      !!nfStatus && nfStatus.textContent === "Not saved.",
+    nfBanner.slice(0, 120) + " / " + (nfStatus ? nfStatus.textContent : ""));
+  notesFailFrame.remove();
+
+  // Folder kosong: dikatakan kosong, bukan daftar kosong tanpa keterangan.
+  const kosongFrame = await frame("emptyfiles=1");
+  const efDoc = kosongFrame.contentWindow.document;
+  await openPath(efDoc, ["www", "Sites"]);
+  const efName = efDoc.querySelector("#site-list .site-name");
+  if (efName) {
+    efName.click();
+    await wait(500);
+  }
+  ok("Berkas: folder kosong dikatakan kosong",
+    efDoc.querySelector("#panel-body .site-files").textContent === "This folder is empty.",
+    efDoc.querySelector("#panel-body .site-files").textContent.slice(0, 60));
+  kosongFrame.remove();
 
   // Backend yang menyalakan layanan saat aplikasi dibuka (src-tauri/src/state.rs),
   // bukan UI. UI tidak boleh memanggil start_all sendiri, kalau tidak layanan
@@ -1008,10 +1298,15 @@ const openPath = async (doc, labels) => {
     "start_all dipanggil " + autoStarted + " kali dari UI");
   autoFrame.remove();
 
-  // Di jendela lebar, isi halaman berhenti di batas maksimum.
+  // Di jendela lebar, isi halaman berhenti di batas maksimum, dan panel yang
+  // dibuka di atasnya memakai batas yang sama supaya sejajar.
   const dashWidth = document.querySelector("#dashboard").getBoundingClientRect().width;
   ok("lebar: isi halaman berbatas, tidak melar mengikuti jendela",
     dashWidth <= 1241, Math.round(dashWidth) + " px");
+  const panelMax = getComputedStyle(document.getElementById("panel")).maxWidth;
+  const dashMax = getComputedStyle(document.getElementById("dashboard")).maxWidth;
+  ok("lebar: panel memakai batas lebar yang sama dengan halaman",
+    panelMax === dashMax && panelMax === "1240px", panelMax + " / " + dashMax);
 
   // SQLsan dari panel Database saat MariaDB menyala.
   const sqlFrame = await frame("mysql=1");
@@ -1029,13 +1324,154 @@ const openPath = async (doc, labels) => {
     !!sqlCall && sqlCall.args.host === "127.0.0.1" && sqlCall.args.port === 3306 &&
       sqlCall.args.user === "larasan" && sqlCall.args.database === "larasan",
     JSON.stringify(sqlCall && sqlCall.args));
+  // Backup yang berkasnya sudah hilang: tetap terdaftar, tidak bisa dipulihkan.
+  const backupOptions = [...sqlDoc.querySelectorAll("#panel-body select option")].map((o) => o.textContent);
+  const missingOption = backupOptions.find((text) => text.includes("mysql-blog-1699990000.sql"));
+  ok("backup: entri yang berkasnya hilang tetap terdaftar dan diberi keterangan",
+    !!missingOption && missingOption.includes("file not found") &&
+      backupOptions.some((text) => text.includes("2.0 MB")),
+    backupOptions.join(" | "));
+  const backupSelect = sqlDoc.querySelector("#panel-body select");
+  const backupRestore = [...sqlDoc.querySelectorAll("#panel-body .setup-actions button")]
+    .find((b) => b.textContent === "Restore...");
+  if (backupSelect && missingOption) {
+    backupSelect.value = "mysql-blog-1699990000.sql";
+    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(250);
+  }
+  const missingState = sqlDoc.querySelector("#panel-body .setup-state").textContent;
+  ok("backup: memilih entri yang hilang mematikan Restore dan menjelaskan sebabnya",
+    !!backupRestore && backupRestore.disabled === true &&
+      missingState.includes("not in data/backups"),
+    (backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol") + " / " + missingState);
+  if (backupSelect) {
+    backupSelect.value = "mysql-blog-1700000100.sql";
+    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(250);
+  }
+  ok("backup: entri yang berkasnya ada tetap bisa dipulihkan",
+    !!backupRestore && backupRestore.disabled === false,
+    backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol");
+  // phpMyAdmin: tombolnya tetap ada dan tetap aktif walau MariaDB berhenti
+  // atau phpMyAdmin belum terpasang; penolakan backend yang menjelaskan.
+  const pmaButton = [...sqlDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((b) => b.textContent === "Open phpMyAdmin");
+  ok("phpMyAdmin: tombol ada di panel Database dan tetap aktif",
+    !!pmaButton && pmaButton.disabled === false, pmaButton ? pmaButton.title : "tombol tidak ada");
+  if (pmaButton) {
+    pmaButton.click();
+    await wait(500);
+  }
+  const pmaCall = sqlFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "open_phpmyadmin").pop();
+  const pmaBanner = sqlDoc.getElementById("banner").textContent;
+  ok("phpMyAdmin: tombol memanggil open_phpmyadmin dan menyebut alamatnya",
+    !!pmaCall && pmaBanner.includes("phpMyAdmin opened at http://phpmyadmin.test"),
+    pmaBanner.slice(0, 90));
   sqlFrame.remove();
 
-  document.getElementById("out").textContent = JSON.stringify(results);
+  const pmaFailFrame = await frame("pmafail=1");
+  const pmaFailDoc = pmaFailFrame.contentWindow.document;
+  await openPath(pmaFailDoc, ["Tools", "Database..."]);
+  await wait(400);
+  const pmaFailButton = [...pmaFailDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((b) => b.textContent === "Open phpMyAdmin");
+  if (pmaFailButton) {
+    pmaFailButton.click();
+    await wait(500);
+  }
+  const pmaFailBanner = pmaFailDoc.getElementById("banner").textContent;
+  ok("phpMyAdmin: penolakan backend tampil apa adanya",
+    pmaFailBanner.includes("phpMyAdmin is not installed. Install it from Quick Add first."),
+    pmaFailBanner.slice(0, 110));
+  pmaFailFrame.remove();
+
+  // ---- php_masalah per situs (backend tahap kedua) ----
+  // Field yang belum ada di JSON berarti sehat: tidak ada lencana, tidak ada
+  // baris peringatan, dan tidak ada galat.
+  const cleanBadges = document.querySelectorAll("#site-list .site-badge-warn").length;
+  ok("php_masalah: field yang belum dikirim backend tidak menampilkan apa pun",
+    cleanBadges === 0 && !document.getElementById("dashboard-error").textContent.trim(),
+    "lencana=" + cleanBadges);
+
+  const nullFrame = await frame("phpnull=1");
+  await wait(600);
+  ok("php_masalah: null secara eksplisit juga tidak menampilkan apa pun",
+    nullFrame.contentWindow.document.querySelectorAll("#site-list .site-badge-warn").length === 0 &&
+      !nullFrame.contentWindow.document.getElementById("dashboard-error").textContent.trim(),
+    "lencana=" + nullFrame.contentWindow.document.querySelectorAll("#site-list .site-badge-warn").length);
+  nullFrame.remove();
+
+  // Frame dengan batas waktu: kalau halamannya tidak siap, pemeriksaan di
+  // bawah melaporkan kegagalan, bukan diam-diam dilewati.
+  const masalahFrame = await Promise.race([frame("phpproblem=1"), wait(6000).then(() => null)]);
+  ok("php_masalah: halaman dengan situs bermasalah siap diperiksa",
+    !!masalahFrame, masalahFrame ? "siap" : "frame tidak siap dalam 6 detik");
+  const phpDoc = masalahFrame ? masalahFrame.contentWindow.document : document.createElement("div");
+  await wait(700);
+  const warnRows = [...phpDoc.querySelectorAll("#site-list .site-row")].filter((row) =>
+    row.querySelector(".site-badge-warn"));
+  const warnBadge = warnRows[0]?.querySelector(".site-badge-warn");
+  const expectedProblem =
+    "PHP 8.3 untuk situs ini tidak bisa dinyalakan: port 9000 sudah dipakai program lain, jadi situs ini belum bisa dibuka.";
+  ok("php_masalah: lencana hanya di situs yang bermasalah",
+    warnRows.length === 1 && warnRows[0].textContent.includes("laravel-app") &&
+      warnRows[0].querySelector(".site-php").textContent.includes("8.3") &&
+      warnRows[0].querySelector(".site-badge-warn").title === expectedProblem,
+    "baris berlencana: " + warnRows.length + " / " + (warnBadge ? warnBadge.title.slice(0, 40) : "tidak ada"));
+  const rowBox = warnRows[0]?.getBoundingClientRect();
+  const listNode = phpDoc.getElementById("site-list");
+  ok("php_masalah: lencana tidak menggeser tata letak baris situs",
+    !!rowBox && Math.round(rowBox.height) === 41 &&
+      listNode.scrollWidth <= listNode.clientWidth + 1,
+    (rowBox ? Math.round(rowBox.height) + " px" : "tidak ada baris") + " / " +
+      listNode.scrollWidth + " vs " + listNode.clientWidth);
+  const phpSiteName = [...phpDoc.querySelectorAll("#site-list .site-name")]
+    .find((node) => node.textContent.includes("laravel-app"));
+  if (phpSiteName) {
+    phpSiteName.click();
+    await wait(500);
+  }
+  const detailWarning = phpDoc.querySelector("#panel-body .site-detail-warning");
+  ok("php_masalah: panel detail menampilkan kalimatnya apa adanya",
+    !!detailWarning && detailWarning.textContent.trim() === expectedProblem,
+    detailWarning ? detailWarning.textContent.trim().slice(0, 60) : "tidak ada baris peringatan");
+  const warningTop = detailWarning?.getBoundingClientRect().top ?? 0;
+  const cardsTop = phpDoc.querySelector("#panel-body .site-cards")?.getBoundingClientRect().top ?? 0;
+  ok("php_masalah: baris peringatan tidak menutupi tombol atau kartu",
+    !!detailWarning && warningTop > 0 && cardsTop >= detailWarning.getBoundingClientRect().bottom - 1,
+    "peringatan bawah " + Math.round(detailWarning?.getBoundingClientRect().bottom ?? 0) +
+      ", kartu atas " + Math.round(cardsTop));
+  phpDoc.getElementById("panel-close").click();
+  await wait(200);
+  const healthyRow = [...phpDoc.querySelectorAll("#site-list .site-row")]
+    .find((row) => row.textContent.includes("blog"));
+  ok("php_masalah: situs sehat di daftar yang sama tetap tanpa lencana",
+    !!healthyRow && !healthyRow.querySelector(".site-badge-warn"),
+    healthyRow ? "blog tanpa lencana" : "baris blog tidak ada");
+  if (masalahFrame) { masalahFrame.remove(); }
+
+  // Pemeriksaan penutup: selalu yang terakhir. Kalau proses berhenti di
+  // tengah, pemeriksaan ini tidak terdaftar dan jumlah hasil tidak lagi sama
+  // dengan patokan, jadi pemotongan tidak bisa lolos sebagai hasil yang lebih
+  // pendek.
+  ok("penutup: seluruh pemeriksaan dijalankan sampai akhir", true, "selesai");
+  const outNode = document.getElementById("out");
+  outNode.textContent = JSON.stringify(results);
+  // Penanda bahwa halaman benar-benar sampai akhir, bukan berhenti karena
+  // anggaran waktu maya habis.
+  outNode.setAttribute("data-done", "1");
 })().catch((error) => {
   document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);
 });
 `;
+
+// Patokan jumlah pemeriksaan dihitung dari sumber, bukan dari jumlah yang
+// benar-benar jalan: angka yang dijalankan selalu sama dengan dirinya sendiri,
+// jadi tidak bisa dipakai untuk mendeteksi pemeriksaan yang hilang.
+const expectedChecks = (checks.match(/\bok\s*\(/g) || []).length;
+const expectedNames = (checks.match(/\bok\(\s*"((?:[^"\\]|\\.)*)"/g) || []).map((call) =>
+  call.replace(/^ok\(\s*"/, "").replace(/"$/, "").replace(/\\"/g, '"'),
+);
 
 const marker = '<script type="module" src="main.js"></script>';
 const html = readFileSync(join(dist, "index.html"), "utf8");
@@ -1082,7 +1518,11 @@ server.listen(port, "127.0.0.1", () => {
     "--disable-gpu",
     "--hide-scrollbars",
     "--window-size=1024,700",
-    "--virtual-time-budget=90000",
+    // Anggaran waktu maya harus cukup untuk seluruh pemeriksaan. Nilai lama
+    // 90000 habis sebelum bagian terakhir, dan bagian yang belum sempat jalan
+    // hilang tanpa galat: hasilnya tampak lulus padahal beberapa pemeriksaan
+    // tidak pernah dijalankan.
+    "--virtual-time-budget=240000",
     "--dump-dom",
     `http://127.0.0.1:${port}/index.html`,
   ]);
@@ -1097,7 +1537,22 @@ server.listen(port, "127.0.0.1", () => {
     server.close();
     process.exit(2);
   });
+  // Batas waktu nyata untuk seluruh proses: pemeriksaan yang menggantung tidak
+  // boleh menggantungkan CI tanpa batas.
+  const watchdog = setTimeout(() => {
+    console.error("pemeriksaan tidak selesai dalam 180 detik; proses peramban dihentikan");
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Sudah berhenti.
+    }
+    server.close();
+    process.exit(1);
+  }, 180000);
+  watchdog.unref?.();
+
   child.on("close", () => {
+    clearTimeout(watchdog);
     server.close();
     const match = dom.match(/<pre id="out"[^>]*>([\s\S]*?)<\/pre>/);
     if (!match) {
@@ -1112,13 +1567,43 @@ server.listen(port, "127.0.0.1", () => {
       process.exit(1);
     }
     const failed = results.filter((item) => !item.pass);
+    const done = /data-done="1"/.test(dom);
+    const ranNames = new Set(results.map((item) => item.name));
+    const missing = expectedNames.filter((name) => !ranNames.has(name));
+    const counts = {
+      patokan: expectedChecks,
+      dijalankan: results.length,
+      lulus: results.length - failed.length,
+      selisih: expectedChecks - results.length,
+    };
     if (asJson) {
-      console.log(JSON.stringify({ results, failed: failed.length }, null, 2));
+      console.log(JSON.stringify({ results, failed: failed.length, counts, done, missing }, null, 2));
     } else {
       for (const item of results) {
         console.log(`${item.pass ? "OK  " : "FAIL"} ${item.name}${item.detail ? "  [" + item.detail + "]" : ""}`);
       }
-      console.log(`\n${results.length - failed.length}/${results.length} pemeriksaan lulus`);
+      console.log(
+        `\npatokan ${counts.patokan} · dijalankan ${counts.dijalankan} · lulus ${counts.lulus}` +
+          (counts.selisih === 0 ? "" : ` · selisih ${counts.selisih}`),
+      );
+      if (missing.length > 0) {
+        console.log(`pemeriksaan yang tidak sempat jalan (${missing.length}):`);
+        for (const name of missing) {
+          console.log(`  - ${name}`);
+        }
+      }
+    }
+    if (!done) {
+      console.error(
+        "halaman berhenti sebelum selesai (anggaran waktu maya habis atau UI tidak selesai dimuat): pemeriksaan tidak lengkap",
+      );
+      process.exit(1);
+    }
+    if (counts.selisih !== 0) {
+      console.error(
+        `jumlah pemeriksaan tidak sama dengan patokan: patokan ${counts.patokan}, dijalankan ${counts.dijalankan}, selisih ${counts.selisih}`,
+      );
+      process.exit(1);
     }
     process.exit(failed.length === 0 ? 0 : 1);
   });
