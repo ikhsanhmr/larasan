@@ -187,11 +187,7 @@ pub async fn quick_app(
     checksum: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QuickAppPlan, String> {
-    let kind = match kind.as_str() {
-        "blank" => QuickAppKind::Blank,
-        "laravel" => QuickAppKind::Laravel,
-        other => return Err(format!("unknown application type: {other}")),
-    };
+    let kind = QuickAppKind::from_id(&kind).map_err(error_text)?;
     state.with(|core| {
         core.quick_app(kind, &name, checksum.as_deref(), &CurlFetcher::system())
             .map_err(error_text)

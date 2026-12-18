@@ -25,6 +25,26 @@ pub struct QuickAppPlan {
     pub notes: Vec<String>,
 }
 
+impl QuickAppKind {
+    /// Memetakan nama jenis dari UI ke jenis yang dikenal. Nama yang tidak
+    /// dikenal ditolak, supaya jenis yang sudah dihapus (mis. "wordpress")
+    /// tidak diam-diam dianggap proyek kosong.
+    pub fn from_id(id: &str) -> Result<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "blank" => Ok(QuickAppKind::Blank),
+            "laravel" => Ok(QuickAppKind::Laravel),
+            other => Err(Error::config(format!("unknown application type: {other}"))),
+        }
+    }
+
+    pub fn id(&self) -> &'static str {
+        match self {
+            QuickAppKind::Blank => "blank",
+            QuickAppKind::Laravel => "laravel",
+        }
+    }
+}
+
 const BLANK_INDEX: &str = "<?php\n// Proyek baru dari Larasan\ndeclare(strict_types=1);\n\n$judul = 'Proyek baru siap';\n?>\n<!doctype html>\n<html lang=\"id\">\n<head>\n  <meta charset=\"utf-8\">\n  <title><?= htmlspecialchars($judul) ?></title>\n</head>\n<body>\n  <h1><?= htmlspecialchars($judul) ?></h1>\n  <p>Ubah berkas ini di folder proyek. PHP versi <?= PHP_VERSION ?>.</p>\n</body>\n</html>\n";
 
 pub fn plan(
@@ -148,5 +168,21 @@ mod tests {
         assert_eq!(plan.commands.len(), 1);
         assert!(plan.commands[0].contains(&"create-project".to_string()));
         assert!(plan.commands[0].contains(&"laravel/laravel".to_string()));
+    }
+
+    #[test]
+    fn jenis_quick_app_yang_tidak_dikenal_ditolak() {
+        assert_eq!(
+            QuickAppKind::from_id("blank").expect("blank"),
+            QuickAppKind::Blank
+        );
+        assert_eq!(
+            QuickAppKind::from_id("Laravel").expect("laravel"),
+            QuickAppKind::Laravel
+        );
+        // WordPress sudah dihapus dari aplikasi; namanya tidak boleh diterima.
+        assert!(QuickAppKind::from_id("wordpress").is_err());
+        assert!(QuickAppKind::from_id("drupal").is_err());
+        assert!(QuickAppKind::from_id("").is_err());
     }
 }
