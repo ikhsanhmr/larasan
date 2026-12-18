@@ -85,18 +85,20 @@ pub fn parse_app_paths(keluaran: &str) -> Option<String> {
 /// "SQLsan perlu diperbarui", bukan dibiarkan sebagai galat samar.
 pub fn galat_argumen_tidak_dikenal(pesan: &str) -> bool {
     let kecil = pesan.to_ascii_lowercase();
-    let menyebut_argumen = kecil.contains("--host")
-        || kecil.contains("--port")
-        || kecil.contains("--database")
-        || kecil.contains("unexpected argument")
-        || kecil.contains("unknown option")
-        || kecil.contains("unrecognized");
-    let menolak = kecil.contains("unexpected")
-        || kecil.contains("unknown")
-        || kecil.contains("unrecognized")
-        || kecil.contains("invalid")
-        || kecil.contains("error");
-    menyebut_argumen && menolak
+    // Hanya pola parser argumen yang khas. Kata "error" saja tidak cukup:
+    // galat koneksi juga menyebut --host dan --port, dan menyebutnya "versi
+    // lama" adalah kesimpulan yang salah.
+    const POLA: [&str; 4] = [
+        "unexpected argument",
+        "unknown option",
+        "unrecognized argument",
+        "unexpected value",
+    ];
+    if POLA.iter().any(|pola| kecil.contains(pola)) {
+        return true;
+    }
+    // clap: `invalid value 'x' for '--port <PORT>'`.
+    kecil.contains("invalid value") && (kecil.contains("for '--") || kecil.contains("for \"--"))
 }
 
 /// Pesan galat siap tampil untuk satu hasil pemanggilan SQLsan.
@@ -286,6 +288,28 @@ mod tests {
             Some("C:\\Program Files\\SQLsan\\SQLsan.exe")
         );
         assert_eq!(parse_app_paths(""), None);
+    }
+
+    #[test]
+    fn galat_koneksi_yang_menyebut_nama_opsi_bukan_versi_lama() {
+        let pesan = "error: connection refused while connecting (--host 127.0.0.1 --port 3306)";
+        assert!(
+            !galat_argumen_tidak_dikenal(pesan),
+            "galat koneksi tidak boleh disebut versi lama"
+        );
+        let dilaporkan = pesan_galat(Some(1), pesan);
+        assert!(
+            dilaporkan.contains("connection refused"),
+            "pesan asli harus diteruskan apa adanya: {dilaporkan}"
+        );
+        assert!(
+            !dilaporkan.contains("update SQLsan"),
+            "tidak boleh menyuruh memperbarui SQLsan: {dilaporkan}"
+        );
+        // Pola parser yang khas tetap dikenali, termasuk bentuk clap.
+        assert!(galat_argumen_tidak_dikenal(
+            "error: invalid value 'abc' for '--port <PORT>'"
+        ));
     }
 
     #[test]
