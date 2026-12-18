@@ -315,6 +315,45 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 /// SQLsan meminta sendiri kalau perlu. Kalau SQLsan tidak terpasang, atau
 /// versinya belum menerima argumen koneksi, hasilnya galat yang bisa dibaca
 /// pengguna; tidak ada jendela kosong yang dibuka.
+/// Proses dari `Procfile` satu situs, beserta keadaannya.
+#[tauri::command]
+pub async fn list_site_services(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::engine::SiteService>, String> {
+    state.with(|core| core.site_services(&name).map_err(error_text))
+}
+
+/// Menyalakan satu entri Procfile sebuah situs. Nama situs dan nama entri
+/// diteruskan apa adanya; yang memvalidasi keduanya adalah larasan-core.
+#[tauri::command]
+pub async fn start_site_service(
+    name: String,
+    service: String,
+    state: State<'_, AppState>,
+) -> Result<ActionReport, String> {
+    state.with(|core| core.start_site_service(&name, &service).map_err(error_text))
+}
+
+/// Menghentikan satu entri Procfile sebuah situs.
+#[tauri::command]
+pub async fn stop_site_service(
+    name: String,
+    service: String,
+    state: State<'_, AppState>,
+) -> Result<ActionReport, String> {
+    state.with(|core| core.stop_site_service(&name, &service).map_err(error_text))
+}
+
+/// Menghentikan layanan yang dinyalakan sebuah profil.
+#[tauri::command]
+pub async fn stop_profile(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<ActionReport, String> {
+    state.with(|core| core.stop_profile(&name).map_err(error_text))
+}
+
 /// Berkas di folder satu situs, untuk halaman detail situs.
 ///
 /// Entri yang tidak bisa dikirim (symlink ke luar folder situs, entri yang

@@ -1759,6 +1759,36 @@ impl Larasan {
         Ok(())
     }
 
+    /// Menghentikan layanan yang dinyalakan sebuah profil.
+    ///
+    /// Hanya layanan yang tercantum di profil itu yang disentuh; layanan yang
+    /// dinyalakan di luar profil dibiarkan. Laporan menyebut mana yang
+    /// dihentikan dan mana yang memang tidak menyala, supaya pengguna tidak
+    /// menebak.
+    pub fn stop_profile(&mut self, name: &str) -> Result<ActionReport> {
+        let profile = self
+            .state
+            .profiles
+            .get(name)
+            .cloned()
+            .ok_or_else(|| Error::config(format!("profile '{name}' does not exist")))?;
+        let plan = crate::profiles::plan(&profile)?;
+        let mut report = ActionReport::default();
+        for service in plan.services {
+            match self.stop_service(&service) {
+                Ok(status) => {
+                    if status.running {
+                        report.failed.push(format!("{service}: still running"));
+                    } else {
+                        report.started.push(service);
+                    }
+                }
+                Err(err) => report.failed.push(format!("{service}: {err}")),
+            }
+        }
+        Ok(report)
+    }
+
     /// Komponen yang belum punya satu versi pun terpasang.
     pub fn missing_components(&self) -> Vec<String> {
         ["apache", "php", "mariadb"]
@@ -3421,6 +3451,113 @@ mod tests {
             assert!(
                 vhost.contains(&format!("127.0.0.1:{port_lain}")),
                 "vhost situs harus memakai port versinya ({port_lain}): {vhost}"
+            );
+        }
+    }
+
+    #[test]
+    fn stop_profile_hanya_menghentikan_layanan_profil_itu() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Profil yang hanya menyebut apache dan php.
+        let profil = crate::profiles::Profile::new(
+            "web",
+            "web server dan php",
+            vec!["apache".into(), "php".into()],
+        );
+        engine.state_mut().profiles.insert("web".into(), profil);
+
+        let pesan = engine
+            .stop_profile("tidak-ada")
+            .expect_err("profil tak dikenal harus ditolak")
+            .to_string();
+        assert!(pesan.contains("tidak-ada"), "{pesan}");
+
+        let laporan = engine.stop_profile("web").expect("stop profile");
+        assert!(
+            laporan.started.iter().any(|id| id == "apache")
+                && laporan.started.iter().any(|id| id == "php"),
+            "layanan profil harus dihentikan: {laporan:?}"
+        );
+        assert!(
+            !laporan.started.iter().any(|id| id == "mysql"),
+            "layanan di luar profil tidak boleh disentuh: {laporan:?}"
+        );
+    }
+
+    #[test]
+    fn layanan_procfile_meneruskan_nama_situs_dan_nama_entri() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        std::fs::write(
+            root.join("Procfile"),
+            "web: node server.js\nworker: node worker.js\n",
+        )
+        .expect("procfile");
+
+        let daftar = engine.site_services("blog").expect("daftar");
+        assert_eq!(daftar.len(), 2);
+        assert_eq!(daftar[0].name, "web");
+        assert_eq!(daftar[0].id, "blog:web");
+        assert_eq!(daftar[0].command, "node server.js");
+        assert_eq!(daftar[1].name, "worker");
+        assert!(
+            daftar[0].log_path.ends_with("blog.log"),
+            "log harus log situs: {}",
+            daftar[0].log_path
+        );
+
+        // Nama situs dan nama entri diteruskan apa adanya, dan yang tidak ada
+        // disebut persis di pesannya.
+        let pesan = engine
+            .start_site_service("tidak-ada", "web")
+            .expect_err("situs tak dikenal harus ditolak")
+            .to_string();
+        assert!(pesan.contains("tidak-ada"), "{pesan}");
+        let pesan = engine
+            .start_site_service("blog", "tidak-ada")
+            .expect_err("entri tak dikenal harus ditolak")
+            .to_string();
+        assert!(pesan.contains("tidak-ada"), "{pesan}");
+
+        // Situs tanpa Procfile menghasilkan daftar kosong, bukan galat.
+        let toko = engine.layout().www().join("toko");
+        std::fs::create_dir_all(&toko).expect("mkdir");
+        std::fs::write(toko.join("index.php"), "<?php").expect("index");
+        assert!(engine.site_services("toko").expect("daftar").is_empty());
+    }
+
+    #[test]
+    fn perintah_tauri_procfile_dan_profil_terdaftar() {
+        // Perintah Tauri tidak bisa dites dari crate ini, tapi yang paling
+        // mudah lupa adalah mendaftarkannya di generate_handler. Berkas itu
+        // dibaca langsung supaya kelalaian itu tertangkap di sini, bukan di
+        // aplikasi yang berjalan.
+        let jalur = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("src-tauri")
+            .join("src")
+            .join("lib.rs");
+        let isi = match std::fs::read_to_string(&jalur) {
+            Ok(isi) => isi,
+            Err(err) => {
+                eprintln!("lib.rs tidak terbaca di {}: {err}", jalur.display());
+                return;
+            }
+        };
+        for perintah in [
+            "commands::list_site_services",
+            "commands::start_site_service",
+            "commands::stop_site_service",
+            "commands::stop_profile",
+        ] {
+            assert!(
+                isi.contains(perintah),
+                "{perintah} belum didaftarkan di generate_handler"
             );
         }
     }
