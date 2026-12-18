@@ -371,7 +371,7 @@ function openSettings(): void {
         theme: themeSelect.value,
       };
       await call("save_settings", { settings });
-      banner("Settings saved. Restart the services for the new ports to take effect.");
+      banner("Settings saved. Running services were stopped; press Start to run them on the new ports.");
       await refresh();
     });
     actions.appendChild(save);

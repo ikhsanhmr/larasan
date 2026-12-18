@@ -124,6 +124,14 @@ impl Larasan {
         &self.state
     }
 
+    /// Mengganti state di memori, menyimpannya, lalu menyusun ulang spec.
+    pub fn restore_state(&mut self, state: State) -> Result<()> {
+        self.state = state;
+        self.save()?;
+        self.rebuild_specs();
+        Ok(())
+    }
+
     pub fn hosts_path(&self) -> &Path {
         &self.hosts_path
     }
@@ -484,6 +492,11 @@ impl Larasan {
                 settings.web_server
             )));
         }
+        // Port bisa berubah di sini. Proses yang masih hidup memegang port
+        // lama, jadi ia harus berhenti dulu; kalau tidak, konfigurasi baru
+        // tidak pernah dipakai dan start berikutnya menemukan port lama sibuk.
+        self.manager.stop_all();
+
         self.state.settings = settings;
         self.hosts_path = self
             .state
@@ -492,6 +505,7 @@ impl Larasan {
             .clone()
             .unwrap_or_else(platform::default_hosts_path);
         self.save()?;
+        self.rewrite_configs();
         self.rebuild_specs();
         self.sync_sites()?;
         Ok(())
@@ -660,6 +674,31 @@ impl Larasan {
                 "no configuration template for {other}"
             ))),
         }
+    }
+
+    /// Menulis ulang konfigurasi yang memuat port, supaya perubahan
+    /// pengaturan benar-benar sampai ke berkas yang dibaca service.
+    ///
+    /// Berkas ini dibuat oleh Larasan, bukan disunting tangan, jadi
+    /// dibuang lalu dibuat lagi dari pengaturan saat ini.
+    fn rewrite_configs(&mut self) {
+        let apache_target = self.layout.etc().join("apache").join("httpd.conf");
+        if apache_target.exists() {
+            let _ = std::fs::remove_file(&apache_target);
+        }
+        let _ = self.ensure_apache_conf();
+
+        let nginx_target = self.layout.etc().join("nginx").join("nginx.conf");
+        if nginx_target.exists() {
+            let _ = std::fs::remove_file(&nginx_target);
+        }
+        let _ = self.ensure_nginx_conf();
+
+        let mysql_target = self.layout.etc().join("mysql").join("my.ini");
+        if mysql_target.exists() {
+            let _ = std::fs::remove_file(&mysql_target);
+        }
+        let _ = self.ensure_mysql_conf();
     }
 
     fn ensure_apache_conf(&self) -> Result<PathBuf> {
@@ -1012,6 +1051,37 @@ mod tests {
             reopened.settings().system_php_dir,
             Some(std::path::PathBuf::from("C:\\php83"))
         );
+    }
+
+    #[test]
+    fn ganti_port_menulis_ulang_konfigurasi_mysql() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+
+        // MariaDB palsu supaya konfigurasinya bisa dibuat, plus my.ini lama
+        // yang masih memakai port bawaan.
+        let version_dir = engine.layout().component_version_dir("mariadb", "11.4.14");
+        std::fs::create_dir_all(version_dir.join("bin")).expect("mkdir");
+        std::fs::write(version_dir.join("bin").join("mysqld.exe"), b"stub").expect("tulis");
+        let mut state = engine.state().clone();
+        state.set_active("mariadb", "11.4.14");
+        engine.restore_state(state).expect("state");
+
+        let mysql_dir = engine.layout().etc().join("mysql");
+        std::fs::create_dir_all(&mysql_dir).expect("mkdir");
+        std::fs::write(mysql_dir.join("my.ini"), "[mysqld]\nport=3306\n").expect("tulis");
+
+        let mut settings = engine.settings();
+        settings.mysql_port = 3310;
+        settings.http_port = 8080;
+        engine.apply_settings(settings).expect("apply");
+
+        let text = std::fs::read_to_string(mysql_dir.join("my.ini")).expect("baca");
+        assert!(
+            text.contains("port=3310"),
+            "my.ini harus memakai port baru, isinya: {text}"
+        );
+        assert!(!text.contains("port=3306"));
     }
 
     #[test]
