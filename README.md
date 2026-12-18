@@ -115,6 +115,11 @@ larasan/
 
 `LARASAN_ROOT` bisa dipakai untuk memaksa root folder lain (dipakai juga oleh tes).
 
+Dua isi folder itu perlu diperlakukan sebagai berkas sensitif:
+
+- `data/secrets/` menyimpan kata sandi dan token **dalam teks biasa**: kata sandi user database `larasan`, kata sandi root MariaDB, token ngrok, dan passphrase kunci SSL. Karena itu folder portable ini jangan dibagikan, jangan ditaruh di folder yang tersinkron ke cloud, dan jangan di-commit ke git.
+- `logs/security.log` mencatat kejadian keamanan, misalnya Larasan dijalankan dari folder yang bisa ditulisi pengguna Windows lain. Cap waktunya **UTC** dengan penanda `Z`, jadi bisa berbeda dari jam dinding setempat.
+
 ## Cara memakai
 
 1. Jalankan `larasan.exe`. Kalau perlu mengubah file hosts, jalankan sebagai Administrator (klik kanan, Run as administrator).
