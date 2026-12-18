@@ -294,11 +294,18 @@ impl Larasan {
 
         if ngrok::has_token(&self.layout) {
             if let Some(exe) = self.component_exe("ngrok", "ngrok.exe") {
-                if let Ok(args) = ngrok::plan(&exe, settings.http_port, None) {
-                    let mut spec =
-                        ServiceSpec::new("ngrok", "ngrok tunnel", &args[0], self.layout.root());
-                    for arg in args.iter().skip(1) {
+                if let Ok(command) = ngrok::command(&self.layout, &exe, settings.http_port, None) {
+                    let mut spec = ServiceSpec::new(
+                        "ngrok",
+                        "ngrok tunnel",
+                        &command.program,
+                        self.layout.root(),
+                    );
+                    for arg in &command.args {
                         spec = spec.arg(arg.clone());
+                    }
+                    for (key, value) in &command.env {
+                        spec = spec.env(key.clone(), value.clone());
                     }
                     specs.push(spec);
                 }
@@ -531,12 +538,29 @@ impl Larasan {
             .get(name)
             .cloned()
             .ok_or_else(|| Error::config(format!("profile '{name}' does not exist")))?;
+        // Profil harus benar-benar mengubah pengaturan: web server dan versi
+        // PHP yang dipilih profil diterapkan dulu, baru service dinyalakan.
+        let plan = crate::profiles::plan(&profile)?;
+        if let Some(web) = &plan.web_server {
+            if self.state.settings.web_server != *web {
+                self.state.settings.web_server = web.clone();
+            }
+        }
+        if let Some(php) = &plan.php_version {
+            if let Some(entry) = self.state.components.get_mut("php") {
+                if entry.versions.iter().any(|version| version == php) {
+                    entry.active = Some(php.clone());
+                }
+            }
+        }
+        self.save()?;
+
         let notes = self.rebuild_specs();
         let mut report = ActionReport {
             notes,
             ..Default::default()
         };
-        for service in profile.services {
+        for service in plan.services {
             if self.manager.spec(&service).is_none() {
                 report.skipped.push(format!("{service} (not installed)"));
                 continue;
@@ -1278,10 +1302,18 @@ impl Larasan {
         let exe = self
             .component_exe("ngrok", platform::exe_name("ngrok").as_str())
             .ok_or_else(|| Error::process("ngrok is not installed".to_string()))?;
-        let args = ngrok::plan(&exe, self.state.settings.http_port, domain)?;
-        let mut spec = ServiceSpec::new("ngrok", "ngrok tunnel", &args[0], self.layout.root());
-        for arg in args.iter().skip(1) {
+        let command = ngrok::command(&self.layout, &exe, self.state.settings.http_port, domain)?;
+        let mut spec = ServiceSpec::new(
+            "ngrok",
+            "ngrok tunnel",
+            &command.program,
+            self.layout.root(),
+        );
+        for arg in &command.args {
             spec = spec.arg(arg.clone());
+        }
+        for (key, value) in &command.env {
+            spec = spec.env(key.clone(), value.clone());
         }
         self.manager.register(spec);
         self.manager.start("ngrok")?;
@@ -1305,7 +1337,12 @@ impl Larasan {
                 return Ok(Some(url));
             }
         }
-        Ok(None)
+        // Log tidak selalu memuat URL (format log berubah antar versi), jadi
+        // API lokal ngrok dipakai sebagai cadangan.
+        match ngrok::public_url_from_api(ngrok::API_ADDR) {
+            Ok(found) => Ok(found),
+            Err(_) => Ok(None),
+        }
     }
 
     pub fn set_ngrok_token(&mut self, token: &str) -> Result<()> {
