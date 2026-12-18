@@ -271,7 +271,7 @@ impl Larasan {
             if let Some(versi) = self.versi_dari_id_php(&id) {
                 self.php_gagal.insert(
                     versi.clone(),
-                    format!("PHP {versi} gagal dinyalakan, jadi situs ini belum bisa dibuka."),
+                    format!("PHP {versi} could not start, so this site cannot be opened yet."),
                 );
             }
         }
@@ -598,7 +598,7 @@ impl Larasan {
                         self.php_gagal.insert(
                             versi.clone(),
                             format!(
-                                "PHP {versi} tidak terpasang lagi, jadi situs ini belum bisa dibuka."
+                                "PHP {versi} is no longer installed, so this site cannot be opened yet."
                             ),
                         );
                         continue;
@@ -3958,7 +3958,7 @@ mod tests {
             .clone()
             .expect("situs harus melaporkan masalah");
         assert!(masalah.contains("8.2.20"), "{masalah}");
-        assert!(masalah.contains("tidak terpasang lagi"), "{masalah}");
+        assert!(masalah.contains("is no longer installed"), "{masalah}");
     }
 
     #[cfg(unix)]
@@ -4261,7 +4261,7 @@ mod tests {
             .clone()
             .expect("situs yang versinya gagal harus punya masalah");
         assert!(masalah.contains("8.2.20"), "{masalah}");
-        assert!(masalah.contains("gagal dinyalakan"), "{masalah}");
+        assert!(masalah.contains("could not start"), "{masalah}");
 
         let toko = situs
             .iter()
@@ -4995,7 +4995,7 @@ mod tests_baru {
                 .state()
                 .load_notes
                 .iter()
-                .any(|note| note.contains("sisa PostgreSQL dihapus")),
+                .any(|note| note.contains("PostgreSQL leftovers removed")),
             "banner harus menyebut pembersihan: {:?}",
             engine.state().load_notes
         );

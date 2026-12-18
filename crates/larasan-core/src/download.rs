@@ -357,7 +357,7 @@ pub fn prepare_component(
         }
         (None, None) => {
             return Err(Error::ChecksumMissing(format!(
-                "{} {}. Vendor tidak menerbitkan berkas checksum untuk komponen ini, jadi Larasan menolak memasang tanpa checksum. Isi kolom checksum dengan nilai SHA-256 dari halaman resmi vendor.",
+                "{} {}. The vendor does not publish a checksum file for this component, so Larasan refuses to install it without one. Fill in the checksum field with the SHA-256 value from the vendor's own page.",
                 component.display, component.version
             )))
         }

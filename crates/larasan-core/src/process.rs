@@ -600,7 +600,7 @@ impl ServiceManager {
         let _ = std::fs::remove_file(self.pid_path(id));
 
         match kill_result {
-            Ok(()) => Ok(self.build_status(id, None, "dihentikan".to_string())),
+            Ok(()) => Ok(self.build_status(id, None, "stopped".to_string())),
             Err(err) => Err(err),
         }
     }

@@ -268,10 +268,10 @@ const openPath = async (doc, labels) => {
     const sisaStatus = [...document.querySelectorAll("#panel-body .setup-state")]
       .map((node) => node.textContent).join(" | ");
     ok("Preferences: pembersihan memanggil clean_postgres_remnants dan hasilnya tampil",
-      !!sisaCall && sisaStatus.includes("sisa PostgreSQL dihapus"), sisaStatus);
+      !!sisaCall && sisaStatus.includes("PostgreSQL leftovers removed"), sisaStatus);
     const sisaBanner = document.getElementById("banner").textContent;
     ok("Preferences: banner menyebut sisa PostgreSQL dihapus",
-      sisaBanner.includes("sisa PostgreSQL dihapus"), sisaBanner);
+      sisaBanner.includes("PostgreSQL leftovers removed"), sisaBanner);
   }
   document.getElementById("panel-close").click();
   await wait(150);
@@ -581,7 +581,7 @@ const openPath = async (doc, labels) => {
   const noneStatus = [...noneDoc.querySelectorAll("#panel-body .setup-state")]
     .map((node) => node.textContent).join(" | ");
   ok("Preferences: tanpa sisa, pesannya jelas",
-    noneStatus.includes("Tidak ada sisa PostgreSQL"), noneStatus);
+    noneStatus.includes("No PostgreSQL leftovers"), noneStatus);
   noneFrame.remove();
 
   const failFrame = await frame("cleanfail=1");

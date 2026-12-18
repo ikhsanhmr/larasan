@@ -344,13 +344,13 @@
           return {
             removed: false, files: 0, bytes: 0, paths: [],
             notes: [],
-            message: "Tidak ada sisa PostgreSQL: data/postgres dan data/secrets/postgres-*.txt tidak ditemukan."
+            message: "No PostgreSQL leftovers: data/postgres and data/secrets/postgres-*.txt were not found."
           };
         }
         return {
           removed: true, files: 3, bytes: 5120, paths: ["data/postgres", "data/secrets/postgres-password.txt"],
           notes: [],
-          message: "sisa PostgreSQL dihapus: 3 berkas, 5120 byte"
+          message: "PostgreSQL leftovers removed: 3 files, 5120 bytes"
         };
       }
       if (cmd === "save_settings") {

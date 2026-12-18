@@ -74,7 +74,7 @@ fn di_dalam(akar: &Path, calon: &Path) -> Result<()> {
             Component::CurDir => {}
             Component::ParentDir => {
                 return Err(Error::config(format!(
-                    "{} memakai .., jadi tidak dihitung dari folder data Larasan",
+                    "{} contains .., so it is not counted from the Larasan data folder",
                     calon.display()
                 )))
             }
@@ -83,7 +83,7 @@ fn di_dalam(akar: &Path, calon: &Path) -> Result<()> {
     }
     if normal == akar {
         return Err(Error::config(format!(
-            "{} adalah folder data Larasan sendiri, bukan sisa PostgreSQL",
+            "{} is the Larasan data folder itself, not a PostgreSQL leftover",
             calon.display()
         )));
     }
@@ -95,6 +95,24 @@ fn di_dalam(akar: &Path, calon: &Path) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// "1 file" / "2 files", supaya kalimat hasil yang dibaca pengguna tidak
+/// berbunyi "1 files".
+fn satuan(jumlah: usize, tunggal: &str, jamak: &str) -> String {
+    if jumlah == 1 {
+        format!("1 {tunggal}")
+    } else {
+        format!("{jumlah} {jamak}")
+    }
+}
+
+fn satuan_u64(jumlah: u64, tunggal: &str, jamak: &str) -> String {
+    if jumlah == 1 {
+        format!("1 {tunggal}")
+    } else {
+        format!("{jumlah} {jamak}")
+    }
 }
 
 /// Pembersihan manual: selalu dijalankan, dipakai tombol Preferences.
@@ -119,7 +137,7 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                         report.files += 1;
                         catat_path(&mut report, layout, &folder);
                         report.notes.push(format!(
-                            "{} adalah tautan, jadi hanya tautannya yang dihapus dan isi yang ditunjuknya tidak disentuh",
+                            "{} is a link, so only the link was removed and what it points to was left untouched",
                             folder.display()
                         ));
                     }
@@ -133,7 +151,7 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                         catat_path(&mut report, layout, &folder);
                     }
                     Err(err) => report.notes.push(format!(
-                        "folder {} tidak bisa dihapus: {err}",
+                        "folder {} could not be deleted: {err}",
                         folder.display()
                     )),
                 }
@@ -160,7 +178,7 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                         report.files += 1;
                         catat_path(&mut report, layout, &path);
                         report.notes.push(format!(
-                            "{} adalah tautan, jadi hanya tautannya yang dihapus dan isi yang ditunjuknya tidak disentuh",
+                            "{} is a link, so only the link was removed and what it points to was left untouched",
                             path.display()
                         ));
                     }
@@ -173,13 +191,13 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                 Err(err) => {
                     report
                         .notes
-                        .push(format!("{} tidak bisa dibaca: {err}", path.display()));
+                        .push(format!("{} could not be read: {err}", path.display()));
                     continue;
                 }
             };
             if !meta.is_file() {
                 report.notes.push(format!(
-                    "{} bukan berkas biasa, jadi dibiarkan",
+                    "{} is not a regular file, so it was left alone",
                     path.display()
                 ));
                 continue;
@@ -193,7 +211,7 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                 }
                 Err(err) => report
                     .notes
-                    .push(format!("{} tidak bisa dihapus: {err}", path.display())),
+                    .push(format!("{} could not be deleted: {err}", path.display())),
             }
         }
     }
@@ -202,20 +220,21 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
     // proses lain tidak bisa dihapus, dan pengguna harus tahu itu, bukan
     // membaca "berhasil" yang tidak benar.
     let ringkas = format!(
-        "sisa PostgreSQL dihapus: {} berkas, {} byte",
-        report.files, report.bytes
+        "PostgreSQL leftovers removed: {}, {}",
+        satuan(report.files, "file", "files"),
+        satuan_u64(report.bytes, "byte", "bytes")
     );
     report.message = if report.removed {
         if report.notes.is_empty() {
             ringkas
         } else {
-            format!("{ringkas}; sebagian tidak bisa dihapus, lihat catatan")
+            format!("{ringkas}; some items could not be deleted, see the notes")
         }
     } else if report.notes.is_empty() {
-        "Tidak ada sisa PostgreSQL: data/postgres dan data/secrets/postgres-*.txt tidak ditemukan."
+        "No PostgreSQL leftovers: data/postgres and data/secrets/postgres-*.txt were not found."
             .to_string()
     } else {
-        "Sisa PostgreSQL tidak bisa dihapus; lihat catatan di bawah.".to_string()
+        "PostgreSQL leftovers could not be deleted; see the notes below.".to_string()
     };
     catat(layout, &report.message);
     for note in &report.notes {
@@ -377,7 +396,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
             Ok(entry) => entry,
             Err(err) => {
                 report.notes.push(format!(
-                    "satu entri di {} tidak bisa dibaca: {err}",
+                    "one entry in {} could not be read: {err}",
                     dir.display()
                 ));
                 continue;
@@ -391,7 +410,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
                     report.files += 1;
                     catat_path(report, layout, &path);
                     report.notes.push(format!(
-                        "{} adalah tautan, jadi hanya tautannya yang dihapus dan isi yang ditunjuknya tidak disentuh",
+                        "{} is a link, so only the link was removed and what it points to was left untouched",
                         path.display()
                     ));
                 }
@@ -404,7 +423,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
             Err(err) => {
                 report
                     .notes
-                    .push(format!("{} tidak bisa dibaca: {err}", path.display()));
+                    .push(format!("{} could not be read: {err}", path.display()));
                 continue;
             }
         };
@@ -414,7 +433,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
                 Ok(()) => catat_path(report, layout, &path),
                 Err(err) => report
                     .notes
-                    .push(format!("{} tidak bisa dihapus: {err}", path.display())),
+                    .push(format!("{} could not be deleted: {err}", path.display())),
             }
             continue;
         }
@@ -433,7 +452,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
 impl CleanupReport {
     fn push_gagal(&mut self, path: &Path, err: std::io::Error) {
         self.notes
-            .push(format!("{} tidak bisa dihapus: {err}", path.display()));
+            .push(format!("{} could not be deleted: {err}", path.display()));
     }
 }
 
@@ -447,7 +466,7 @@ fn hapus_tautan(path: &Path) -> Result<()> {
         Err(err) => match std::fs::remove_dir(path) {
             Ok(()) => Ok(()),
             Err(kedua) => Err(Error::config(format!(
-                "tautan {} tidak bisa dihapus ({err}; {kedua})",
+                "link {} could not be deleted ({err}; {kedua})",
                 path.display()
             ))),
         },
@@ -530,7 +549,7 @@ mod tests {
         assert!(
             report
                 .message
-                .starts_with("sisa PostgreSQL dihapus: 4 berkas,"),
+                .starts_with("PostgreSQL leftovers removed: 4 files,"),
             "pesan harus menyebut jumlah berkas: {}",
             report.message
         );
@@ -543,7 +562,7 @@ mod tests {
         // Tindakan itu masuk log aplikasi, supaya pengguna bisa memastikan.
         let log = std::fs::read_to_string(layout.logs().join("larasan.log")).expect("log");
         assert!(
-            log.contains("sisa PostgreSQL dihapus: 4 berkas,"),
+            log.contains("PostgreSQL leftovers removed: 4 files,"),
             "log aplikasi harus memuat baris pembersihan: {log}"
         );
     }
@@ -629,7 +648,7 @@ mod tests {
             "tautannya sendiri yang dihapus"
         );
         assert!(
-            report.notes.iter().any(|note| note.contains("tautan")),
+            report.notes.iter().any(|note| note.contains("is a link")),
             "tautan harus dilaporkan: {:?}",
             report.notes
         );
@@ -689,7 +708,7 @@ mod tests {
             "junction-nya sendiri yang dihapus"
         );
         assert!(
-            report.notes.iter().any(|note| note.contains("tautan")),
+            report.notes.iter().any(|note| note.contains("is a link")),
             "junction harus dilaporkan: {:?}",
             report.notes
         );
@@ -722,7 +741,7 @@ mod tests {
             "kegagalan harus dicatat: {report:?}"
         );
         assert!(
-            report.message.contains("sebagian tidak bisa dihapus"),
+            report.message.contains("some items could not be deleted"),
             "pesan tidak boleh mengaku bersih: {}",
             report.message
         );
@@ -738,7 +757,7 @@ mod tests {
         let report = bersihkan(&layout);
         assert!(!report.removed);
         assert!(
-            report.message.contains("Tidak ada sisa PostgreSQL"),
+            report.message.contains("No PostgreSQL leftovers"),
             "pesan harus tetap jelas: {}",
             report.message
         );
@@ -755,7 +774,7 @@ mod tests {
         assert!(!report.removed);
         assert_eq!(report.files, 0);
         assert!(
-            report.message.contains("Tidak ada sisa PostgreSQL"),
+            report.message.contains("No PostgreSQL leftovers"),
             "pesan harus jelas saat tidak ada sisa: {}",
             report.message
         );
