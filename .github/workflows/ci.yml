@@ -45,6 +45,12 @@ jobs:
       - name: Tes
         run: cargo test -p larasan-core
 
+      # Checksum yang ditanam di aplikasi dibuktikan terhadap arsip vendor
+      # yang asli. Kalau vendor mengganti arsipnya, tes ini merah.
+      - name: Checksum arsip vendor cocok dengan tabel tertanam
+        if: runner.os == 'Linux'
+        run: cargo test -p larasan-core --test checksum_vendor -- --nocapture
+
       # Apache sungguhan, bukan tiruan: httpd -t dijalankan terhadap
       # httpd.conf hasil generator, dengan paket Apache Lounge yang sama
       # dengan yang diunduh Larasan. Hanya di Windows, karena httpd.exe

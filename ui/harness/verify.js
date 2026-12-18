@@ -1061,6 +1061,28 @@ const openPath = async (doc, labels) => {
   // jendela harus memanggil start_resize_dragging.
   // Pemasangan ulang Apache: banner yang menjelaskan kenapa aplikasinya
   // berubah sendiri, dan tombol Repair di panel Components.
+  // Kegagalan start harus punya jalan terakhir: buka folder Apache-nya.
+  const folderFrame = await frame("startfail=1&norun=1");
+  const folderDoc = folderFrame.contentWindow.document;
+  const tombolFolder = folderDoc.querySelector("#service-list .svc .toggle");
+  if (tombolFolder) {
+    tombolFolder.click();
+    await wait(700);
+  }
+  const bukaFolder = [...folderDoc.querySelectorAll(".svc-failure button")]
+    .find((node) => node.textContent === "Open Apache folder");
+  if (bukaFolder) {
+    bukaFolder.click();
+    await wait(200);
+  }
+  const bukaCall = (folderFrame.contentWindow.__CALLS__ || [])
+    .filter((c) => c && c.cmd === "open_path")
+    .pop();
+  ok("kegagalan start Apache menawarkan buka folder Apache",
+    !!bukaFolder && !!bukaCall && bukaCall.args && bukaCall.args.kind === "apache-bin",
+    bukaFolder ? "tombol ada" : "tombol tidak ada");
+  folderFrame.remove();
+
   const repairFrame = await frame("repair=1&norun=1");
   const repairDoc = repairFrame.contentWindow.document;
   const tombolMulai = repairDoc.querySelector("#service-list .svc .toggle");

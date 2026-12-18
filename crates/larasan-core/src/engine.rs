@@ -1803,6 +1803,20 @@ impl Larasan {
         self.state.component(id).checksums.get(version).cloned()
     }
 
+    /// Folder versi aktif sebuah komponen, untuk dibuka dari UI.
+    pub fn folder_komponen_aktif(&self, id: &str) -> Option<std::path::PathBuf> {
+        self.active_dir(id)
+    }
+
+    /// Checksum yang dipakai untuk memasang ulang: yang dicatat saat versi itu
+    /// dipasang, atau yang ditanam di aplikasi untuk versi yang didukung.
+    /// `None` berarti unduhan tidak bisa diverifikasi, dan pemasangan ulang
+    /// otomatis tidak boleh menebak.
+    pub fn checksum_perbaikan(&self, id: &str, version: &str) -> Option<String> {
+        self.checksum_tersimpan(id, version)
+            .or_else(|| crate::checksum_bawaan::cari(id, version).map(str::to_string))
+    }
+
     /// Versi aktif sebuah komponen, untuk menyusun komponen yang dipasang ulang.
     pub fn versi_aktif(&self, id: &str) -> Option<String> {
         let component = self.state.component(id);

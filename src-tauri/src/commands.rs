@@ -88,13 +88,14 @@ fn perbaiki_apache_kalau_perlu(state: &State<'_, AppState>) -> Result<Option<Str
         .ok_or_else(|| "Apache is not installed".to_string())?;
     let template = catalog::find_template("apache")
         .ok_or_else(|| "component 'apache' is not in the catalog".to_string())?;
-    // Unduhan harus diverifikasi dengan checksum yang sama seperti saat
-    // dipasang. Versi yang dipasang Larasan lama tidak mencatatnya; untuk
-    // versi seperti itu pemasangan ulang otomatis tidak boleh menebak.
+    // Unduhan diverifikasi dengan checksum yang sama seperti saat dipasang.
+    // Versi yang dipasang Larasan lama tidak mencatatnya, jadi checksum yang
+    // ditanam di aplikasi (checksum_bawaan) dipakai. Kalau versi itu tidak ada
+    // di tabel, pemasangan ulang otomatis tidak boleh menebak.
     let checksum = state
-        .with(|core| Ok(core.checksum_tersimpan("apache", &versi)))?
+        .with(|core| Ok(core.checksum_perbaikan("apache", &versi)))?
         .ok_or_else(|| format!(
-            "Apache {versi} was installed by an older Larasan that did not record the SHA-256 of its download, so it cannot be reinstalled automatically without verifying it. Open Components, press Repair on Apache and paste the SHA-256 from the vendor's page."
+            "Apache {versi} was installed by an older Larasan that did not record the SHA-256 of its download, and this version has no checksum built into the app, so it cannot be reinstalled automatically without verifying it. Open Components, press Repair on Apache and paste the SHA-256 from the vendor's page."
         ))?;
     let component = catalog::resolve(&template, &versi, Some(&checksum)).map_err(error_text)?;
     let layout = state.layout()?;
@@ -652,6 +653,10 @@ pub async fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), S
             "logs" => core.layout().logs(),
             "data" => core.layout().data(),
             "etc" => core.layout().etc(),
+            "bin" => core.layout().bin(),
+            "apache-bin" => core
+                .folder_komponen_aktif("apache")
+                .ok_or_else(|| "Apache is not installed".to_string())?,
             "terminal" => {
                 let root = core.layout().root().to_path_buf();
                 return larasan_core::platform::open_terminal(&root).map_err(error_text);
