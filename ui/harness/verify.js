@@ -525,6 +525,10 @@ const openPath = async (doc, labels) => {
   const nlButton = [...nlDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
   ok("Database: tanpa daftar backup tidak ada tombol setengah jadi",
     nlText.includes("could not read the list of backups") && !nlButton, nlText.slice(0, 160));
+  ok("Database: galat daftar backup menyebut langkah berikutnya",
+    nlText.includes("Check that the folder exists and can be read") &&
+      nlText.includes("make a new backup from MySQL"),
+    nlText.slice(-140));
   noListFrame.remove();
 
   const emptyFrame = await frame("nobackups=1");
@@ -1097,10 +1101,15 @@ const openPath = async (doc, labels) => {
     "start_all dipanggil " + autoStarted + " kali dari UI");
   autoFrame.remove();
 
-  // Di jendela lebar, isi halaman berhenti di batas maksimum.
+  // Di jendela lebar, isi halaman berhenti di batas maksimum, dan panel yang
+  // dibuka di atasnya memakai batas yang sama supaya sejajar.
   const dashWidth = document.querySelector("#dashboard").getBoundingClientRect().width;
   ok("lebar: isi halaman berbatas, tidak melar mengikuti jendela",
     dashWidth <= 1241, Math.round(dashWidth) + " px");
+  const panelMax = getComputedStyle(document.getElementById("panel")).maxWidth;
+  const dashMax = getComputedStyle(document.getElementById("dashboard")).maxWidth;
+  ok("lebar: panel memakai batas lebar yang sama dengan halaman",
+    panelMax === dashMax && panelMax === "1240px", panelMax + " / " + dashMax);
 
   // SQLsan dari panel Database saat MariaDB menyala.
   const sqlFrame = await frame("mysql=1");

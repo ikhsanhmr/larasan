@@ -3288,7 +3288,10 @@ function openDatabase(): void {
         const entries = await invoke<BackupEntry[]>("list_backups");
         render(Array.isArray(entries) ? entries : []);
       } catch (error) {
-        status.textContent = `Larasan could not read the list of backups in data/backups: ${String(error)}`;
+        // Keadaan galat juga menyebut langkah berikutnya, bukan hanya sebabnya.
+        status.textContent =
+          `Larasan could not read the list of backups in data/backups: ${String(error)}. ` +
+          "Check that the folder exists and can be read, or make a new backup from MySQL > Backup database.";
       }
     };
 
