@@ -138,10 +138,7 @@ impl Larasan {
     fn component_exe(&self, id: &str, relative: &str) -> Option<PathBuf> {
         let component = self.state.component(id);
         let active = version::resolve_active(&component.versions, component.active.as_deref())?;
-        let path = self
-            .layout
-            .component_version_dir(id, active)
-            .join(relative);
+        let path = self.layout.component_version_dir(id, active).join(relative);
         if path.exists() {
             Some(path)
         } else {
@@ -167,7 +164,10 @@ impl Larasan {
             "apache"
         };
         let web_spec = if web_id == "nginx" {
-            match (self.component_exe("nginx", "nginx.exe"), self.ensure_nginx_conf()) {
+            match (
+                self.component_exe("nginx", "nginx.exe"),
+                self.ensure_nginx_conf(),
+            ) {
                 (Some(exe), Ok(conf)) => Some(
                     ServiceSpec::new("nginx", "Nginx", exe, self.layout.root())
                         .arg("-c")
@@ -180,7 +180,10 @@ impl Larasan {
                 _ => None,
             }
         } else {
-            match (self.component_exe("apache", "bin/httpd.exe"), self.ensure_apache_conf()) {
+            match (
+                self.component_exe("apache", "bin/httpd.exe"),
+                self.ensure_apache_conf(),
+            ) {
                 (Some(exe), Ok(conf)) => Some(
                     ServiceSpec::new("apache", "Apache", exe, self.layout.root())
                         .arg("-f")
@@ -207,7 +210,9 @@ impl Larasan {
         });
         match php_exe {
             Some(exe) => {
-                let ini = self.ensure_php_ini().unwrap_or_else(|_| self.layout.etc().join("php.ini"));
+                let ini = self
+                    .ensure_php_ini()
+                    .unwrap_or_else(|_| self.layout.etc().join("php.ini"));
                 specs.push(
                     ServiceSpec::new("php", "PHP FastCGI", exe, self.layout.root())
                         .arg("-b")
@@ -223,7 +228,9 @@ impl Larasan {
 
         match self.component_exe("mariadb", "bin/mysqld.exe") {
             Some(exe) => {
-                let conf = self.ensure_mysql_conf().unwrap_or_else(|_| self.layout.etc().join("my.ini"));
+                let conf = self
+                    .ensure_mysql_conf()
+                    .unwrap_or_else(|_| self.layout.etc().join("my.ini"));
                 specs.push(
                     ServiceSpec::new("mysql", "MySQL/MariaDB", exe, self.layout.root())
                         .arg(format!("--defaults-file={}", conf.to_string_lossy()))
@@ -240,7 +247,13 @@ impl Larasan {
                 specs.push(
                     ServiceSpec::new("postgres", "PostgreSQL", exe, self.layout.root())
                         .arg("-D")
-                        .arg(self.layout.data().join("postgres").to_string_lossy().to_string())
+                        .arg(
+                            self.layout
+                                .data()
+                                .join("postgres")
+                                .to_string_lossy()
+                                .to_string(),
+                        )
                         .arg("-p")
                         .arg(settings.postgres_port.to_string())
                         .port(settings.postgres_port)
@@ -257,7 +270,8 @@ impl Larasan {
         if ngrok::has_token(&self.layout) {
             if let Some(exe) = self.component_exe("ngrok", "ngrok.exe") {
                 if let Ok(args) = ngrok::plan(&exe, settings.http_port, None) {
-                    let mut spec = ServiceSpec::new("ngrok", "ngrok tunnel", &args[0], self.layout.root());
+                    let mut spec =
+                        ServiceSpec::new("ngrok", "ngrok tunnel", &args[0], self.layout.root());
                     for arg in args.iter().skip(1) {
                         spec = spec.arg(arg.clone());
                     }
@@ -336,7 +350,12 @@ impl Larasan {
             notes,
             ..Default::default()
         };
-        let ids: Vec<String> = self.manager.specs().into_iter().map(|spec| spec.id).collect();
+        let ids: Vec<String> = self
+            .manager
+            .specs()
+            .into_iter()
+            .map(|spec| spec.id)
+            .collect();
         for id in ids {
             match self.manager.start(&id) {
                 Ok(_) => report.started.push(id),
@@ -371,9 +390,7 @@ impl Larasan {
         };
         for service in profile.services {
             if self.manager.spec(&service).is_none() {
-                report
-                    .skipped
-                    .push(format!("{service} (not installed)"));
+                report.skipped.push(format!("{service} (not installed)"));
                 continue;
             }
             match self.manager.start(&service) {
@@ -485,9 +502,17 @@ impl Larasan {
         self.save()
     }
 
-    pub fn install(&mut self, component: &Component, fetcher: &dyn Fetcher) -> Result<InstallReport> {
+    pub fn install(
+        &mut self,
+        component: &Component,
+        fetcher: &dyn Fetcher,
+    ) -> Result<InstallReport> {
         let report = download::install_component(component, &self.layout, fetcher)?;
-        let entry = self.state.components.entry(component.id.clone()).or_default();
+        let entry = self
+            .state
+            .components
+            .entry(component.id.clone())
+            .or_default();
         if !entry.versions.iter().any(|v| v == &report.version) {
             entry.versions.push(report.version.clone());
         }
@@ -528,10 +553,17 @@ impl Larasan {
     }
 
     /// Ambil versi terbaru dan checksum resmi dari manifes vendor.
-    pub fn bootstrap_items(&self, fetcher: &dyn crate::download::Fetcher) -> Result<Vec<crate::bootstrap::BootstrapItem>> {
+    pub fn bootstrap_items(
+        &self,
+        fetcher: &dyn crate::download::Fetcher,
+    ) -> Result<Vec<crate::bootstrap::BootstrapItem>> {
         use crate::bootstrap as bs;
         let apache_url = bs::parse_apache_index(&fetcher.fetch_text(bs::APACHE_INDEX_URL)?)?;
-        let apache_file = apache_url.rsplit('/').next().unwrap_or_default().to_string();
+        let apache_file = apache_url
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
         let apache_sums = fetcher.fetch_text(&bs::apache_checksum_url(&apache_url))?;
         let apache_sha = bs::parse_apache_checksum(&apache_sums, &apache_file)?;
         let php = bs::parse_php_manifest(
@@ -544,7 +576,13 @@ impl Larasan {
             &fetcher.fetch_text(&bs::mariadb_sums_url(maria_version))?,
             &maria_file,
         )?;
-        Ok(bs::items(apache_url, apache_sha, php, maria_version, maria_sha))
+        Ok(bs::items(
+            apache_url,
+            apache_sha,
+            php,
+            maria_version,
+            maria_sha,
+        ))
     }
 
     /// Pasang satu komponen hasil penyiapan, memakai checksum vendor yang sudah diambil.
@@ -573,7 +611,11 @@ impl Larasan {
             homepage: String::new(),
         };
         let report = download::install_component(&component, &self.layout, fetcher)?;
-        let entry = self.state.components.entry(component.id.clone()).or_default();
+        let entry = self
+            .state
+            .components
+            .entry(component.id.clone())
+            .or_default();
         if !entry.versions.iter().any(|v| v == &report.version) {
             entry.versions.push(report.version.clone());
         }
@@ -591,7 +633,8 @@ impl Larasan {
         let mut views: Vec<ComponentView> = Vec::new();
         for template in crate::catalog::templates() {
             let component = self.state.component(&template.id);
-            let installed = version::installed_versions(&self.layout, &template.id).unwrap_or_default();
+            let installed =
+                version::installed_versions(&self.layout, &template.id).unwrap_or_default();
             let active = version::resolve_active(&installed, component.active.as_deref())
                 .map(|value| value.to_string());
             views.push(ComponentView {
@@ -610,7 +653,9 @@ impl Larasan {
             "nginx" => self.ensure_nginx_conf(),
             "php" => self.ensure_php_ini(),
             "mariadb" => self.ensure_mysql_conf(),
-            other => Err(Error::config(format!("no configuration template for {other}"))),
+            other => Err(Error::config(format!(
+                "no configuration template for {other}"
+            ))),
         }
     }
 
@@ -875,9 +920,18 @@ impl Larasan {
     pub fn port_report(&self) -> Vec<(u16, bool)> {
         let settings = &self.state.settings;
         vec![
-            (settings.http_port, crate::ports::is_free(settings.http_port)),
-            (settings.https_port, crate::ports::is_free(settings.https_port)),
-            (settings.mysql_port, crate::ports::is_free(settings.mysql_port)),
+            (
+                settings.http_port,
+                crate::ports::is_free(settings.http_port),
+            ),
+            (
+                settings.https_port,
+                crate::ports::is_free(settings.https_port),
+            ),
+            (
+                settings.mysql_port,
+                crate::ports::is_free(settings.mysql_port),
+            ),
             (
                 settings.postgres_port,
                 crate::ports::is_free(settings.postgres_port),
@@ -915,7 +969,10 @@ mod tests {
 
         let snapshot = engine.snapshot();
         assert_eq!(snapshot.root, dir.path());
-        assert!(snapshot.notes.iter().any(|note| note.contains("not installed")));
+        assert!(snapshot
+            .notes
+            .iter()
+            .any(|note| note.contains("not installed")));
         assert!(!snapshot.components.is_empty());
     }
 

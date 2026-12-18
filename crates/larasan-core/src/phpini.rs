@@ -140,7 +140,8 @@ pub fn set_extension(text: &str, name: &str, enabled: bool) -> Result<String> {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "; catatan\nmemory_limit = 128M\nextension=curl\n;extension=gd\nupload_max_filesize = 2M\n";
+    const SAMPLE: &str =
+        "; catatan\nmemory_limit = 128M\nextension=curl\n;extension=gd\nupload_max_filesize = 2M\n";
 
     #[test]
     fn mengganti_direktif_yang_ada() {
@@ -158,7 +159,10 @@ mod tests {
 
     #[test]
     fn direktif_terkomentari_tidak_dianggap_aktif() {
-        assert_eq!(get_directive(SAMPLE, "memory_limit"), Some("128M".to_string()));
+        assert_eq!(
+            get_directive(SAMPLE, "memory_limit"),
+            Some("128M".to_string())
+        );
         assert_eq!(get_directive(";memory_limit = 64M\n", "memory_limit"), None);
     }
 
@@ -180,7 +184,13 @@ mod tests {
 
         let mati = set_extension(&aktif, "curl", false).expect("matikan");
         let cek2 = list_extensions(&mati);
-        assert!(!cek2.iter().find(|e| e.name == "curl").expect("curl").enabled);
+        assert!(
+            !cek2
+                .iter()
+                .find(|e| e.name == "curl")
+                .expect("curl")
+                .enabled
+        );
     }
 
     #[test]

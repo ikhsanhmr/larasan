@@ -148,7 +148,8 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> Result<usize> {
             path: archive.to_path_buf(),
             reason: format!("failed to read {name}: {e}"),
         })?;
-        out.write_all(&buffer).map_err(|e| Error::io(&out_path, e))?;
+        out.write_all(&buffer)
+            .map_err(|e| Error::io(&out_path, e))?;
         count += 1;
     }
     Ok(count)
@@ -249,9 +250,10 @@ pub fn install_component(
     };
 
     layout.ensure()?;
-    let download_path = layout
-        .tmp()
-        .join(format!("{}-{}-{}", component.id, component.version, file_name));
+    let download_path = layout.tmp().join(format!(
+        "{}-{}-{}",
+        component.id, component.version, file_name
+    ));
 
     fetcher.fetch(&component.url, &download_path)?;
     checksum::verify_file(&download_path, &expected)?;
@@ -348,7 +350,8 @@ mod tests {
         fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
             self.calls.borrow_mut().push(url.to_string());
             let mut file = File::create(dest).map_err(|e| Error::io(dest, e))?;
-            file.write_all(&self.payload).map_err(|e| Error::io(dest, e))?;
+            file.write_all(&self.payload)
+                .map_err(|e| Error::io(dest, e))?;
             Ok(())
         }
 
@@ -364,9 +367,7 @@ mod tests {
             let mut writer = zip::ZipWriter::new(&mut buffer);
             let options = zip::write::SimpleFileOptions::default();
             for (name, content) in entries {
-                writer
-                    .start_file(*name, options)
-                    .expect("start_file");
+                writer.start_file(*name, options).expect("start_file");
                 writer.write_all(content.as_bytes()).expect("tulis");
             }
             writer.finish().expect("finish");
@@ -374,7 +375,12 @@ mod tests {
         buffer.into_inner()
     }
 
-    fn component(url: &str, checksum: Option<&str>, install: InstallKind, prefix: Option<&str>) -> Component {
+    fn component(
+        url: &str,
+        checksum: Option<&str>,
+        install: InstallKind,
+        prefix: Option<&str>,
+    ) -> Component {
         Component {
             id: "uji".to_string(),
             display: "Uji".to_string(),
@@ -400,7 +406,12 @@ mod tests {
             checksum::sha256_file(&path).expect("hash")
         };
         let fetcher = FakeFetcher::new(payload, "");
-        let comp = component("https://example.invalid/app.zip", Some(&hash), InstallKind::Zip, Some("app"));
+        let comp = component(
+            "https://example.invalid/app.zip",
+            Some(&hash),
+            InstallKind::Zip,
+            Some("app"),
+        );
 
         let report = install_component(&comp, &layout, &fetcher).expect("pasang");
         assert_eq!(report.files, 1);
@@ -430,7 +441,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
         let fetcher = FakeFetcher::new(zip_bytes(&[]), "");
-        let comp = component("https://example.invalid/app.zip", None, InstallKind::Zip, None);
+        let comp = component(
+            "https://example.invalid/app.zip",
+            None,
+            InstallKind::Zip,
+            None,
+        );
         let result = install_component(&comp, &layout, &fetcher);
         assert!(matches!(result, Err(Error::ChecksumMissing(_))));
     }
@@ -447,7 +463,12 @@ mod tests {
         };
         let manifest = format!("{hash}  app.zip\n");
         let fetcher = FakeFetcher::new(payload, &manifest);
-        let mut comp = component("https://example.invalid/app.zip", None, InstallKind::Zip, Some("app"));
+        let mut comp = component(
+            "https://example.invalid/app.zip",
+            None,
+            InstallKind::Zip,
+            Some("app"),
+        );
         comp.checksum_url = Some("https://example.invalid/app.zip.sha256".to_string());
 
         let report = install_component(&comp, &layout, &fetcher).expect("pasang");

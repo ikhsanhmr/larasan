@@ -92,9 +92,7 @@ mod tests {
         let plan = plan(&layout, &mkcert, "test", "blog").expect("plan");
         assert_eq!(plan.commands.len(), 2);
         assert!(plan.commands[0].contains(&"-install".to_string()));
-        assert!(plan.commands[1]
-            .iter()
-            .any(|arg| arg == "blog.test"));
+        assert!(plan.commands[1].iter().any(|arg| arg == "blog.test"));
         assert!(plan.cert.ends_with("blog.pem"));
         assert!(!has_cert(&layout, "blog"));
     }

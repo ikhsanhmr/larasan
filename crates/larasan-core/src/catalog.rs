@@ -221,7 +221,11 @@ fn fill(pattern: &str, version: &str) -> String {
 }
 
 /// Membentuk komponen siap unduh dari pola URL + versi pilihan pengguna.
-pub fn resolve(template: &ComponentTemplate, version: &str, checksum: Option<&str>) -> Result<Component> {
+pub fn resolve(
+    template: &ComponentTemplate,
+    version: &str,
+    checksum: Option<&str>,
+) -> Result<Component> {
     let version = version.trim().trim_start_matches('v');
     if version.is_empty() {
         return Err(Error::config(format!(
@@ -306,7 +310,11 @@ mod tests {
                 template.id
             );
             if let Some(url) = &template.checksum_url_template {
-                assert!(url.starts_with("https://"), "checksum {} must use https", template.id);
+                assert!(
+                    url.starts_with("https://"),
+                    "checksum {} must use https",
+                    template.id
+                );
             }
         }
     }

@@ -131,7 +131,10 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     let mut out = String::new();
     out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
     out.push_str(&format!("<VirtualHost *:{}>\n", settings.http_port));
-    out.push_str(&format!("    ServerName {}\n", site.hostname(&settings.tld)));
+    out.push_str(&format!(
+        "    ServerName {}\n",
+        site.hostname(&settings.tld)
+    ));
     out.push_str(&format!(
         "    ServerAlias www.{}\n",
         site.hostname(&settings.tld)
@@ -162,7 +165,10 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
         let cert = layout.config_path(&layout.cert_dir().join(format!("{}.pem", site.name)));
         let key = layout.config_path(&layout.cert_dir().join(format!("{}-key.pem", site.name)));
         out.push_str(&format!("\n<VirtualHost *:{}>\n", settings.https_port));
-        out.push_str(&format!("    ServerName {}\n", site.hostname(&settings.tld)));
+        out.push_str(&format!(
+            "    ServerName {}\n",
+            site.hostname(&settings.tld)
+        ));
         out.push_str(&format!("    DocumentRoot \"{root}\"\n"));
         out.push_str("    SSLEngine on\n");
         out.push_str(&format!("    SSLCertificateFile \"{cert}\"\n"));
@@ -212,9 +218,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         ));
         out.push_str("        fastcgi_index index.php;\n");
         out.push_str("        include fastcgi_params;\n");
-        out.push_str(
-            "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
-        );
+        out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n");
         out.push_str("    }\n");
     }
     out.push_str("}\n");

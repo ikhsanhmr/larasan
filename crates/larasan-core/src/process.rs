@@ -195,7 +195,9 @@ impl ServiceManager {
         std::fs::create_dir_all(&spec.cwd).map_err(|e| Error::io(&spec.cwd, e))?;
 
         let log = self.open_log(id)?;
-        let log_err = log.try_clone().map_err(|e| Error::io(self.log_path(id), e))?;
+        let log_err = log
+            .try_clone()
+            .map_err(|e| Error::io(self.log_path(id), e))?;
 
         let mut command = Command::new(&spec.program);
         command
@@ -416,7 +418,9 @@ mod tests {
 
     #[cfg(unix)]
     fn sleeper(id: &str, layout: &Layout) -> ServiceSpec {
-        ServiceSpec::new(id, id, "/bin/sh", layout.root()).arg("-c").arg("exec sleep 30")
+        ServiceSpec::new(id, id, "/bin/sh", layout.root())
+            .arg("-c")
+            .arg("exec sleep 30")
     }
 
     #[cfg(windows)]

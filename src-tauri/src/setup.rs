@@ -152,8 +152,10 @@ pub async fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
             });
         let setup = app.state::<SetupState>();
         let fetcher = ProgressFetcher { state: &setup };
-        let items = state
-            .with(|core| core.bootstrap_items(&fetcher).map_err(|err| err.to_string()));
+        let items = state.with(|core| {
+            core.bootstrap_items(&fetcher)
+                .map_err(|err| err.to_string())
+        });
         match items {
             Ok(items) => Ok(PlanView {
                 missing,

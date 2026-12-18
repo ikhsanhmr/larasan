@@ -66,7 +66,11 @@ pub fn apply_block(text: &str, entries: &[(String, String)]) -> String {
     }
 
     if !inserted {
-        while lines.last().map(|item| item.trim().is_empty()).unwrap_or(false) {
+        while lines
+            .last()
+            .map(|item| item.trim().is_empty())
+            .unwrap_or(false)
+        {
             lines.pop();
         }
         if !lines.is_empty() {
@@ -133,7 +137,10 @@ pub fn parse_block(text: &str) -> Vec<(String, String)> {
 }
 
 pub fn backup_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(".larasan.bak");
     path.with_file_name(name)
 }
@@ -159,12 +166,12 @@ pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
 
     match std::fs::write(path, &updated) {
         Ok(()) => Ok(true),
-        Err(err) if err.kind() == ErrorKind::PermissionDenied => Err(Error::ElevationRequired(
-            format!(
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+            Err(Error::ElevationRequired(format!(
                 "hosts file {} cannot be written without Administrator rights",
                 path.display()
-            ),
-        )),
+            )))
+        }
         Err(err) => Err(Error::io(path, err)),
     }
 }
@@ -205,7 +212,10 @@ mod tests {
         assert_eq!(second.matches(BEGIN).count(), 1);
         assert_eq!(second.matches(END).count(), 1);
         let parsed = parse_block(&second);
-        assert_eq!(parsed, vec![("127.0.0.1".to_string(), "baru.test".to_string())]);
+        assert_eq!(
+            parsed,
+            vec![("127.0.0.1".to_string(), "baru.test".to_string())]
+        );
         assert!(second.contains("127.0.0.1 localhost"));
     }
 

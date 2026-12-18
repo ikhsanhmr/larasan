@@ -31,7 +31,9 @@ pub fn is_elevated() -> bool {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("net");
-        cmd.arg("session").stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.arg("session")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         hide_console(&mut cmd);
         return cmd.status().map(|status| status.success()).unwrap_or(false);
     }

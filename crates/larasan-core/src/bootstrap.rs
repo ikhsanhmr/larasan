@@ -76,7 +76,9 @@ pub fn parse_apache_index(html: &str) -> Result<String> {
     let (_, name) = best.ok_or_else(|| {
         Error::config("the Apache Lounge page did not list any Win64 httpd archive")
     })?;
-    Ok(format!("{APACHE_BINARIES_BASE}/download/VS18/binaries/{name}"))
+    Ok(format!(
+        "{APACHE_BINARIES_BASE}/download/VS18/binaries/{name}"
+    ))
 }
 
 /// Ambil SHA256 dari berkas checksum Apache Lounge (format GPGHash).
@@ -191,7 +193,11 @@ pub fn items(
     mariadb_version: &str,
     mariadb_sha: String,
 ) -> Vec<BootstrapItem> {
-    let apache_file = apache_url.rsplit('/').next().unwrap_or_default().to_string();
+    let apache_file = apache_url
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
     let mariadb_file = format!("mariadb-{mariadb_version}-winx64.zip");
     vec![
         BootstrapItem {
@@ -272,8 +278,8 @@ mod tests {
 
     #[test]
     fn checksum_apache_dibaca_dari_berkas_vendor() {
-        let sha = parse_apache_checksum(APACHE_SUMS, "httpd-2.4.72-261209-Win64-VS18.zip")
-            .expect("sha");
+        let sha =
+            parse_apache_checksum(APACHE_SUMS, "httpd-2.4.72-261209-Win64-VS18.zip").expect("sha");
         assert_eq!(
             sha,
             "12940ba85884332b3cbf6c0e3b03dd74819087df6bc42032b4105b7d847c61a2"
@@ -336,7 +342,10 @@ mod tests {
         assert_eq!(items[0].version, "2.4.72");
         assert_eq!(items[1].id, "php");
         assert_eq!(items[2].id, "mariadb");
-        assert_eq!(items[2].strip_prefix.as_deref(), Some("mariadb-11.4.14-winx64"));
+        assert_eq!(
+            items[2].strip_prefix.as_deref(),
+            Some("mariadb-11.4.14-winx64")
+        );
     }
 
     #[test]

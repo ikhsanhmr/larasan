@@ -63,7 +63,10 @@ pub fn plan(
                 "laravel/laravel".to_string(),
                 dir.to_string_lossy().to_string(),
             ]);
-            notes.push("Laravel is downloaded through Composer, so it needs an internet connection.".to_string());
+            notes.push(
+                "Laravel is downloaded through Composer, so it needs an internet connection."
+                    .to_string(),
+            );
         }
         QuickAppKind::WordPress => {
             download = Some("https://wordpress.org/latest.zip".to_string());
@@ -167,7 +170,10 @@ mod tests {
             Path::new("composer.phar"),
         )
         .expect("plan");
-        assert_eq!(plan.download.as_deref(), Some("https://wordpress.org/latest.zip"));
+        assert_eq!(
+            plan.download.as_deref(),
+            Some("https://wordpress.org/latest.zip")
+        );
         assert!(plan.notes.iter().any(|note| note.contains("checksum")));
     }
 }

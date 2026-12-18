@@ -63,7 +63,11 @@ pub fn sync_sites(state: State<'_, AppState>) -> Result<SyncReport, String> {
 }
 
 #[tauri::command]
-pub fn set_site_paused(name: String, paused: bool, state: State<'_, AppState>) -> Result<SyncReport, String> {
+pub fn set_site_paused(
+    name: String,
+    paused: bool,
+    state: State<'_, AppState>,
+) -> Result<SyncReport, String> {
     state.with(|core| core.set_site_paused(&name, paused).map_err(error_text))
 }
 
@@ -96,7 +100,8 @@ pub fn install_component(
 ) -> Result<InstallReport, String> {
     let template = catalog::find_template(&id)
         .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
-    let component = catalog::resolve(&template, &version, checksum.as_deref()).map_err(error_text)?;
+    let component =
+        catalog::resolve(&template, &version, checksum.as_deref()).map_err(error_text)?;
     state.with(|core| {
         core.install(&component, &CurlFetcher::system())
             .map_err(error_text)
@@ -104,7 +109,11 @@ pub fn install_component(
 }
 
 #[tauri::command]
-pub fn switch_version(id: String, version: String, state: State<'_, AppState>) -> Result<(), String> {
+pub fn switch_version(
+    id: String,
+    version: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     state.with(|core| core.switch_version(&id, &version).map_err(error_text))
 }
 
@@ -119,7 +128,11 @@ pub fn start_profile(name: String, state: State<'_, AppState>) -> Result<ActionR
 }
 
 #[tauri::command]
-pub fn tail_log(service: String, lines: usize, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+pub fn tail_log(
+    service: String,
+    lines: usize,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
     state.with(|core| core.tail_log(&service, lines).map_err(error_text))
 }
 
@@ -129,7 +142,11 @@ pub fn read_php_ini(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn set_php_directive(key: String, value: String, state: State<'_, AppState>) -> Result<(), String> {
+pub fn set_php_directive(
+    key: String,
+    value: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     state.with(|core| core.set_php_directive(&key, &value).map_err(error_text))
 }
 
@@ -139,12 +156,20 @@ pub fn php_extensions(state: State<'_, AppState>) -> Result<Vec<Extension>, Stri
 }
 
 #[tauri::command]
-pub fn set_php_extension(name: String, enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
+pub fn set_php_extension(
+    name: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     state.with(|core| core.set_php_extension(&name, enabled).map_err(error_text))
 }
 
 #[tauri::command]
-pub fn quick_app(kind: String, name: String, state: State<'_, AppState>) -> Result<QuickAppPlan, String> {
+pub fn quick_app(
+    kind: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<QuickAppPlan, String> {
     let kind = match kind.as_str() {
         "blank" => QuickAppKind::Blank,
         "laravel" => QuickAppKind::Laravel,
@@ -160,7 +185,11 @@ pub fn make_cert(name: String, state: State<'_, AppState>) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn backup_now(engine: String, database: String, state: State<'_, AppState>) -> Result<String, String> {
+pub fn backup_now(
+    engine: String,
+    database: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     state.with(|core| {
         core.backup_now(&engine, &database)
             .map(|path| path.to_string_lossy().to_string())

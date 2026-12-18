@@ -72,7 +72,10 @@ pub fn resolve_active<'a>(versions: &'a [String], active: Option<&str>) -> Optio
 
 pub fn component_installed(layout: &Layout, component: &str) -> bool {
     let dir = layout.component_dir(component);
-    dir.is_dir() && std::fs::read_dir(&dir).map(|mut it| it.next().is_some()).unwrap_or(false)
+    dir.is_dir()
+        && std::fs::read_dir(&dir)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
 }
 
 pub fn is_dir(path: &Path) -> bool {

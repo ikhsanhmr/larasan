@@ -39,7 +39,12 @@ pub fn backup_file(layout: &Layout, database: &str, engine: &str) -> PathBuf {
         .join(format!("{engine}-{database}-{}.sql", timestamp()))
 }
 
-pub fn mysql_dump(layout: &Layout, settings: &Settings, mysql_root: &Path, database: &str) -> BackupCommand {
+pub fn mysql_dump(
+    layout: &Layout,
+    settings: &Settings,
+    mysql_root: &Path,
+    database: &str,
+) -> BackupCommand {
     let program = mysql_root.join("bin").join(platform::exe_name("mysqldump"));
     let dest = backup_file(layout, database, "mysql");
     BackupCommand {
@@ -58,8 +63,15 @@ pub fn mysql_dump(layout: &Layout, settings: &Settings, mysql_root: &Path, datab
     }
 }
 
-pub fn pg_dump(layout: &Layout, settings: &Settings, postgres_root: &Path, database: &str) -> BackupCommand {
-    let program = postgres_root.join("bin").join(platform::exe_name("pg_dump"));
+pub fn pg_dump(
+    layout: &Layout,
+    settings: &Settings,
+    postgres_root: &Path,
+    database: &str,
+) -> BackupCommand {
+    let program = postgres_root
+        .join("bin")
+        .join(platform::exe_name("pg_dump"));
     let dest = backup_file(layout, database, "postgres");
     BackupCommand {
         program,

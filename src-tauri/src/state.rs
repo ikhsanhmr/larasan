@@ -25,10 +25,9 @@ impl AppState {
     }
 
     pub fn with<T>(&self, f: impl FnOnce(&mut Larasan) -> Result<T, String>) -> Result<T, String> {
-        let mut guard = self
-            .core
-            .lock()
-            .map_err(|_| "state aplikasi rusak (mutex poisoned), mulai ulang Larasan".to_string())?;
+        let mut guard = self.core.lock().map_err(|_| {
+            "state aplikasi rusak (mutex poisoned), mulai ulang Larasan".to_string()
+        })?;
         match guard.as_mut() {
             Some(core) => f(core),
             None => {

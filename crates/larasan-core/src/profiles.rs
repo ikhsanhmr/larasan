@@ -13,7 +13,11 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn new(name: impl Into<String>, description: impl Into<String>, services: Vec<String>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        services: Vec<String>,
+    ) -> Self {
         Self {
             name: name.into(),
             description: description.into(),

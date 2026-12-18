@@ -138,7 +138,10 @@ mod tests {
     fn susunan_folder_mengikuti_root() {
         let layout = Layout::new("/srv/larasan");
         assert_eq!(layout.bin(), PathBuf::from("/srv/larasan/bin"));
-        assert_eq!(layout.state_file(), PathBuf::from("/srv/larasan/data/state.json"));
+        assert_eq!(
+            layout.state_file(),
+            PathBuf::from("/srv/larasan/data/state.json")
+        );
         assert_eq!(
             layout.component_version_dir("php", "8.3.14"),
             PathBuf::from("/srv/larasan/bin/php/8.3.14")

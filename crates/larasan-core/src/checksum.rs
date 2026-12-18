@@ -129,7 +129,8 @@ mod tests {
 
     #[test]
     fn parse_manifest_satu_checksum_saja() {
-        let text = "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de  composer.phar\n";
+        let text =
+            "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de  composer.phar\n";
         let hash = parse_manifest(text, None).expect("ketemu");
         assert_eq!(hash.len(), 64);
     }
