@@ -581,6 +581,28 @@ impl Larasan {
                     notes.push("PHP is installed, but no site uses it".to_string());
                 }
                 for versi in dipakai {
+                    // Versi yang foldernya sudah tidak ada tidak boleh diam-diam
+                    // menjalankan exe versi aktif: situsnya akan mengaku memakai
+                    // versi yang tidak dipasang lagi.
+                    let exe_versi_ada = self
+                        .layout
+                        .component_dir("php")
+                        .join(&versi)
+                        .join("php-cgi.exe")
+                        .is_file();
+                    if !exe_versi_ada {
+                        let pesan = format!("PHP {versi} is no longer installed");
+                        notes.push(format!(
+                            "{pesan}, so sites using it cannot run. Install PHP {versi} again or point those sites at another version."
+                        ));
+                        self.php_gagal.insert(
+                            versi.clone(),
+                            format!(
+                                "PHP {versi} tidak terpasang lagi, jadi situs ini belum bisa dibuka."
+                            ),
+                        );
+                        continue;
+                    }
                     let port = match self.port_php_untuk(&versi) {
                         Ok(port) => port,
                         Err(err) => {
@@ -1678,6 +1700,20 @@ impl Larasan {
                 "version {version} of {id} is not installed"
             )));
         }
+        // Versi PHP mana yang tadinya menyala, dicatat sebelum id-nya berubah.
+        // Mengganti versi aktif mengubah id layanan ("php" menjadi
+        // "php-<versi lama>"), jadi id lama tidak bisa dipakai lagi sesudahnya.
+        let php_berjalan: Vec<String> = if id == "php" {
+            let status = self.manager.statuses();
+            status
+                .iter()
+                .filter(|status| status.running)
+                .filter_map(|status| self.versi_dari_id_php(&status.id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         self.state.set_active(id, version);
         self.save()?;
         self.rebuild_specs();
@@ -1696,8 +1732,29 @@ impl Larasan {
             .status(layanan)
             .map(|status| status.running)
             .unwrap_or(false);
-        if menyala {
+        if menyala && id != "php" {
             self.manager.restart(layanan)?;
+        }
+
+        // P2-6: situs yang dipin ke versi lama harus tetap menyala sesudah
+        // versi aktif diganti. Kegagalan satu versi dicatat pada situs yang
+        // memakainya (php_masalah), bukan sebagai kegagalan global, dan versi
+        // lain tetap dinyalakan.
+        if id == "php" {
+            let mut laporan = ActionReport::default();
+            for versi in php_berjalan {
+                let id_baru = self.id_layanan_php(&versi);
+                if self.manager.spec(&id_baru).is_none() {
+                    // Tidak ada situs yang memakai versi itu lagi: tidak ada
+                    // yang perlu dinyalakan.
+                    continue;
+                }
+                match self.start_service(&id_baru) {
+                    Ok(_) => laporan.started.push(id_baru),
+                    Err(err) => laporan.failed.push(format!("{id_baru}: {err}")),
+                }
+            }
+            self.catat_hasil_php(&laporan);
         }
         Ok(())
     }
@@ -3366,6 +3423,111 @@ mod tests {
                 "vhost situs harus memakai port versinya ({port_lain}): {vhost}"
             );
         }
+    }
+
+    #[test]
+    fn versi_php_yang_foldernya_hilang_tidak_memakai_exe_versi_lain() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        let php_dir = engine.layout().component_dir("php");
+        for versi in ["8.2.20", "8.3.14"] {
+            let dir = php_dir.join(versi);
+            std::fs::create_dir_all(&dir).expect("folder versi");
+            std::fs::write(dir.join("php-cgi.exe"), "").expect("exe versi");
+        }
+        engine.state_mut().set_active("php", "8.2.20");
+        engine.state_mut().set_active("php", "8.3.14");
+        engine.set_site_php("blog", "8.2.20").expect("versi blog");
+
+        // Folder versi 8.2.20 hilang (mis. dihapus pengguna), 8.3.14 tetap ada.
+        std::fs::remove_dir_all(php_dir.join("8.2.20")).expect("hapus versi");
+
+        let notes = engine.rebuild_specs();
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("PHP 8.2.20 is no longer installed")),
+            "catatan harus menyebut versi yang hilang: {notes:?}"
+        );
+        let id: Vec<String> = engine.specs_uji().into_iter().map(|spec| spec.id).collect();
+        assert!(
+            !id.iter().any(|id| id == "php-8.2.20"),
+            "versi yang foldernya hilang tidak boleh dijalankan dengan exe versi lain: {id:?}"
+        );
+        let situs = engine.sites().expect("sites");
+        let blog = situs
+            .iter()
+            .find(|situs| situs.name == "blog")
+            .expect("blog");
+        let masalah = blog
+            .php_masalah
+            .clone()
+            .expect("situs harus melaporkan masalah");
+        assert!(masalah.contains("8.2.20"), "{masalah}");
+        assert!(masalah.contains("tidak terpasang lagi"), "{masalah}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ganti_versi_aktif_menyalakan_lagi_versi_lama_yang_masih_dipakai() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for nama in ["blog", "toko"] {
+            let root = engine.layout().www().join(nama);
+            std::fs::create_dir_all(&root).expect("mkdir");
+            std::fs::write(root.join("index.php"), "<?php").expect("index");
+        }
+        let php_dir = engine.layout().component_dir("php");
+        for versi in ["8.2.20", "8.3.14"] {
+            let dir = php_dir.join(versi);
+            std::fs::create_dir_all(&dir).expect("folder versi");
+            let exe = dir.join("php-cgi.exe");
+            // Meniru php-cgi: mengambil port dari argumen -b lalu benar-benar
+            // mendengarkan di situ, karena start menunggu port itu siap.
+            let skrip = "#!/bin/sh\nport=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -b) shift; port=\"${1##*:}\" ;;\n  esac\n  shift\ndone\nexec python3 -c \"import socket,sys,time\ns=socket.socket()\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\ns.bind(('127.0.0.1',int(sys.argv[1])))\ns.listen(1)\ntime.sleep(30)\" \"$port\"\n";
+            std::fs::write(&exe, skrip).expect("exe versi");
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        }
+        engine.state_mut().set_active("php", "8.2.20");
+        engine.state_mut().set_active("php", "8.3.14");
+        // Blog dipin ke 8.3.14 (versi aktif sekarang); toko mengikuti versi aktif.
+        engine.set_site_php("blog", "8.3.14").expect("versi blog");
+
+        engine.rebuild_specs();
+        engine
+            .start_service("php")
+            .expect("versi aktif harus menyala");
+        assert!(engine.manager.is_running("php"));
+
+        // Versi aktif diganti ke 8.2.20: id lama menjadi "php-8.3.14" dan
+        // harus tetap menyala karena blog masih memakainya.
+        engine
+            .switch_version("php", "8.2.20")
+            .expect("ganti versi aktif");
+
+        assert!(
+            engine.manager.is_running("php-8.3.14"),
+            "situs yang dipin ke versi lama harus tetap menyala sesudah versi aktif diganti"
+        );
+        assert!(
+            engine.manager.is_running("php"),
+            "versi aktif baru harus dinyalakan"
+        );
+        let situs = engine.sites().expect("sites");
+        let blog = situs
+            .iter()
+            .find(|situs| situs.name == "blog")
+            .expect("blog");
+        assert_eq!(
+            blog.php_masalah, None,
+            "situs yang versinya tetap menyala tidak boleh dilaporkan bermasalah"
+        );
+        engine.stop_all();
     }
 
     #[test]
