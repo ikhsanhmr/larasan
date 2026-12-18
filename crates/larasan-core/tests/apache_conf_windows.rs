@@ -28,9 +28,22 @@ const MODUL_WAJIB: [(&str, &str); 6] = [
     ("socache_shmcb_module", "mod_socache_shmcb.so"),
 ];
 
+/// Folder Apache dari lingkungan. Di CI variabel ini WAJIB ada: tes yang
+/// dilewati di CI akan lulus tanpa menguji apa pun, dan itu yang dulu
+/// membuat langkah ini tidak berguna.
 fn folder_apache() -> Option<PathBuf> {
-    let nilai = std::env::var("LARASAN_APACHE_ROOT").ok()?;
+    let nilai = std::env::var("LARASAN_APACHE_ROOT").unwrap_or_default();
     if nilai.trim().is_empty() {
+        let di_ci = std::env::var("CI")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        assert!(
+            !di_ci,
+            "LARASAN_APACHE_ROOT kosong di CI: tes ini tidak boleh dilewati di job Windows. Langkah CI harus mengunduh paket Apache Lounge dan menyetel variabel ini."
+        );
+        println!(
+            "dilewati: LARASAN_APACHE_ROOT tidak diset (di luar CI). Job Windows CI menyetelnya."
+        );
         return None;
     }
     Some(PathBuf::from(nilai))
@@ -79,11 +92,15 @@ fn httpd_menerima_konfigurasi_hasil_generator() {
         );
     }
 
-    // 2. Modul wajib harus aktif.
+    // 2. Modul wajib harus ada di paket DAN aktif. Paket yang kehilangan
+    // satu modul tidak boleh lolos diam-diam.
     for (nama, berkas) in MODUL_WAJIB {
-        if !apache.join("modules").join(berkas).is_file() {
-            continue;
-        }
+        let jalur = apache.join("modules").join(berkas);
+        assert!(
+            jalur.is_file(),
+            "paket Apache tidak punya {berkas}; modul wajib {nama} tidak bisa dimuat dari {}",
+            apache.display()
+        );
         assert!(
             conf_isi
                 .lines()
@@ -145,6 +162,51 @@ fn konfigurasi_server_root_lama_ketahuan_dari_loadmodule() {
     assert!(
         !hilang.is_empty(),
         "konfigurasi yang menunjuk folder lama harus terlihat memuat modul yang tidak ada"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Kasus negatif: folder Apache yang kehilangan satu berkas modul harus
+/// menghasilkan konfigurasi yang tidak memuat modul itu, dan alasannya harus
+/// menyebut nama berkasnya. Ini tidak butuh httpd, jadi jalan di mana saja.
+#[test]
+fn modul_yang_hilang_disebut_dalam_konfigurasi() {
+    let root = std::env::temp_dir().join(format!("larasan-apache-kurang-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let apache = root.join("Apache24");
+    std::fs::create_dir_all(apache.join("bin")).expect("bin");
+    std::fs::create_dir_all(apache.join("conf")).expect("conf");
+    std::fs::create_dir_all(apache.join("modules")).expect("modules");
+    std::fs::write(apache.join("bin").join("httpd.exe"), "stub").expect("exe");
+    // mod_ssl.so sengaja tidak dibuat: paket yang tidak lengkap.
+    std::fs::write(apache.join("modules").join("mod_rewrite.so"), "stub").expect("mod_rewrite");
+    std::fs::write(
+        apache.join("conf").join("httpd.conf"),
+        "ServerRoot \"C:/Apache24\"\nListen 80\n# LoadModule rewrite_module modules/mod_rewrite.so\n# LoadModule ssl_module modules/mod_ssl.so\n",
+    )
+    .expect("conf");
+    let teks = std::fs::read_to_string(apache.join("conf").join("httpd.conf")).expect("conf");
+
+    let layout_root = root.join("larasan");
+    let layout = Layout::new(&layout_root);
+    layout.ensure().expect("layout");
+    let conf = patch_httpd_conf(&teks, &Settings::default(), &layout, &apache);
+
+    assert!(
+        conf.lines()
+            .any(|l| l.trim() == "LoadModule rewrite_module modules/mod_rewrite.so"),
+        "modul yang ada harus tetap dimuat, isinya: {conf}"
+    );
+    assert!(
+        !conf
+            .lines()
+            .any(|l| l.trim() == "LoadModule ssl_module modules/mod_ssl.so"),
+        "modul yang berkasnya tidak ada tidak boleh dimuat, isinya: {conf}"
+    );
+    assert!(
+        conf.contains("#LoadModule ssl_module modules/mod_ssl.so") && conf.contains("mod_ssl.so"),
+        "alasan harus menyebut berkas yang hilang, isinya: {conf}"
     );
 
     let _ = std::fs::remove_dir_all(&root);
