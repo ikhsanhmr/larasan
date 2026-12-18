@@ -390,6 +390,17 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
   const input = document.createElement("input");
   wrap.appendChild(input);
   body.appendChild(wrap);
+
+  // WordPress mengunduh arsip, jadi checksum wajib diisi.
+  const needsChecksum = kind === "wordpress";
+  const checksumWrap = document.createElement("label");
+  checksumWrap.textContent = needsChecksum
+    ? "SHA-256 of the WordPress archive (required, see wordpress.org/download)"
+    : "SHA-256 (only needed when the project downloads an archive)";
+  const checksumInput = document.createElement("input");
+  checksumWrap.appendChild(checksumInput);
+  checksumWrap.hidden = !needsChecksum;
+  body.appendChild(checksumWrap);
   const ok = await new Promise<boolean>((resolve) => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
     dialog.showModal();
@@ -397,7 +408,11 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
   if (!ok || !input.value.trim()) {
     return;
   }
-  const plan = await call<{ name: string; dir: string }>("quick_app", { kind, name: input.value.trim() });
+  const plan = await call<{ name: string; dir: string }>("quick_app", {
+    kind,
+    name: input.value.trim(),
+    checksum: needsChecksum ? checksumInput.value.trim() : null,
+  });
   banner(`Project ${plan.name} created at ${plan.dir}`);
   await refresh();
 }

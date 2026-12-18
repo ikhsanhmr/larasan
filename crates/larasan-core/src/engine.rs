@@ -888,7 +888,13 @@ impl Larasan {
         Ok(path)
     }
 
-    pub fn quick_app(&mut self, kind: QuickAppKind, name: &str) -> Result<QuickAppPlan> {
+    pub fn quick_app(
+        &mut self,
+        kind: QuickAppKind,
+        name: &str,
+        checksum: Option<&str>,
+        fetcher: &dyn Fetcher,
+    ) -> Result<QuickAppPlan> {
         let php = self
             .component_exe("php", "php.exe")
             .unwrap_or_else(|| PathBuf::from("php"));
@@ -897,14 +903,55 @@ impl Larasan {
             .unwrap_or_else(|| PathBuf::from("composer.phar"));
         let plan = quicksite::plan(kind, name, &self.layout.www(), &php, &composer)?;
         quicksite::scaffold(&plan)?;
-        for command in &plan.commands {
-            let mut parts = command.iter();
-            let program = parts
-                .next()
-                .ok_or_else(|| Error::config("empty command".to_string()))?;
-            let args: Vec<&String> = parts.collect();
-            self.run_external(program, &args, &plan.dir)?;
+
+        // Unduhan Quick App harus benar-benar terjadi. Dulu `download` hanya
+        // diisi di rencana dan tidak pernah dipakai, sehingga WordPress
+        // menghasilkan folder kosong dengan pesan sukses.
+        let result = (|| -> Result<()> {
+            if let Some(url) = plan.download.as_deref() {
+                let expected = checksum
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        Error::config(
+                            "this Quick App downloads an archive, so a SHA-256 checksum is required"
+                                .to_string(),
+                        )
+                    })?;
+                let file_name = crate::catalog::file_name_from_url(url)?;
+                let archive = self.layout.tmp().join(&file_name);
+                std::fs::create_dir_all(self.layout.tmp())
+                    .map_err(|err| Error::io(self.layout.tmp(), err))?;
+                fetcher.fetch(url, &archive)?;
+                crate::checksum::verify_file(&archive, &expected).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&archive);
+                })?;
+                let extracted = download::extract_zip(&archive, &plan.dir)?;
+                let _ = std::fs::remove_file(&archive);
+                if extracted == 0 {
+                    return Err(Error::Archive {
+                        path: archive.clone(),
+                        reason: "the archive was empty".to_string(),
+                    });
+                }
+            }
+            for command in &plan.commands {
+                let mut parts = command.iter();
+                let program = parts
+                    .next()
+                    .ok_or_else(|| Error::config("empty command".to_string()))?;
+                let args: Vec<&String> = parts.collect();
+                self.run_external(program, &args, &plan.dir)?;
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = result {
+            // Jangan tinggalkan folder setengah jadi.
+            let _ = std::fs::remove_dir_all(&plan.dir);
+            return Err(err);
         }
+
         self.sync_sites()?;
         Ok(plan)
     }
@@ -1129,6 +1176,49 @@ mod tests {
             "my.ini harus memakai port baru, isinya: {text}"
         );
         assert!(!text.contains("port=3306"));
+    }
+
+    struct FetcherGagal;
+
+    impl Fetcher for FetcherGagal {
+        fn fetch(&self, _url: &str, _dest: &Path) -> Result<()> {
+            Err(Error::config("no network in this test".to_string()))
+        }
+
+        fn fetch_text(&self, _url: &str) -> Result<String> {
+            Err(Error::config("no network in this test".to_string()))
+        }
+    }
+
+    #[test]
+    fn quick_app_wordpress_tanpa_checksum_ditolak_dan_folder_dibersihkan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let result = engine.quick_app(
+            crate::quicksite::QuickAppKind::WordPress,
+            "wp-baru",
+            None,
+            &FetcherGagal,
+        );
+        assert!(result.is_err(), "tanpa checksum, instalasi harus ditolak");
+        assert!(
+            !engine.layout().www().join("wp-baru").exists(),
+            "folder setengah jadi tidak boleh tertinggal"
+        );
+    }
+
+    #[test]
+    fn quick_app_wordpress_gagal_unduh_tidak_melaporkan_sukses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let result = engine.quick_app(
+            crate::quicksite::QuickAppKind::WordPress,
+            "wp-gagal",
+            Some(&"a".repeat(64)),
+            &FetcherGagal,
+        );
+        assert!(result.is_err(), "unduhan gagal tidak boleh sukses");
+        assert!(!engine.layout().www().join("wp-gagal").exists());
     }
 
     #[test]

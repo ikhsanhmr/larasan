@@ -183,6 +183,7 @@ pub async fn set_php_extension(
 pub async fn quick_app(
     kind: String,
     name: String,
+    checksum: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QuickAppPlan, String> {
     let kind = match kind.as_str() {
@@ -191,7 +192,10 @@ pub async fn quick_app(
         "wordpress" => QuickAppKind::WordPress,
         other => return Err(format!("unknown application type: {other}")),
     };
-    state.with(|core| core.quick_app(kind, &name).map_err(error_text))
+    state.with(|core| {
+        core.quick_app(kind, &name, checksum.as_deref(), &CurlFetcher::system())
+            .map_err(error_text)
+    })
 }
 
 #[tauri::command]
