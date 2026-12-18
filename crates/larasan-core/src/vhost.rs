@@ -474,6 +474,19 @@ pub fn patch_nginx_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
     joined
 }
 
+/// Menulis berkas hanya kalau isinya berubah. Dipakai untuk vhost: hasil
+/// "berubah" menentukan apakah web server perlu dimuat ulang, dan memuat ulang
+/// Apache berarti menghentikan lalu menyalakannya lagi.
+fn write_if_changed(path: &std::path::Path, content: &str) -> Result<bool> {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if existing == content {
+            return Ok(false);
+        }
+    }
+    std::fs::write(path, content).map_err(|e| Error::io(path, e))?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,17 +661,4 @@ mod tests {
         let last_close = patched.rfind('}').expect("kurung tutup");
         assert!(include_pos < last_close);
     }
-}
-
-/// Menulis berkas hanya kalau isinya berubah. Dipakai untuk vhost: hasil
-/// "berubah" menentukan apakah web server perlu dimuat ulang, dan memuat ulang
-/// Apache berarti menghentikan lalu menyalakannya lagi.
-fn write_if_changed(path: &std::path::Path, content: &str) -> Result<bool> {
-    if let Ok(existing) = std::fs::read_to_string(path) {
-        if existing == content {
-            return Ok(false);
-        }
-    }
-    std::fs::write(path, content).map_err(|e| Error::io(path, e))?;
-    Ok(true)
 }
