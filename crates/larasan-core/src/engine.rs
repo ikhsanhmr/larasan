@@ -4566,8 +4566,12 @@ mod tests {
             .safety_backup
             .clone()
             .expect("cadangan pengaman harus dilaporkan");
-        let meta = std::fs::metadata(&jalur).expect("berkas cadangan pengaman harus benar-benar ada");
-        assert!(meta.len() > 0, "berkas cadangan pengaman tidak boleh kosong");
+        let meta =
+            std::fs::metadata(&jalur).expect("berkas cadangan pengaman harus benar-benar ada");
+        assert!(
+            meta.len() > 0,
+            "berkas cadangan pengaman tidak boleh kosong"
+        );
         assert_eq!(
             report.safety_bytes,
             Some(meta.len()),
