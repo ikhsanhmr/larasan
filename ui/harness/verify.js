@@ -932,6 +932,105 @@ const openPath = async (doc, labels) => {
   document.body.click();
   await wait(150);
 
+  // ---- Startup, SQLsan, halaman detail situs ----
+  click("btn-preferences");
+  await wait(400);
+  const startupTitle = [...document.querySelectorAll("#panel-body .settings-title")].find((n) => n.textContent === "Startup");
+  const startupBoxes = startupTitle
+    ? [...startupTitle.closest(".settings-section").querySelectorAll("input[type=checkbox]")]
+    : [];
+  await wait(300);
+  ok("Startup: dua centang terpisah dan yang pertama dibaca dari autostart()",
+    !!startupTitle && startupBoxes.length === 2 && startupBoxes[0].checked === true &&
+      window.__CALLS__.some((call) => call.cmd === "autostart"),
+    startupBoxes.map((box) => box.id + "=" + box.checked).join(","));
+  const beforeAuto = window.__CALLS__.filter((call) => call.cmd === "set_autostart").length;
+  if (startupBoxes[0]) {
+    startupBoxes[0].checked = false;
+    startupBoxes[0].dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(350);
+  }
+  const autoCall = window.__CALLS__.filter((call) => call.cmd === "set_autostart").pop();
+  ok("Startup: mengubah centang memanggil set_autostart dengan nilai barunya",
+    window.__CALLS__.filter((call) => call.cmd === "set_autostart").length === beforeAuto + 1 &&
+      !!autoCall && autoCall.args.enabled === false,
+    JSON.stringify(autoCall && autoCall.args));
+  const matrixCurrent = [...document.querySelectorAll("#panel-body .startup-matrix td.current")].map((n) => n.textContent);
+  ok("Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku",
+    matrixCurrent.length === 1, matrixCurrent.join(" | "));
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Halaman detail situs dibuka dari nama situs.
+  const firstName = document.querySelector("#site-list .site-name");
+  if (firstName) {
+    firstName.click();
+    await wait(400);
+  }
+  const detailTitle = document.getElementById("panel-title").textContent;
+  const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
+  const detailCards = [...document.querySelectorAll("#panel-body .site-card-label")].map((n) => n.textContent);
+  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tiga kartu",
+    detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,PHP,HTTPS",
+    detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
+  ok("detail situs: PHP ditampilkan sebagai teks, bukan pemilih",
+    !document.querySelector("#panel-body .site-cards select"),
+    String(!!document.querySelector("#panel-body .site-cards select")));
+  const detailOpenBefore = window.__CALLS__.filter((call) => call.cmd === "open_url").length;
+  const openBrowserBtn = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
+    .find((b) => b.textContent === "Open in browser");
+  if (openBrowserBtn) {
+    openBrowserBtn.click();
+    await wait(250);
+  }
+  ok("detail situs: Open in browser membuka alamat situs",
+    window.__CALLS__.filter((call) => call.cmd === "open_url").length === detailOpenBefore + 1,
+    window.__CALLS__.filter((call) => call.cmd === "open_url").pop()?.args.url ?? "");
+  ok("detail situs: SQLsan mati dengan alasan saat MariaDB berhenti",
+    (() => {
+      const sqlsan = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
+        .find((b) => b.textContent === "Open in SQLsan");
+      return !!sqlsan && sqlsan.disabled === true && sqlsan.title.includes("Start MariaDB");
+    })(),
+    "");
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Backend yang menyalakan layanan saat aplikasi dibuka (src-tauri/src/state.rs),
+  // bukan UI. UI tidak boleh memanggil start_all sendiri, kalau tidak layanan
+  // dicoba dinyalakan dua kali.
+  const autoFrame = await frame("autolaunch=1");
+  await wait(900);
+  const autoCalls = autoFrame.contentWindow.__CALLS__;
+  const autoStarted = autoCalls.filter((call) => call.cmd === "start_all").length;
+  ok("Startup: layanan tidak dinyalakan dua kali dari UI saat autostart_on_launch menyala",
+    autoCalls.some((call) => call.cmd === "snapshot") && autoStarted === 0,
+    "start_all dipanggil " + autoStarted + " kali dari UI");
+  autoFrame.remove();
+
+  // Di jendela lebar, isi halaman berhenti di batas maksimum.
+  const dashWidth = document.querySelector("#dashboard").getBoundingClientRect().width;
+  ok("lebar: isi halaman berbatas, tidak melar mengikuti jendela",
+    dashWidth <= 1241, Math.round(dashWidth) + " px");
+
+  // SQLsan dari panel Database saat MariaDB menyala.
+  const sqlFrame = await frame("mysql=1");
+  const sqlDoc = sqlFrame.contentWindow.document;
+  await openPath(sqlDoc, ["Tools", "Database..."]);
+  const sqlBtn = [...sqlDoc.querySelectorAll("#panel-body .panel-btn")].find((b) => b.textContent === "Open in SQLsan");
+  ok("Database: tombol Open in SQLsan hidup saat MariaDB menyala",
+    !!sqlBtn && sqlBtn.disabled === false, sqlBtn ? sqlBtn.title : "tidak ada tombol");
+  if (sqlBtn) {
+    sqlBtn.click();
+    await wait(400);
+  }
+  const sqlCall = sqlFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "open_sqlsan").pop();
+  ok("Database: Open in SQLsan mengirim host, port, user dan database",
+    !!sqlCall && sqlCall.args.host === "127.0.0.1" && sqlCall.args.port === 3306 &&
+      sqlCall.args.user === "larasan" && sqlCall.args.database === "larasan",
+    JSON.stringify(sqlCall && sqlCall.args));
+  sqlFrame.remove();
+
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {
   document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);
