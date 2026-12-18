@@ -2018,7 +2018,12 @@ mod tests {
 fn conf_needs_rewrite(path: &std::path::Path, marker: &str) -> bool {
     match std::fs::read_to_string(path) {
         Ok(text) => !text.contains(marker),
-        Err(_) => false,
+        // Berkas tidak ada: tidak ada yang perlu ditulis ulang di sini.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        // Berkas ada tetapi tidak bisa dibaca (izin, terkunci antivirus).
+        // Itu bukan "sudah benar": anggap perlu ditulis ulang supaya
+        // kegagalannya terlihat, bukan lolos sebagai pengaturan tersimpan.
+        Err(_) => true,
     }
 }
 
