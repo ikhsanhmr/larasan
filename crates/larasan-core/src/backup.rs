@@ -38,6 +38,11 @@ pub struct BackupCommand {
     pub env: Vec<(String, String)>,
     pub dest: PathBuf,
     pub database: String,
+    /// Berkas yang menerima keluaran asli saat dump gagal. Pesan vendor
+    /// ("Got error: 1045 ...") tidak ditampilkan mentah sebagai satu-satunya
+    /// penjelasan, tetapi tidak dibuang: ia ditulis ke sini supaya bisa
+    /// dibuka dari folder logs.
+    pub log_path: PathBuf,
 }
 
 /// Kata sandi root MariaDB untuk `mysqldump` dan restore.
@@ -145,7 +150,51 @@ pub fn mysql_dump(
         env: mysql_env(layout),
         dest,
         database: database.to_string(),
+        log_path: layout.logs().join("backup.log"),
     }
+}
+
+/// Kalimat galat yang bisa dimengerti, dengan keluaran asli mysqldump tetap
+/// disimpan di `logs/backup.log`.
+///
+/// Pesan vendor ("Got error: 1045: Access denied ...") menyebut hal yang
+/// teknis dan tidak menjelaskan apa yang bisa dilakukan pengguna. Kalimatnya
+/// diganti, tetapi keluarannya tidak dibuang: ia ditulis ke berkas log yang
+/// bisa dibuka dari folder logs. Kalau berkas itu pun tidak bisa ditulis,
+/// keluaran aslinya tetap ikut di kalimat galat, bukan hilang.
+fn pesan_gagal_dump(
+    command: &BackupCommand,
+    status: &std::process::ExitStatus,
+    mentah: &str,
+) -> String {
+    let baris = format!(
+        "dump of database {} failed ({status}): {mentah}",
+        command.database
+    );
+    match tulis_log_backup(&command.log_path, &baris) {
+        Ok(()) => format!(
+            "Backup of database {} failed: mysqldump could not read the database ({status}). The exact message from mysqldump was saved to {}.",
+            command.database,
+            command.log_path.display()
+        ),
+        Err(_) => format!(
+            "Backup of database {} failed: mysqldump could not read the database ({status}). The message could not be saved to {}, so it is shown here: {mentah}",
+            command.database,
+            command.log_path.display()
+        ),
+    }
+}
+
+fn tulis_log_backup(path: &Path, baris: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut berkas = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(berkas, "{baris}")
 }
 
 /// Menjalankan perintah dump, memverifikasi hasilnya di berkas `.part`, lalu
@@ -178,11 +227,14 @@ pub fn run(command: &BackupCommand) -> Result<PathBuf> {
         .map_err(|e| Error::process(format!("could not run the dump: {e}")))?;
     if !output.status.success() {
         let _ = std::fs::remove_file(&partial);
-        return Err(Error::process(format!(
-            "dump of database {} failed ({}): {}",
-            command.database,
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+        let mentah = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        // Kalimat ini dibaca pengguna apa adanya, jadi tidak memakai awalan
+        // kategori galat proses: "process error: Backup of database ..." hanya
+        // menambah kata teknis di depan kalimat yang sudah jelas.
+        return Err(Error::Message(pesan_gagal_dump(
+            command,
+            &output.status,
+            &mentah,
         )));
     }
     if let Err(err) = verify_dump(&partial) {
@@ -673,6 +725,7 @@ mod tests {
             args: vec![],
             dest: dir.path().join("hasil.sql"),
             database: "uji".to_string(),
+            log_path: dir.path().join("backup.log"),
         };
         let result = run(&command);
         assert!(matches!(result, Err(Error::Process(_))));
@@ -693,6 +746,7 @@ mod tests {
             ],
             dest: dest.clone(),
             database: "uji".to_string(),
+            log_path: dir.path().join("backup.log"),
         };
         let path = run(&command).expect("jalan");
         assert!(path.exists());
@@ -710,9 +764,44 @@ mod tests {
             args: vec!["-c".to_string(), format!(": > {}", partial.display())],
             dest: dest.clone(),
             database: "uji".to_string(),
+            log_path: dir.path().join("backup.log"),
         };
         let result = run(&command);
         assert!(matches!(result, Err(Error::Process(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_gagal_memberi_kalimat_yang_bisa_dimengerti() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("blog.sql");
+        let log = dir.path().join("logs").join("backup.log");
+        let command = BackupCommand {
+            env: Vec::new(),
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".to_string(),
+                "printf 'mysqldump: Got error: 1045: Access denied for user root at localhost\\n' >&2; exit 2"
+                    .to_string(),
+            ],
+            dest,
+            database: "blog".to_string(),
+            log_path: log.clone(),
+        };
+        let err = run(&command).expect_err("dump gagal");
+        let pesan = err.to_string();
+        println!("PESAN GALAT: {pesan}");
+        assert!(pesan.contains("Backup of database blog failed"), "{pesan}");
+        assert!(pesan.contains("could not read the database"), "{pesan}");
+        assert!(pesan.contains("backup.log"), "{pesan}");
+        assert!(
+            !pesan.contains("Got error"),
+            "keluaran mentah tidak boleh jadi satu-satunya pesan: {pesan}"
+        );
+        let isi = std::fs::read_to_string(&log).expect("log backup");
+        println!("ISI LOG: {}", isi.trim());
+        assert!(isi.contains("Got error: 1045"), "{isi}");
+        assert!(isi.contains("database blog"), "{isi}");
     }
 
     fn path_dari_args(command: &BackupCommand) -> String {

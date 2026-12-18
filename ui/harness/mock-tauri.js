@@ -41,6 +41,8 @@
 //   composerfail=1         composer_run menolak karena composer belum terpasang
 //   composerjson=1         composer_run menolak karena tidak ada composer.json
 //   composerbad=1          composer_run selesai dengan exit code 2
+//   composernote=0         catatan skrip Composer gagal ditulis (note_written false)
+//   backupfail=1           backup_now gagal dengan kalimat yang dikirim backend
 //   pmadbfail=1            open_phpmyadmin menolak karena MariaDB berhenti
 //   noprocfile=1           list_site_services mengembalikan daftar kosong
 //   procfail=1             start_site_service melaporkan kegagalan
@@ -250,7 +252,13 @@
       if (cmd === "install_update") return null;
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
       if (cmd === "backup_now") {
-        if (PARAMS.get("backupfail") === "1") throw "mysqldump failed (exit 2). The full output is in C:\\larasan\\logs\\mysql.log";
+        if (PARAMS.get("backupfail") === "1") {
+          // Kalimat yang sama persis dengan yang dihasilkan
+          // crates/larasan-core/src/backup.rs (pesan_gagal_dump), termasuk
+          // awalan galat prosesnya.
+          throw "Backup of database " + args.database +
+            " failed: mysqldump could not read the database (exit status: 2). The exact message from mysqldump was saved to C:\\larasan\\logs\\backup.log.";
+        }
         return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
       }
       if (cmd === "profiles") return PROFILES;
@@ -258,9 +266,9 @@
         if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Quick Add first.";
         if (PARAMS.get("composerjson") === "1") throw "C:\\laragon\\www\\laravel-app has no composer.json, so there is nothing to " + args.action;
         if (PARAMS.get("composerbad") === "1") {
-          return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app.log" };
+          return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app.log", note_written: true };
         }
-        return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app.log" };
+        return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app.log", note_written: PARAMS.get("composernote") !== "0" };
       }
       if (cmd === "open_phpmyadmin") {
         if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Quick Add first.";

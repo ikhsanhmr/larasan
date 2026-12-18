@@ -55,6 +55,10 @@ pub struct ComposerReport {
     pub exit_code: Option<i32>,
     /// Berkas log yang menerima seluruh keluaran.
     pub log_path: String,
+    /// Apakah catatan "skrip proyek dilewati" benar-benar tertulis di log.
+    /// Kalau false, kalimat di UI tidak boleh menunjuk berkas log: catatannya
+    /// tidak ada di sana.
+    pub note_written: bool,
 }
 
 /// Perintah yang akan dijalankan: php.exe dari versi PHP aktif, dengan
@@ -163,7 +167,19 @@ pub fn jalankan(
     // Dicatat sebelum perintah berjalan, bukan sesudah: pengguna yang
     // mengandalkan skrip di composer.json harus tahu skripnya tidak
     // dijalankan, dan tahu alasannya.
-    catat_sebelum_jalan(&log_path, aksi);
+    //
+    // Hasilnya dilaporkan, bukan diabaikan: kalau catatannya tidak bisa masuk
+    // ke berkas, kalimat UI "log says why" akan menunjuk sesuatu yang tidak
+    // ada. Karena itu alasannya juga ditulis ke stderr proses ini, dan
+    // laporan membawa note_written supaya UI bisa memilih kalimat yang benar.
+    let catatan_tertulis = catat_sebelum_jalan(&log_path, aksi);
+    if !catatan_tertulis {
+        eprintln!(
+            "the note about skipped Composer scripts could not be written to {}; composer {} still runs with --no-scripts",
+            log_path.display(),
+            aksi.nama()
+        );
+    }
     let keluaran = std::process::Command::new(&program)
         .args(&args)
         .current_dir(root)
@@ -205,29 +221,68 @@ pub fn jalankan(
         success: keluaran.status.success(),
         exit_code: keluaran.status.code(),
         log_path: log_path.to_string_lossy().to_string(),
+        note_written: catatan_tertulis,
     };
     Ok(report)
 }
 
-/// Satu baris di log sebelum Composer dijalankan.
-fn catat_sebelum_jalan(log_path: &Path, aksi: Aksi) {
+/// Satu baris di log sebelum Composer dijalankan. `true` hanya kalau baris itu
+/// benar-benar tertulis: pemanggil memakai jawaban ini untuk memilih kalimat
+/// yang jujur kepada pengguna.
+fn catat_sebelum_jalan(log_path: &Path, aksi: Aksi) -> bool {
     use std::io::Write;
-    if let Ok(mut berkas) = std::fs::OpenOptions::new()
+    let Ok(mut berkas) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(log_path)
-    {
-        let _ = writeln!(
-            berkas,
-            "composer {} runs with --no-scripts, so the post-install-cmd and post-update-cmd scripts in this site's composer.json are not executed: Larasan runs as Administrator",
-            aksi.nama()
-        );
-    }
+    else {
+        return false;
+    };
+    writeln!(
+        berkas,
+        "composer {} runs with --no-scripts, so the post-install-cmd and post-update-cmd scripts in this site's composer.json are not executed: Larasan runs as Administrator",
+        aksi.nama()
+    )
+    .is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catatan_skrip_tertulis_dan_melaporkan_keberhasilannya() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("situs.log");
+        assert!(
+            catat_sebelum_jalan(&log, Aksi::Install),
+            "catatan harus tertulis"
+        );
+        let isi = std::fs::read_to_string(&log).expect("log");
+        assert!(isi.contains("--no-scripts"), "{isi}");
+        assert!(isi.contains("Administrator"), "{isi}");
+        // Dijalankan lagi: catatan baru ditambahkan di akhir, bukan menimpa.
+        assert!(
+            catat_sebelum_jalan(&log, Aksi::Update),
+            "catatan kedua harus tertulis"
+        );
+        let isi = std::fs::read_to_string(&log).expect("log");
+        assert_eq!(isi.lines().count(), 2, "{isi}");
+        assert!(
+            isi.lines().nth(1).unwrap_or("").contains("composer update"),
+            "{isi}"
+        );
+    }
+
+    #[test]
+    fn catatan_skrip_yang_gagal_ditulis_dilaporkan_false() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Folder yang tidak ada: berkas log tidak bisa dibuka, jadi catatannya
+        // tidak tertulis dan pemanggil harus tahu itu.
+        let log = dir.path().join("tidak-ada").join("situs.log");
+        assert!(!catat_sebelum_jalan(&log, Aksi::Install));
+        assert!(!log.exists());
+    }
     use crate::testutil::tempdir_aman;
 
     fn siapkan(dir: &Path) -> Layout {
