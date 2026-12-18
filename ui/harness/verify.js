@@ -106,6 +106,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const click = (id) => document.getElementById(id).click();
 const item = (label) => [...document.querySelectorAll("#menu .menu-item")].find((n) => n.querySelector(".label")?.textContent === label);
 const type = (node, value) => { node.value = value; node.dispatchEvent(new Event("input", { bubbles: true })); };
+const prefInput = (doc, label) => [...doc.querySelectorAll("#panel-body label")].find((node) => node.textContent.startsWith(label))?.querySelector("input") ?? null;
 const openQuick = async (kind) => {
   click("menu-button");
   await wait(140);
@@ -202,6 +203,20 @@ const openPath = async (doc, labels) => {
   await wait(300);
   ok("Save tanpa perubahan tidak mengirim apa pun", window.__CALLS__.filter((c) => c.cmd === "save_settings").length === savesBefore);
   ok("Save nonaktif berupa tombol, bukan tautan", save.tagName === "BUTTON" && getComputedStyle(save).borderTopWidth !== "0px", save.tagName + " " + getComputedStyle(save).borderTopWidth);
+
+  // Tombol pilih port: mati selama ada service menyala, dengan alasannya.
+  const choosePorts = [...document.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Choose other ports");
+  const portsStatus = document.getElementById("ports-status");
+  ok("Preferences punya tombol pilih port di dekat kolom port",
+    !!choosePorts && choosePorts.closest(".ports-row") !== null &&
+      !!prefInput(document, "Port HTTP") && !!prefInput(document, "Port MySQL"),
+    choosePorts ? choosePorts.parentElement.className : "tidak ada tombol");
+  ok("tombol pilih port mati saat service menyala",
+    !!choosePorts && choosePorts.disabled === true && /Stop every service first \(Apache, PHP\)/.test(portsStatus.textContent),
+    portsStatus.textContent);
+  ok("alasan tombol mati juga ada di title",
+    !!choosePorts && (choosePorts.title || "").includes("Stop Apache, PHP first"),
+    choosePorts ? choosePorts.title : "");
 
   const theme = [...document.querySelectorAll("#panel-body select")][1];
   theme.value = "dark";
@@ -350,6 +365,67 @@ const openPath = async (doc, labels) => {
   ok("Sites: Pause menyertakan hasil sync",
     pauseBanner.startsWith("laravel-app paused.") && pauseBanner.includes("Apache is not running"), pauseBanner);
   sitesFrame.remove();
+
+  // ---- Tombol pilih port: service berhenti, port dipindah
+  const portFrame = await frame("norun=1");
+  const portDoc = portFrame.contentWindow.document;
+  portDoc.getElementById("btn-preferences").click();
+  await wait(350);
+  const portButton = [...portDoc.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Choose other ports");
+  const portStatus = portDoc.getElementById("ports-status");
+  ok("tombol pilih port hidup saat semua service berhenti",
+    !!portButton && portButton.disabled === false && portStatus.textContent.includes("moves only the ports another program is using"),
+    portStatus.textContent);
+  portButton.click();
+  portButton.click();
+  await wait(80);
+  ok("tombol pilih port menampilkan status bekerja dan tidak mengirim dua perintah",
+    portButton.textContent === "Checking ports..." && portButton.disabled === true &&
+      portButton.getAttribute("aria-busy") === "true" &&
+      portFrame.contentWindow.__CALLS__.filter((c) => c.cmd === "choose_free_ports").length === 1,
+    portButton.textContent + " / " + portFrame.contentWindow.__CALLS__.filter((c) => c.cmd === "choose_free_ports").length);
+  await wait(500);
+  const portBanner = portDoc.getElementById("banner").textContent;
+  ok("catatan port tampil sebagai banner",
+    portBanner.includes("HTTP port 80 was in use (PID 4242), so Larasan switched to 8889"), portBanner);
+  ok("catatan port tampil di baris status Preferences",
+    portStatus.textContent.includes("switched to 8889"), portStatus.textContent);
+  ok("nilai Port HTTP di form ikut diperbarui tanpa menutup Preferences",
+    prefInput(portDoc, "Port HTTP")?.value === "8889" && portDoc.getElementById("panel-title").textContent === "Preferences",
+    (prefInput(portDoc, "Port HTTP")?.value ?? "") + " / " + portDoc.getElementById("panel-title").textContent);
+  ok("tombol pilih port pulih setelah selesai",
+    portButton.textContent === "Choose other ports" && portButton.disabled === false, portButton.textContent);
+  portFrame.remove();
+
+  // Port yang semuanya kosong: tidak ada yang dipindah.
+  const freeFrame = await frame("norun=1&ports=free");
+  const freeDoc = freeFrame.contentWindow.document;
+  freeDoc.getElementById("btn-preferences").click();
+  await wait(350);
+  [...freeDoc.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Choose other ports").click();
+  await wait(500);
+  ok("semua port kosong dilaporkan dengan jelas",
+    freeDoc.getElementById("ports-status").textContent === "Every port Larasan needs is already free. Nothing was moved." &&
+      freeDoc.getElementById("banner").textContent.includes("already free") &&
+      prefInput(freeDoc, "Port HTTP")?.value === "80",
+    freeDoc.getElementById("ports-status").textContent);
+  freeFrame.remove();
+
+  // Perintah gagal: pesan tampil apa adanya, tombol hidup lagi.
+  const portFailFrame = await frame("norun=1&portfail=1");
+  const portFailDoc = portFailFrame.contentWindow.document;
+  portFailDoc.getElementById("btn-preferences").click();
+  await wait(350);
+  const portFailButton = [...portFailDoc.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Choose other ports");
+  portFailButton.click();
+  await wait(500);
+  ok("galat pilih port tampil apa adanya dan tombol hidup lagi",
+    portFailDoc.getElementById("banner").className.includes("banner--error") &&
+      portFailDoc.getElementById("banner").textContent.includes("could not read the list of listening ports") &&
+      portFailDoc.getElementById("ports-status").textContent.includes("could not be checked") &&
+      portFailButton.disabled === false,
+    portFailDoc.getElementById("banner").textContent);
+  portFailFrame.remove();
 
   // ---- B-26: tombol Restore di panel Database
   click("btn-database");

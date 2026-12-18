@@ -798,6 +798,78 @@ function openSettings(): void {
     });
     sisaRow.append(sisaButton, sisaStatus);
     body.append(sisaHeading, sisaNote, sisaRow);
+    // Port yang dipakai program lain bisa dipindahkan dari panel ini tanpa
+    // menutup Preferences. Hanya port yang benar-benar dipakai yang berubah;
+    // port yang kosong dibiarkan. Service yang menyala tidak boleh dipindah,
+    // karena portnya memang sedang dipegang prosesnya sendiri.
+    const portRow = document.createElement("div");
+    portRow.className = "panel-actions full ports-row";
+    const choosePorts = document.createElement("button");
+    choosePorts.className = "link-btn panel-btn";
+    choosePorts.textContent = "Choose other ports";
+    choosePorts.setAttribute("aria-describedby", "ports-status");
+    const portsStatus = document.createElement("span");
+    portsStatus.className = "panel-note";
+    portsStatus.id = "ports-status";
+    portsStatus.setAttribute("role", "status");
+    portRow.append(choosePorts, portsStatus);
+    grid.appendChild(portRow);
+
+    const runningServices = (snapshot?.services ?? [])
+      .filter((service) => service.running)
+      .map((service) => service.display);
+    const anyRunning = runningServices.length > 0;
+    if (anyRunning) {
+      choosePorts.disabled = true;
+      choosePorts.title = `Stop ${runningServices.join(", ")} first: a port cannot be moved while its service runs.`;
+      portsStatus.textContent = `Stop every service first (${runningServices.join(", ")}): a port cannot be moved while its service runs.`;
+    } else {
+      portsStatus.textContent =
+        "Larasan moves only the ports another program is using; the rest stay as they are.";
+    }
+
+    choosePorts.addEventListener("click", () => {
+      if (choosePorts.dataset.busy === "1") {
+        return;
+      }
+      const label = choosePorts.textContent ?? "";
+      choosePorts.dataset.busy = "1";
+      choosePorts.disabled = true;
+      choosePorts.setAttribute("aria-busy", "true");
+      choosePorts.textContent = "Checking ports...";
+      void (async () => {
+        try {
+          const notes = await call<string[]>("choose_free_ports");
+          if (!Array.isArray(notes) || notes.length === 0) {
+            const message = "Every port Larasan needs is already free. Nothing was moved.";
+            portsStatus.textContent = message;
+            banner(message, "info");
+          } else {
+            const text = notes.join(" ");
+            portsStatus.textContent = text;
+            banner(text, "success");
+            await refresh();
+            // Hanya port yang bisa dipindah perintah ini yang disegarkan;
+            // isian lain yang sedang diketik pengguna tidak disentuh.
+            for (const key of ["http_port", "mysql_port"] as const) {
+              const input = inputs.get(key);
+              if (input) {
+                input.value = String(snapshot?.settings[key] ?? input.value);
+              }
+            }
+            update();
+          }
+        } catch {
+          // call() sudah menampilkan galatnya di banner.
+          portsStatus.textContent = "The ports could not be checked; see the message above.";
+        } finally {
+          choosePorts.dataset.busy = "0";
+          choosePorts.removeAttribute("aria-busy");
+          choosePorts.textContent = label;
+          choosePorts.disabled = (snapshot?.services ?? []).some((service) => service.running);
+        }
+      })();
+    });
 
     const actions = panelActions(grid);
     const status = document.createElement("span");

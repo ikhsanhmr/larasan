@@ -62,6 +62,12 @@ Ada satu syarat penting: **updater tidak bisa membaca rilis dari repo privat**. 
 
 Kunci penandatangan updater sudah dibuat untuk repo ini dengan generator resmi Tauri, tanpa kata sandi. Yang ada di repo hanya public key di `tauri.conf.json`; kunci privatnya disimpan sebagai secret GitHub `TAURI_SIGNING_PRIVATE_KEY`, tidak pernah di repo. Rinciannya di `docs/UPDATE.md`.
 
+## Port yang dipakai program lain
+
+Kalau port 80, 443, atau 3306 sudah dipegang program lain, Larasan bisa memindahkannya sendiri. Buka **Preferences**, lalu klik **Choose other ports** di bawah kolom port. Larasan memeriksa port yang tercatat di pengaturan: port yang benar-benar dipakai program lain dipindahkan ke port bebas berikutnya, ditulis ke pengaturan dan konfigurasi service, lalu dilaporkan apa adanya, misalnya `HTTP port 80 was in use (PID 4242), so Larasan switched to 8889`. Port yang kosong tidak diubah. Catatannya tampil di baris status Preferences dan di banner, dan nilai port di form langsung ikut diperbarui tanpa menutup panel.
+
+Tombol itu mati selama ada service yang menyala, dengan alasannya di baris status: port service yang sedang berjalan memang sedang dipegang prosesnya sendiri, jadi memindahkannya hanya akan membuat konfigurasi dan proses tidak cocok. Hentikan service dulu lewat **Stop**, lalu klik tombolnya. Kalau semua port sudah kosong, Larasan mengatakannya dan tidak mengubah apa pun.
+
 ## Tema
 
 Preferences punya pilihan tema **Light**, **Dark**, dan **Blue**. Tema berlaku langsung tanpa restart, tersimpan di berkas pengaturan, dan dipakai lagi saat aplikasi dibuka berikutnya. Yang berubah bukan hanya latar: jendela, daftar service, kolom port, menu popup, popover update, panel, dialog, tombol bawah, dan kotak isian ikut berganti.
