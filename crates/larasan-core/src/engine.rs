@@ -1100,13 +1100,17 @@ impl Larasan {
         let apache_installed = self.component_exe("apache", "bin/httpd.exe").is_some();
         let apache_target = self.layout.etc().join("apache").join("httpd.conf");
         if apache_installed {
-            if conf_needs_rewrite(&apache_target, &format!("Listen {}", settings.http_port)) {
+            if conf_needs_rewrite(
+                &apache_target,
+                &format!("Listen 127.0.0.1:{}", settings.http_port),
+            ) {
                 let _ = std::fs::remove_file(&apache_target);
             }
             if let Err(err) = self.ensure_apache_conf() {
                 problems.push(format!("httpd.conf: {err}"));
             } else if let Ok(text) = std::fs::read_to_string(&apache_target) {
-                if !text.contains(&format!("Listen {}", settings.http_port)) {
+                // N-15: penanda harus sama dengan yang ditulis vhost.rs.
+                if !text.contains(&format!("Listen 127.0.0.1:{}", settings.http_port)) {
                     problems.push(format!(
                         "httpd.conf still does not listen on port {}",
                         settings.http_port
@@ -1118,7 +1122,10 @@ impl Larasan {
         let nginx_installed = self.component_exe("nginx", "nginx.exe").is_some();
         let nginx_target = self.layout.etc().join("nginx").join("nginx.conf");
         if nginx_installed {
-            if conf_needs_rewrite(&nginx_target, &format!("listen {}", settings.http_port)) {
+            if conf_needs_rewrite(
+                &nginx_target,
+                &format!("listen 127.0.0.1:{};", settings.http_port),
+            ) {
                 let _ = std::fs::remove_file(&nginx_target);
             }
             if let Err(err) = self.ensure_nginx_conf() {

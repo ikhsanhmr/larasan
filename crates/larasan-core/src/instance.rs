@@ -107,7 +107,7 @@ impl InstanceLock {
                     match read_pid(&path) {
                         // Pemegang kunci masih hidup: tolak. Ini inti B-02,
                         // jendela kedua tidak boleh jalan.
-                        Some(other) if other != pid && crate::platform::pid_alive(other) => {
+                        Some(other) if other != pid && holds_larasan(other) => {
                             return Err(LockError::AlreadyRunning(other));
                         }
                         // Berkas sisa: prosesnya sudah mati, isinya bukan PID
@@ -143,6 +143,23 @@ impl Drop for InstanceLock {
         if read_pid(&self.path) == Some(self.pid) {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+}
+
+/// Apakah PID itu benar-benar Larasan. PID yang sudah dipakai ulang proses
+/// lain tidak boleh membuat aplikasi menolak start selamanya.
+fn holds_larasan(pid: u32) -> bool {
+    if !crate::platform::pid_alive(pid) {
+        return false;
+    }
+    match crate::platform::process_name(pid) {
+        Some(name) => {
+            let name = name.to_ascii_lowercase();
+            name.starts_with("larasan")
+        }
+        // Nama proses tidak bisa dibaca: anggap pemegang kunci masih hidup,
+        // karena menolak start lebih aman daripada dua instance menimpa state.
+        None => true,
     }
 }
 
@@ -205,6 +222,17 @@ mod tests {
         let dir = temp_dir("rusak");
         let path = dir.join("larasan.lock");
         std::fs::write(&path, "bukan angka").expect("tulis kunci rusak");
+        let _lock = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pid_proses_lain_tidak_memblokir_kunci() {
+        // PID 1 hampir selalu ada di Linux dengan nama "systemd"/"init", jadi
+        // bukan Larasan dan kuncinya harus dianggap sisa.
+        let dir = temp_dir("pidlain");
+        let path = dir.join("larasan.lock");
+        std::fs::write(&path, "1\n").expect("tulis kunci");
         let _lock = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -114,6 +114,16 @@ impl State {
                         path.display()
                     ))
                 })?;
+                // TLD dari berkas bisa disunting tangan, dan nilainya masuk
+                // ke httpd.conf, nginx.conf, dan hosts. Nilai yang tidak sah
+                // bisa menyuntikkan direktif, jadi state seperti itu ditolak
+                // dengan pesan yang menyebut berkasnya.
+                if let Err(err) = crate::engine::validate_tld(&state.settings.tld) {
+                    return Err(Error::config(format!(
+                        "state at {} has an unusable TLD and was not loaded ({err}). Fix or move that file first",
+                        path.display()
+                    )));
+                }
                 Ok(state)
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
@@ -235,5 +245,30 @@ mod tests {
         state.save(&path).expect("simpan 1");
         state.save(&path).expect("simpan 2");
         assert!(path.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn state_dengan_tld_tidak_sah_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        let mut state = State::default();
+        state.settings.tld = "test\nInclude C:/jahat.conf".to_string();
+        state.save(&path).expect("simpan");
+        let loaded = State::load(&path);
+        assert!(
+            loaded.is_err(),
+            "TLD yang menyuntikkan direktif harus ditolak"
+        );
+    }
+
+    #[test]
+    fn state_dengan_tld_sah_dimuat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        let mut state = State::default();
+        state.settings.tld = "lokal".to_string();
+        state.save(&path).expect("simpan");
+        let loaded = State::load(&path).expect("muat");
+        assert_eq!(loaded.settings.tld, "lokal");
     }
 }
