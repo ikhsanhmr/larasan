@@ -53,7 +53,10 @@ jobs:
         run: |
           $url = "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
           $zip = Join-Path $env:RUNNER_TEMP "httpd.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          # apachelounge.com mengalihkan ke http; PowerShell 7 menolak
+          # pengalihan tidak aman secara bawaan, dan langkah ini gagal
+          # sebelum sempat mengunduh apa pun.
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -AllowInsecureRedirect
           $dir = Join-Path $env:RUNNER_TEMP "apache"
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           "LARASAN_APACHE_ROOT=$(Join-Path $dir 'Apache24')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
