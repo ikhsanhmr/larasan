@@ -6,7 +6,18 @@ tiruan, tanpa aplikasi Tauri dan tanpa Windows.
 | Berkas | Isi |
 | --- | --- |
 | `mock-tauri.js` | Jembatan tiruan: `window.__TAURI_INTERNALS__.invoke` dengan snapshot tetap (6 service, 2 situs, komponen, log, ekstensi, katalog, setup, pembaruan). Setiap panggilan dicatat di `window.__CALLS__`. |
-| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 61 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
+| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan pemeriksaan yang terdaftar di `expected-checks.txt`, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
+| `expected-checks.txt` | Daftar nama pemeriksaan yang harus dijalankan, satu nama per baris. Ini patokannya, bukan hasil jalannya. |
+
+## Patokan pemeriksaan
+
+`expected-checks.txt` yang menentukan jumlah dan nama pemeriksaan. Harness gagal
+bila ada nama di daftar yang tidak muncul saat dijalankan, bila ada pemeriksaan
+yang jalan tapi namanya tidak terdaftar, atau bila satu nama berjalan lebih dari
+sekali. Menambah pemeriksaan berarti menambah namanya di daftar itu; menghapus
+pemeriksaan berarti menghapus namanya juga. Tanpa itu harness merah, dan itu
+disengaja: patokan yang menghitung dirinya sendiri dari sumber tidak bisa
+menangkap pemeriksaan yang dihapus.
 
 ## Pakai
 

@@ -1574,13 +1574,31 @@ const openPath = async (doc, labels) => {
 });
 `;
 
-// Patokan jumlah pemeriksaan dihitung dari sumber, bukan dari jumlah yang
-// benar-benar jalan: angka yang dijalankan selalu sama dengan dirinya sendiri,
-// jadi tidak bisa dipakai untuk mendeteksi pemeriksaan yang hilang.
-const expectedChecks = (checks.match(/\bok\s*\(/g) || []).length;
-const expectedNames = (checks.match(/\bok\(\s*"((?:[^"\\]|\\.)*)"/g) || []).map((call) =>
-  call.replace(/^ok\(\s*"/, "").replace(/"$/, "").replace(/\\"/g, '"'),
-);
+// Patokan pemeriksaan dibaca dari daftar tertulis, bukan dihitung dari sumber.
+// Patokan yang menghitung dirinya sendiri ikut mengecil saat satu pemeriksaan
+// dihapus, jadi harness tetap hijau padahal pemeriksaannya sudah hilang. Daftar
+// ini yang jadi kebenaran: nama yang tidak muncul berarti gagal, dan
+// pemeriksaan yang jalan tanpa nama terdaftar juga gagal.
+const daftarPatokan = join(here, "expected-checks.txt");
+if (!existsSync(daftarPatokan)) {
+  console.error(`harness/expected-checks.txt tidak ada (${daftarPatokan})`);
+  process.exit(2);
+}
+const expectedNames = readFileSync(daftarPatokan, "utf8")
+  .split("\n")
+  .map((baris) => baris.trim())
+  .filter((baris) => baris !== "" && !baris.startsWith("#"));
+const expectedChecks = expectedNames.length;
+if (expectedChecks === 0) {
+  console.error("harness/expected-checks.txt tidak memuat satu nama pun");
+  process.exit(2);
+}
+const patokanGanda = expectedNames.filter((nama, posisi) => expectedNames.indexOf(nama) !== posisi);
+if (patokanGanda.length > 0) {
+  console.error(`harness/expected-checks.txt memuat nama ganda: ${[...new Set(patokanGanda)].join(" | ")}`);
+  process.exit(2);
+}
+const patokanSet = new Set(expectedNames);
 
 const marker = '<script type="module" src="main.js"></script>';
 const html = readFileSync(join(dist, "index.html"), "utf8");
@@ -1679,14 +1697,24 @@ server.listen(port, "127.0.0.1", () => {
     const done = /data-done="1"/.test(dom);
     const ranNames = new Set(results.map((item) => item.name));
     const missing = expectedNames.filter((name) => !ranNames.has(name));
+    // Pemeriksaan yang jalan tapi tidak terdaftar juga kesalahan: bisa berarti
+    // nama berubah tanpa daftar ikut diubah, atau pemeriksaan lama diganti diam-diam.
+    const extra = results.map((item) => item.name).filter((name) => !patokanSet.has(name));
+    const ganda = results
+      .map((item) => item.name)
+      .filter((name, posisi, semua) => semua.indexOf(name) !== posisi);
     const counts = {
       patokan: expectedChecks,
       dijalankan: results.length,
       lulus: results.length - failed.length,
       selisih: expectedChecks - results.length,
+      hilang: missing.length,
+      takTerdaftar: extra.length,
     };
     if (asJson) {
-      console.log(JSON.stringify({ results, failed: failed.length, counts, done, missing }, null, 2));
+      console.log(
+        JSON.stringify({ results, failed: failed.length, counts, done, missing, extra, ganda }, null, 2),
+      );
     } else {
       for (const item of results) {
         console.log(`${item.pass ? "OK  " : "FAIL"} ${item.name}${item.detail ? "  [" + item.detail + "]" : ""}`);
@@ -1696,15 +1724,34 @@ server.listen(port, "127.0.0.1", () => {
           (counts.selisih === 0 ? "" : ` · selisih ${counts.selisih}`),
       );
       if (missing.length > 0) {
-        console.log(`pemeriksaan yang tidak sempat jalan (${missing.length}):`);
+        console.log(`pemeriksaan yang tidak muncul (${missing.length}):`);
         for (const name of missing) {
           console.log(`  - ${name}`);
+        }
+      }
+      if (extra.length > 0) {
+        console.log(`pemeriksaan yang jalan tapi tidak terdaftar di expected-checks.txt (${extra.length}):`);
+        for (const name of extra) {
+          console.log(`  + ${name}`);
+        }
+      }
+      if (ganda.length > 0) {
+        console.log(`pemeriksaan yang berjalan lebih dari sekali (${ganda.length}):`);
+        for (const name of [...new Set(ganda)]) {
+          console.log(`  x ${name}`);
         }
       }
     }
     if (!done) {
       console.error(
         "halaman berhenti sebelum selesai (anggaran waktu maya habis atau UI tidak selesai dimuat): pemeriksaan tidak lengkap",
+      );
+      process.exit(1);
+    }
+    if (missing.length > 0 || extra.length > 0 || ganda.length > 0) {
+      console.error(
+        `daftar pemeriksaan tidak cocok: patokan ${expectedChecks}, dijalankan ${results.length}, ` +
+          `tidak muncul ${missing.length}, tak terdaftar ${extra.length}, ganda ${ganda.length}`,
       );
       process.exit(1);
     }
