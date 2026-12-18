@@ -1011,6 +1011,31 @@ impl Larasan {
         Ok((Some("apache".to_string()), None))
     }
 
+    /// Menulis satu baris ke `logs/larasan.log`.
+    pub fn catat_log(&self, pesan: &str) {
+        crate::cleanup::catat(&self.layout, pesan);
+    }
+
+    /// Berkas di folder satu situs. Hasil kedua adalah jumlah entri yang tidak
+    /// dikirim karena melewati batas (symlink ke luar folder situs, entri yang
+    /// tidak terbaca, atau lebih dari `sitefiles::BATAS_ENTRI`).
+    pub fn site_files(&self, name: &str) -> Result<(Vec<crate::sitefiles::SiteFile>, usize)> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        crate::sitefiles::daftar(&root)
+    }
+
+    /// Catatan situs. Berkas yang belum ada berarti catatan kosong.
+    pub fn site_notes(&self, name: &str) -> Result<String> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        crate::sitefiles::baca_catatan(&root)
+    }
+
+    /// Menulis catatan situs. Hanya `.larasan-notes.txt` di folder situs itu.
+    pub fn write_site_notes(&self, name: &str, teks: &str) -> Result<()> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        crate::sitefiles::tulis_catatan(&root, teks)
+    }
+
     pub fn sites(&self) -> Result<Vec<SiteView>> {
         let discovery = vhost::discover_sites(&self.layout.www())?;
         Ok(discovery

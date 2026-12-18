@@ -469,7 +469,7 @@ fn catat_path(report: &mut CleanupReport, layout: &Layout, path: &Path) {
 /// Berkas log tidak boleh ditanam sebagai symlink, dan isi pesan dibersihkan
 /// dari karakter kendali supaya satu nama berkas tidak bisa memalsukan baris
 /// log.
-fn catat(layout: &Layout, pesan: &str) {
+pub(crate) fn catat(layout: &Layout, pesan: &str) {
     use std::io::Write;
 
     let path = layout.logs().join("larasan.log");

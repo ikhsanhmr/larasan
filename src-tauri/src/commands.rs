@@ -315,6 +315,44 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 /// SQLsan meminta sendiri kalau perlu. Kalau SQLsan tidak terpasang, atau
 /// versinya belum menerima argumen koneksi, hasilnya galat yang bisa dibaca
 /// pengguna; tidak ada jendela kosong yang dibuka.
+/// Berkas di folder satu situs, untuk halaman detail situs.
+///
+/// Entri yang tidak bisa dikirim (symlink ke luar folder situs, entri yang
+/// tidak terbaca, atau lebih dari batas 500) dicatat di log aplikasi supaya
+/// daftar yang terpotong tidak terlihat seperti folder yang memang sedikit.
+#[tauri::command]
+pub async fn list_site_files(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::sitefiles::SiteFile>, String> {
+    state.with(|core| {
+        let (daftar, dilewati) = core.site_files(&name).map_err(error_text)?;
+        if dilewati > 0 {
+            core.catat_log(&format!(
+                "site {name}: {dilewati} entri tidak dikirim ke UI (symlink ke luar folder situs, tidak terbaca, atau melewati batas {} entri)",
+                larasan_core::sitefiles::BATAS_ENTRI
+            ));
+        }
+        Ok(daftar)
+    })
+}
+
+/// Catatan situs. Berkas yang belum ada menghasilkan string kosong, bukan galat.
+#[tauri::command]
+pub async fn read_site_notes(name: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.site_notes(&name).map_err(error_text))
+}
+
+/// Menulis catatan situs. Ditolak kalau lebih dari 1 MB atau targetnya symlink.
+#[tauri::command]
+pub async fn write_site_notes(
+    name: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.with(|core| core.write_site_notes(&name, &text).map_err(error_text))
+}
+
 #[tauri::command]
 pub async fn open_sqlsan(
     host: String,
