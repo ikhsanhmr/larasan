@@ -195,6 +195,8 @@ Database: tautan yang mati terlihat mati, bukan sama dengan yang hidup
 Quick app: selama berjalan banner menyebut Working dan sebabnya kalau lama
 Quick app: sesudah selesai ringkasannya menyebut folder dan catatan backend
 Quick app: kegagalan berakhir di banner yang menyebut proyeknya tidak dibuat
+Database: hasil restore menyebut berkas cadangan pengaman beserta ukurannya
+Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas
 Sites: ikon situs yang dijeda terlihat mati di ketiga tema
 kontrol mati tidak memakai kursor tangan
 Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
@@ -212,8 +214,8 @@ Start all: layanan yang dinyalakan disebut started
 service: keterangan dari backend tampil di bawah baris layanannya
 service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali
 service: keterangan kosong tidak menampilkan apa pun
-penutup: seluruh pemeriksaan dijalankan sampai akhir
 menu: ada item Quit yang menjalankan aksi tutup jendela
 log: panel Log punya tombol Open logs folder yang membuka folder logs
 composer: catatan yang gagal ditulis tidak menunjuk berkas log
 database: galat backup tampil sebagai kalimat dari backend apa adanya
+penutup: seluruh pemeriksaan dijalankan sampai akhir

@@ -169,6 +169,9 @@ type RestoreReport = {
   engine: string;
   dump: string;
   safety_backup: string | null;
+  // Ukuran berkas cadangan pengaman yang benar-benar ada; null kalau backend
+  // tidak bisa memastikan berkasnya.
+  safety_bytes: number | null;
 };
 
 // Profil multi-stack dari engine. UI hanya membacanya; definisi profil ada di
@@ -3798,9 +3801,14 @@ function openDatabase(): void {
             });
             // Hasil dilaporkan apa adanya, termasuk saat engine tidak menulis
             // cadangan pengaman.
-            const safety = report.safety_backup
-              ? `The previous contents are saved in ${report.safety_backup}.`
-              : "Larasan did not write a safety backup.";
+            // Kalimat ini hanya boleh menunjuk berkas yang backend benar-benar
+            // tulis dan ukur. Path tanpa ukuran belum membuktikan apa pun.
+            const adaUkuran =
+              typeof report.safety_bytes === "number" && report.safety_bytes > 0;
+            const safety =
+              report.safety_backup && adaUkuran
+                ? `The previous contents are saved in ${report.safety_backup} (${formatBytes(report.safety_bytes ?? 0)}).`
+                : "Larasan could not confirm a safety backup, so check the database before relying on it.";
             banner(
               `Restored ${report.database} from ${fileName(report.dump)}. ${safety}`,
               "success",

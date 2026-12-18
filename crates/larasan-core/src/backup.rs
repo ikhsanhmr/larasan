@@ -496,7 +496,11 @@ pub struct RestoreReport {
     pub database: String,
     pub engine: String,
     pub dump: PathBuf,
+    /// Berkas cadangan pengaman yang benar-benar ada sesudah ditulis.
     pub safety_backup: Option<PathBuf>,
+    /// Ukuran berkas itu, dibaca dari berkasnya. Angka ini yang membuat klaim
+    /// "isinya sudah disimpan" bisa diperiksa, bukan hanya dijanjikan.
+    pub safety_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

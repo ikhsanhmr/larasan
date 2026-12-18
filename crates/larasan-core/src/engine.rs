@@ -2532,17 +2532,32 @@ impl Larasan {
                     "the restore was not started because the current contents of {database} could not be saved first: {err}"
                 ))
             })?;
+        // Ukuran dibaca dari berkasnya sendiri: klaim "isinya sudah disimpan"
+        // hanya boleh dibuat untuk berkas yang benar-benar ada dan berisi.
+        let safety_bytes = std::fs::metadata(&safety)
+            .ok()
+            .filter(|meta| meta.is_file() && meta.len() > 0)
+            .map(|meta| meta.len());
         match backup::restore(&self.layout, &plan, &command) {
             Ok(()) => Ok(backup::RestoreReport {
                 database: plan.database,
                 engine: plan.engine,
                 dump: plan.dump,
-                safety_backup: Some(safety.clone()),
+                safety_backup: safety_bytes.map(|_| safety.clone()),
+                safety_bytes,
             }),
-            Err(err) => Err(Error::msg(format!(
-                "{err}. The previous contents were saved to {}",
-                safety.display()
-            ))),
+            Err(err) => {
+                let tujuan = match safety_bytes {
+                    Some(bytes) => format!("{} ({bytes} bytes)", safety.display()),
+                    None => format!(
+                        "{} (Larasan could not confirm that file exists)",
+                        safety.display()
+                    ),
+                };
+                Err(Error::msg(format!(
+                    "{err}. The previous contents were saved to {tujuan}"
+                )))
+            }
         }
     }
 
@@ -4501,6 +4516,110 @@ mod tests {
         assert!(
             isi.contains(&diinginkan),
             "extension_dir harus menunjuk folder ext versi baru ({diinginkan}): {isi}"
+        );
+    }
+
+    // Klaim "isinya sudah disimpan" harus dibuktikan dengan berkas yang benar
+    // benar ada, bukan dengan niat menulisnya. Tes ini menjalankan restore
+    // sungguhan dengan mysqldump dan mysql tiruan, lalu memeriksa berkas
+    // cadangan pengaman yang dilaporkan.
+    #[cfg(unix)]
+    #[test]
+    fn restore_melaporkan_berkas_cadangan_yang_benar_benar_ada() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("mkdir");
+        let dump = backups.join("mysql-blog-1700000000.sql");
+        std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
+        crate::backup::record_backup(&dump, "blog").expect("manifest");
+
+        let vdir = engine.layout().component_version_dir("mariadb", "11.4.2");
+        std::fs::create_dir_all(vdir.join("bin")).expect("bin");
+        // mysqldump tiruan: menulis dump yang utuh ke --result-file.
+        let mysqldump = vdir.join("bin").join("mysqldump");
+        std::fs::write(
+            &mysqldump,
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) f=\"${a#--result-file=}\" ;; esac; done\nprintf 'CREATE TABLE a();\\n' > \"$f\"\nexit 0\n",
+        )
+        .expect("dump");
+        std::fs::set_permissions(&mysqldump, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        let mysql = vdir.join("bin").join("mysql");
+        std::fs::write(&mysql, "#!/bin/sh\ncat > /dev/null\nexit 0\n").expect("mysql");
+        std::fs::set_permissions(&mysql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.2".to_string()];
+            component.active = Some("11.4.2".to_string());
+        }
+
+        let report = engine
+            .restore_backup("mysql", "blog", &dump, true)
+            .expect("restore harus berhasil");
+        let jalur = report
+            .safety_backup
+            .clone()
+            .expect("cadangan pengaman harus dilaporkan");
+        let meta = std::fs::metadata(&jalur).expect("berkas cadangan pengaman harus benar-benar ada");
+        assert!(meta.len() > 0, "berkas cadangan pengaman tidak boleh kosong");
+        assert_eq!(
+            report.safety_bytes,
+            Some(meta.len()),
+            "ukuran yang dilaporkan harus ukuran berkasnya"
+        );
+    }
+
+    // Kalau cadangan pengaman tidak tertulis, restore dibatalkan dan pesannya
+    // tidak boleh menunjuk berkas yang tidak ada.
+    #[cfg(unix)]
+    #[test]
+    fn restore_dibatalkan_kalau_cadangan_pengaman_kosong() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("mkdir");
+        let dump = backups.join("mysql-blog-1700000001.sql");
+        std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
+        crate::backup::record_backup(&dump, "blog").expect("manifest");
+
+        let vdir = engine.layout().component_version_dir("mariadb", "11.4.2");
+        std::fs::create_dir_all(vdir.join("bin")).expect("bin");
+        // mysqldump tiruan: keluar 0 tetapi tidak menulis apa pun.
+        let mysqldump = vdir.join("bin").join("mysqldump");
+        std::fs::write(&mysqldump, "#!/bin/sh\nexit 0\n").expect("dump");
+        std::fs::set_permissions(&mysqldump, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        let mysql = vdir.join("bin").join("mysql");
+        std::fs::write(&mysql, "#!/bin/sh\ncat > /dev/null\nexit 0\n").expect("mysql");
+        std::fs::set_permissions(&mysql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.2".to_string()];
+            component.active = Some("11.4.2".to_string());
+        }
+
+        let pesan = engine
+            .restore_backup("mysql", "blog", &dump, true)
+            .expect_err("restore harus dibatalkan")
+            .to_string();
+        assert!(
+            pesan.contains("could not be saved first"),
+            "pesan harus menyebut cadangan pengaman gagal: {pesan}"
+        );
+        assert!(
+            !pesan.contains("saved to"),
+            "pesan tidak boleh menjanjikan berkas yang tidak ada: {pesan}"
         );
     }
 

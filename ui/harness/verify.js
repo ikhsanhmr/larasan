@@ -1845,6 +1845,78 @@ const openPath = async (doc, labels) => {
     qfBanner.textContent.slice(0, 130));
   quickFailFrame.remove();
 
+  // Klaim "isinya sudah disimpan" hanya untuk berkas yang benar-benar ada:
+  // kalimatnya memakai ukuran yang dilaporkan backend, dan tanpa ukuran ia
+  // tidak menunjuk path sama sekali.
+  // Membuka panel Database dengan percobaan ulang: menu di dalam iframe kadang
+  // belum siap saat klik pertama, dan pemeriksaan yang bergantung pada satu
+  // klik rapuh terhadap itu.
+  const bukaDatabase = async (doc) => {
+    for (let i = 0; i < 6; i++) {
+      if (doc.querySelector("#panel-body .link-btn")) return true;
+      doc.getElementById("menu-button").click();
+      await wait(260);
+      const tools = [...doc.querySelectorAll("#menu .menu-item")]
+        .find((node) => node.querySelector(".label")?.textContent === "Tools");
+      if (tools) tools.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+      await wait(160);
+      const db = [...doc.querySelectorAll("#menu .menu-item")]
+        .find((node) => node.querySelector(".label")?.textContent === "Database...");
+      if (db) db.click();
+      await wait(500);
+    }
+    return !!doc.querySelector("#panel-body .link-btn");
+  };
+  const restoreFrame = await frame("mysql=1");
+  const rsDoc = restoreFrame.contentWindow.document;
+  await wait(600);
+  await bukaDatabase(rsDoc);
+  const rsTombol = [...rsDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((node) => node.textContent === "Restore...");
+  if (rsTombol) rsTombol.click();
+  await wait(300);
+  const rsField = rsDoc.querySelector("#dialog-body input");
+  if (rsField) {
+    rsField.value = "blog";
+    rsField.dispatchEvent(new Event("input", { bubbles: true }));
+    rsDoc.getElementById("dialog-form").requestSubmit();
+  }
+  await wait(700);
+  const rsBanner = rsDoc.getElementById("banner").textContent;
+  ok("Database: hasil restore menyebut berkas cadangan pengaman beserta ukurannya",
+    rsBanner.includes("The previous contents are saved in") &&
+      rsBanner.includes("mysql-blog-1700000200.sql") &&
+      rsBanner.includes("2.0 KB"),
+    rsBanner.slice(0, 150));
+  restoreFrame.remove();
+
+  const noSafetyFrame = await frame("mysql=1&restorenosafety=1");
+  const nsfDoc = noSafetyFrame.contentWindow.document;
+  await wait(600);
+  await bukaDatabase(nsfDoc);
+  const nsfTombol = [...nsfDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((node) => node.textContent === "Restore...");
+  if (nsfTombol) nsfTombol.click();
+  await wait(300);
+  const nsfField = nsfDoc.querySelector("#dialog-body input");
+  if (nsfField) {
+    nsfField.value = "blog";
+    nsfField.dispatchEvent(new Event("input", { bubbles: true }));
+    nsfDoc.getElementById("dialog-form").requestSubmit();
+  }
+  await wait(700);
+  const nsfBanner = nsfDoc.getElementById("banner").textContent;
+  const nsfPanggilan = noSafetyFrame.contentWindow.__CALLS__
+    .filter((call) => call.cmd === "restore_database").length;
+  const nsfStatus = [...nsfDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((node) => node.textContent).join(" | ");
+  ok("Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas",
+    nsfBanner.includes("could not confirm a safety backup") &&
+      !nsfBanner.includes("The previous contents are saved in"),
+    "restore_database " + nsfPanggilan + " kali / banner: " + nsfBanner.slice(0, 90) +
+      " / panel: " + nsfStatus.slice(0, 80));
+  noSafetyFrame.remove();
+
   // Ikon situs yang dijeda harus terlihat mati di ketiga tema, dan tidak ada
   // kontrol mati yang menampilkan kursor tangan.
   const temaIkon = [];

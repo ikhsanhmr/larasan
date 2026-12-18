@@ -23,6 +23,7 @@
 //   hostsempty=1            blok hosts kosong
 //   banyak=1                daftar backup berisi berkas kecil dan kosong juga
 //   restorefail=1           restore_database gagal karena cadangan pengaman gagal
+//   restorenosafety=1       restore_database berhasil tanpa cadangan pengaman yang bisa dipastikan
 //   cleanfail=1             clean_postgres_remnants gagal
 //   cleannone=1             clean_postgres_remnants tidak menemukan sisa
 //   profilefail=1           start_profile melaporkan service yang gagal
@@ -390,11 +391,16 @@
       }
       if (cmd === "restore_database") {
         if (RESTOREFAIL) throw "the restore was not started because the current contents of blog could not be saved first: could not write C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql: access is denied";
+        if (PARAMS.get("restorenosafety") === "1") {
+          // Backend yang tidak bisa memastikan berkas cadangan pengamannya.
+          return { database: args.database, engine: args.engine, dump: args.dump, safety_backup: null, safety_bytes: null };
+        }
         return {
           database: args.database,
           engine: args.engine,
           dump: args.dump,
-          safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql"
+          safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql",
+          safety_bytes: 2048,
         };
       }
       if (cmd === "ngrok_has_token") {
