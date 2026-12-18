@@ -10,6 +10,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
+use crate::state::AppState;
+
 #[derive(Default)]
 pub struct Progress {
     stage: String,
@@ -64,7 +66,17 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle, state: State<'_, UpdateState>) -> Result<(), String> {
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, UpdateState>,
+    app_state: State<'_, AppState>,
+) -> Result<(), String> {
+    // B-31: service dihentikan sebelum pemasangan. Berkas komponen (Apache,
+    // PHP, MariaDB) dipegang proses yang sedang menyala, dan penggantian
+    // aplikasi saat service berjalan meninggalkan proses yang tidak lagi
+    // dikendalikan siapa pun. Sesudah aplikasi dijalankan ulang, service yang
+    // tadi menyala dinyalakan lagi lewat desired_running (B-19).
+    app_state.stop_all_quietly();
     {
         let mut progress = lock_state(&state)?;
         progress.stage = "checking".to_string();
@@ -96,6 +108,9 @@ pub async fn install_update(app: AppHandle, state: State<'_, UpdateState>) -> Re
         if let Ok(mut progress) = app.state::<UpdateState>().0.lock() {
             progress.stage = "failed".to_string();
         }
+        // Pemasangan gagal: service dinyalakan lagi supaya pengguna tidak
+        // kehilangan lingkungan kerjanya karena percobaan yang gagal.
+        app_state.resume_desired_quietly();
         return Err(err.to_string());
     }
 
@@ -115,6 +130,10 @@ pub async fn update_progress(state: State<'_, UpdateState>) -> Result<UpdateProg
 }
 
 #[tauri::command]
-pub fn restart_app(app: AppHandle) -> Result<(), String> {
+pub fn restart_app(app: AppHandle, app_state: State<'_, AppState>) -> Result<(), String> {
+    // B-31: restart aplikasi juga menghentikan service lebih dulu. Tanpa ini
+    // proses Apache/PHP/MySQL tetap hidup tanpa induk, port tetap dipegang, dan
+    // aplikasi yang baru dibuka harus membersihkannya sendiri.
+    app_state.stop_all_quietly();
     app.restart()
 }

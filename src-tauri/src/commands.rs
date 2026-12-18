@@ -124,8 +124,15 @@ pub async fn install_component(
         .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
     let component =
         catalog::resolve(&template, &version, checksum.as_deref()).map_err(error_text)?;
+    // B-32: unduhan berjalan tanpa memegang kunci state aplikasi. Kalau
+    // unduhan ada di dalam `state.with`, setiap perintah lain (status service,
+    // snapshot) menunggu sampai unduhan selesai.
+    let layout = state.layout()?;
+    let prepared =
+        larasan_core::download::prepare_component(&component, &layout, &CurlFetcher::system())
+            .map_err(error_text)?;
     state.with(|core| {
-        core.install(&component, &CurlFetcher::system())
+        core.install_prepared(&component, &prepared)
             .map_err(error_text)
     })
 }

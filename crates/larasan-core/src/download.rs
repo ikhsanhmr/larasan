@@ -309,13 +309,39 @@ fn tree_stats(dir: &Path) -> Result<(usize, u64)> {
     Ok((jumlah, ukuran))
 }
 
+/// Hasil fase unduh: berkas di `tmp/` yang checksum-nya sudah diperiksa.
+///
+/// Fase ini yang memakan waktu (jaringan), jadi bisa dijalankan tanpa memegang
+/// kunci state aplikasi.
+pub struct Prepared {
+    pub path: PathBuf,
+    pub file_name: String,
+    pub checksum: String,
+}
+
 /// Memasang satu komponen: unduh, verifikasi checksum, ekstrak, pindahkan ke
 /// `bin/<id>/<versi>/`.
+///
+/// Untuk pemanggil yang harus melepas kunci state selama unduhan (B-32),
+/// gunakan `prepare_component` lalu `install_prepared` secara terpisah.
 pub fn install_component(
     component: &Component,
     layout: &Layout,
     fetcher: &dyn Fetcher,
 ) -> Result<InstallReport> {
+    let prepared = prepare_component(component, layout, fetcher)?;
+    install_prepared(component, layout, &prepared)
+}
+
+/// Fase unduh: tentukan checksum yang diharapkan, unduh, lalu periksa.
+///
+/// Tidak menyentuh state aplikasi dan tidak mengubah folder komponen, jadi
+/// aman dijalankan tanpa kunci.
+pub fn prepare_component(
+    component: &Component,
+    layout: &Layout,
+    fetcher: &dyn Fetcher,
+) -> Result<Prepared> {
     let file_name = catalog::file_name_from_url(&component.url)?;
 
     let expected = match (&component.checksum, &component.checksum_url) {
@@ -345,7 +371,23 @@ pub fn install_component(
 
     fetcher.fetch(&component.url, &download_path)?;
     checksum::verify_file(&download_path, &expected)?;
+    Ok(Prepared {
+        path: download_path,
+        file_name,
+        checksum: expected,
+    })
+}
 
+/// Fase pasang: ekstrak berkas yang sudah diunduh dan pindahkan ke folder
+/// versi komponen. Cepat, dan inilah bagian yang mengubah folder aplikasi.
+pub fn install_prepared(
+    component: &Component,
+    layout: &Layout,
+    prepared: &Prepared,
+) -> Result<InstallReport> {
+    let download_path = prepared.path.clone();
+    let file_name = prepared.file_name.clone();
+    let expected = prepared.checksum.clone();
     let target = layout.component_version_dir(&component.id, &component.version);
     if target.exists() {
         return Err(Error::msg(format!(

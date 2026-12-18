@@ -1129,16 +1129,25 @@ impl Larasan {
                 .unwrap_or_else(platform::default_hosts_path);
             return Err(err);
         }
-        self.save()?;
+        // B-37: spec disusun ulang lebih dulu (sync memuat ulang web server
+        // memakai spec, jadi spec lama akan memuat ulang konfigurasi lama),
+        // lalu situs dan hosts ditulis, baru state disimpan. Kalau hosts gagal
+        // (misalnya tidak Administrator), tidak ada state tersimpan yang
+        // mengaku berhasil.
         self.rebuild_specs();
-        // Situs dan hosts ditulis setelah pengaturan tersimpan. Kalau hosts
-        // gagal (misalnya tidak Administrator), pengaturan tetap tersimpan,
-        // dan pesannya harus mengatakan itu.
         if let Err(err) = self.sync_sites() {
+            // Konfigurasi dikembalikan ke pengaturan lama supaya state.json di
+            // disk dan berkas konfigurasi tidak berbeda pendapat: keduanya
+            // tetap versi lama, dan pengguna melihat galatnya.
+            self.state.settings = previous;
+            self.hosts_path = hosts_lama.clone();
+            let _ = self.rewrite_configs();
+            self.rebuild_specs();
             return Err(Error::config(format!(
-                "settings were saved, but writing the vhost and hosts files failed: {err}"
+                "the settings were not saved because writing the vhost and hosts files failed: {err}"
             )));
         }
+        self.save()?;
         // B-21: blok Larasan di berkas hosts lama dibersihkan setelah berkas
         // baru benar-benar ditulis. Urutan sebaliknya akan menghapus entri
         // situs dari berkas lama padahal pengganti belum ada, dan pengguna
@@ -1167,7 +1176,22 @@ impl Larasan {
         component: &Component,
         fetcher: &dyn Fetcher,
     ) -> Result<InstallReport> {
-        let report = download::install_component(component, &self.layout, fetcher)?;
+        let prepared = download::prepare_component(component, &self.layout, fetcher)?;
+        self.install_prepared(component, &prepared)
+    }
+
+    /// Memasang komponen yang berkasnya sudah diunduh dan diverifikasi.
+    ///
+    /// B-32: unduhan bisa berjalan lama, dan dulu seluruh proses itu berjalan
+    /// sambil memegang kunci state aplikasi sehingga semua perintah lain
+    /// menunggu. Fase unduh dipisah (`download::prepare_component`) supaya
+    /// pemanggil bisa melepas kunci selama jaringan bekerja.
+    pub fn install_prepared(
+        &mut self,
+        component: &Component,
+        prepared: &download::Prepared,
+    ) -> Result<InstallReport> {
+        let report = download::install_prepared(component, &self.layout, prepared)?;
         let entry = self
             .state
             .components
@@ -2595,6 +2619,40 @@ mod tests {
             "tidak ada berkas sementara"
         );
     }
+    #[test]
+    fn pengaturan_tidak_tersimpan_kalau_sync_gagal() {
+        // B-37: state disimpan setelah situs dan hosts ditulis. Kalau hosts
+        // gagal, tidak boleh ada state.json yang mengaku port baru sudah aktif.
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Satu situs, supaya blok hosts benar-benar ditulis (tanpa situs,
+        // tidak ada yang perlu ditulis dan sync tidak menyentuh hosts).
+        std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
+        let sebelum = engine.settings();
+        let mut baru = sebelum.clone();
+        baru.http_port = 8081;
+        // Folder induk yang tidak ada: menulis hosts di situ pasti gagal.
+        baru.hosts_path = Some(dir.path().join("tidak-ada").join("hosts"));
+
+        let pesan = engine
+            .apply_settings(baru)
+            .expect_err("hosts yang gagal ditulis harus jadi galat")
+            .to_string();
+        assert!(pesan.contains("were not saved"), "pesan: {pesan}");
+
+        let tersimpan =
+            crate::state::State::load(&engine.layout().state_file()).expect("state tersimpan");
+        assert_eq!(
+            tersimpan.settings.http_port, sebelum.http_port,
+            "state di disk tidak boleh memuat pengaturan yang gagal"
+        );
+        assert_eq!(
+            engine.settings().http_port,
+            sebelum.http_port,
+            "pengaturan di memori harus dikembalikan ke nilai lama"
+        );
+    }
+
     #[test]
     fn php_ini_bertahan_saat_versi_php_diganti() {
         // B-29: php.ini di etc/php dipakai bersama semua versi, jadi

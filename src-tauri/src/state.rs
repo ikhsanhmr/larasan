@@ -77,6 +77,14 @@ impl AppState {
         Ok(snapshot)
     }
 
+    /// Salinan `Layout`, diambil dengan kunci yang dilepas segera.
+    ///
+    /// Dipakai perintah yang harus bekerja di luar kunci state (mis. unduhan
+    /// komponen) tetapi perlu tahu folder aplikasi.
+    pub fn layout(&self) -> Result<Layout, String> {
+        self.with(|core| Ok(core.layout().clone()))
+    }
+
     pub fn with<T>(&self, f: impl FnOnce(&mut Larasan) -> Result<T, String>) -> Result<T, String> {
         let mut guard = self.core.lock().map_err(|_| {
             "state aplikasi rusak (mutex poisoned), mulai ulang Larasan".to_string()
@@ -101,6 +109,17 @@ impl AppState {
             .lock()
             .map(|notes| notes.clone())
             .unwrap_or_default()
+    }
+
+    /// Menyalakan kembali service yang sebelumnya diminta menyala, tanpa
+    /// mengembalikan galat. Dipakai jalur pembaruan: kalau pemasangan gagal,
+    /// lingkungan kerja pengguna harus kembali seperti semula.
+    pub fn resume_desired_quietly(&self) {
+        if let Ok(mut guard) = self.core.lock() {
+            if let Some(core) = guard.as_mut() {
+                let _ = core.resume_desired();
+            }
+        }
     }
 
     pub fn stop_all_quietly(&self) {
