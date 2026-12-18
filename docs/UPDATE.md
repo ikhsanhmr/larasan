@@ -9,7 +9,7 @@ Selain tombol itu, Larasan memeriksa pembaruan sendiri dan **mengunduhnya di lat
 - Pemeriksaan pertama berjalan 5 detik setelah jendela tampil (startup tidak pernah menunggu jaringan), lalu diulang setiap 6 jam selama aplikasi berjalan.
 - Kalau ada versi baru, unduhannya langsung berjalan di latar belakang. Progresnya hanya terlihat di popover, jadi tidak ada dialog yang mengganggu.
 - Setelah unduhan selesai, muncul banner sekali: "Larasan <versi> is downloaded and ready to install", dan tooltip tombol pembaruan menyebut hal yang sama. Popover menampilkan tombol **Install now**.
-- Kalau pemeriksaan atau unduhan gagal (jaringan putus, GitHub tidak menjawab), tidak ada dialog galat: kegagalannya ditulis ke `logs/update.log`, dan percobaan berikutnya menyusul pada jadwal 6 jam.
+- Kalau pemeriksaan atau unduhan gagal (jaringan putus di tengah unduhan, GitHub tidak menjawab), tidak ada dialog galat: kegagalannya ditulis ke `logs/update.log`, popover menampilkan "Update failed" beserta alasannya, dan percobaan berikutnya menyusul 15 menit kemudian. Unduhan yang terputus tidak pernah meninggalkan berkas setengah jadi: plugin membuangnya, dan percobaan berikutnya mengunduh ulang dari awal.
 
 **Pemasangan tidak pernah otomatis.** Tahap unduh dan tahap pasang dipisah, dan pemasangan hanya berjalan saat pengguna menekan **Install now**. Alasannya: pengguna belum memutuskan apakah pemasangan boleh terjadi sendiri. Kalau nanti diputuskan boleh, yang perlu diubah hanya `INSTALL_ON_EXIT_ENABLED` di `src-tauri/src/update.rs` (fungsi `install_on_exit` sudah ada, belum dipanggil).
 

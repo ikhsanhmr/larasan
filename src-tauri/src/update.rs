@@ -32,6 +32,9 @@ use crate::state::AppState;
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
 /// Jarak antar pemeriksaan selama aplikasi berjalan.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Jeda percobaan ulang setelah pemeriksaan atau unduhan gagal. Lebih pendek
+/// dari `CHECK_INTERVAL`: koneksi yang terputus biasanya pulih sebentar.
+const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Pemasangan saat aplikasi ditutup. Belum diputuskan pengguna, jadi belum
 /// diaktifkan; mengubah nilai ini menjadi `true` sudah cukup untuk
 /// menyalakannya (lihat `install_on_exit`).
@@ -204,20 +207,34 @@ pub fn spawn_background(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(STARTUP_DELAY);
         loop {
-            automatic_cycle(&app);
-            std::thread::sleep(CHECK_INTERVAL);
+            if automatic_cycle(&app) {
+                std::thread::sleep(CHECK_INTERVAL);
+            } else {
+                std::thread::sleep(RETRY_INTERVAL);
+            }
         }
     });
 }
 
-/// Satu putaran latar belakang. Kegagalannya hanya dicatat di log: pemeriksaan
-/// otomatis tidak boleh mengganggu pengguna dengan dialog galat.
-fn automatic_cycle(app: &AppHandle) {
+/// Satu putaran latar belakang. `false` berarti gagal dan perlu dicoba lagi
+/// lebih cepat. Kegagalannya hanya dicatat di log: pemeriksaan otomatis tidak
+/// boleh mengganggu pengguna dengan dialog galat.
+fn automatic_cycle(app: &AppHandle) -> bool {
     if !auto_download_enabled(app) {
-        return;
+        return true;
     }
-    if let Err(message) = tauri::async_runtime::block_on(download_latest(app)) {
-        log_line(app, &format!("automatic update failed: {message}"));
+    match tauri::async_runtime::block_on(download_latest(app)) {
+        Ok(()) => true,
+        Err(message) => {
+            // Unduhan yang terputus di tengah berakhir di sini: tidak ada
+            // berkas setengah jadi yang disimpan, dan percobaan berikutnya
+            // mengunduh ulang dari awal.
+            log_line(
+                app,
+                &format!("automatic update failed, trying again in 15 minutes: {message}"),
+            );
+            false
+        }
     }
 }
 
