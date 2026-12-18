@@ -25,6 +25,7 @@
     }
   },
   "bundle": {
+    "publisher": "LOKPROMEDIA",
     "active": true,
     "targets": [
       "nsis",
