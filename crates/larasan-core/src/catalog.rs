@@ -254,6 +254,13 @@ pub fn resolve(
             "version '{version}' contains characters that are not allowed"
         )));
     }
+    // "." dan ".." lolos pemeriksaan karakter di atas, lalu gagal saat rename
+    // dengan pesan sistem yang tidak menjelaskan apa pun.
+    if version.chars().all(|c| c == '.') {
+        return Err(Error::config(format!(
+            "version '{version}' is not a version number"
+        )));
+    }
 
     Ok(Component {
         id: template.id.clone(),
@@ -329,6 +336,17 @@ mod tests {
                     template.id
                 );
             }
+        }
+    }
+
+    /// "." dan ".." bukan nomor versi: ditolak dengan pesan yang jelas, bukan
+    /// gagal saat rename.
+    #[test]
+    fn versi_yang_seluruhnya_titik_ditolak() {
+        let template = find_template("apache").expect("templat");
+        for versi in [".", "..", "..."] {
+            let hasil = resolve(&template, versi, Some("00"));
+            assert!(hasil.is_err(), "versi {versi} harus ditolak");
         }
     }
 

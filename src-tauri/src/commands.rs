@@ -4,7 +4,7 @@ use larasan_core::backup::RestoreReport;
 use larasan_core::catalog::{self, ComponentTemplate};
 use larasan_core::download::{CurlFetcher, InstallReport};
 use larasan_core::engine::{
-    ActionReport, ApacheSiap, ComponentView, RepairReport, SiteView, Snapshot, SyncReport,
+    ActionReport, ApacheSiap, ComponentView, SiteView, Snapshot, SyncReport,
 };
 use larasan_core::phpini::Extension;
 use larasan_core::profiles::Profile;
