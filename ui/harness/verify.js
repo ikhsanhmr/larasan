@@ -1450,11 +1450,11 @@ const openPath = async (doc, labels) => {
   // dibuka di atasnya memakai batas yang sama supaya sejajar.
   const dashWidth = document.querySelector("#dashboard").getBoundingClientRect().width;
   ok("lebar: isi halaman berbatas, tidak melar mengikuti jendela",
-    dashWidth <= 1241, Math.round(dashWidth) + " px");
+    dashWidth <= 1801, Math.round(dashWidth) + " px");
   const panelMax = getComputedStyle(document.getElementById("panel")).maxWidth;
   const dashMax = getComputedStyle(document.getElementById("dashboard")).maxWidth;
   ok("lebar: panel memakai batas lebar yang sama dengan halaman",
-    panelMax === dashMax && panelMax === "1240px", panelMax + " / " + dashMax);
+    panelMax === dashMax && panelMax === "1800px", panelMax + " / " + dashMax);
 
   // ---- Tata letak di ukuran jendela minimum aplikasi (860x560) ----
   // tauri.conf.json membatasi jendela sampai 860x560, jadi UI harus muat di

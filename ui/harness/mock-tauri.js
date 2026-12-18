@@ -202,6 +202,16 @@
         }
         snap.sites = snap.sites.map((s) => TLS.has(s.name) ? { ...s, tls: true, url: s.url.replace(/^http:/, "https:") } : s);
         if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
+        // sites=12: daftar situs panjang, untuk menguji letak blok Services.
+        if (PARAMS.get("sites") === "12") {
+          const dasar = snap.sites[0];
+          snap.sites = Array.from({ length: 12 }, (_, i) => ({
+            ...dasar,
+            name: "situs-" + String(i + 1).padStart(2, "0"),
+            folder: "www/situs-" + String(i + 1).padStart(2, "0"),
+            url: "situs-" + String(i + 1).padStart(2, "0") + ".test",
+          }));
+        }
         // Backend tahap kedua mengirim php_masalah per situs. Bawaannya field
         // itu tidak ada sama sekali, seperti backend yang belum mengirimnya.
         if (PARAMS.get("phpnull") === "1") snap.sites = snap.sites.map((s) => ({ ...s, php_masalah: null }));
