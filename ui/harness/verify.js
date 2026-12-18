@@ -317,7 +317,7 @@ const openPath = async (doc, labels) => {
   const syncBanner = async (query) => {
     const frameNode = await frame(query);
     const doc = frameNode.contentWindow.document;
-    const button = [...doc.querySelectorAll("#btn-sync")].find((node) => node.textContent === "Sync sites");
+    const button = doc.getElementById("btn-sync");
     button.click();
     await wait(450);
     const node = doc.getElementById("banner");
@@ -458,7 +458,7 @@ const openPath = async (doc, labels) => {
   portFailFrame.remove();
 
   // ---- B-26: tombol Restore di panel Database
-  click("btn-database");
+  await openPath(document, ["Tools", "Database..."]);
   await wait(450);
   const dbSelect = document.querySelector("#panel-body select");
   ok("Database: daftar backup dari manifest tampil",
@@ -502,7 +502,7 @@ const openPath = async (doc, labels) => {
 
   const restoreFailFrame = await frame("restorefail=1");
   const rfDoc = restoreFailFrame.contentWindow.document;
-  rfDoc.getElementById("btn-database").click();
+  await openPath(rfDoc, ["Tools", "Database..."]);
   await wait(500);
   [...rfDoc.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Restore...").click();
   await wait(250);
@@ -517,7 +517,7 @@ const openPath = async (doc, labels) => {
 
   const noListFrame = await frame("nolist=1");
   const nlDoc = noListFrame.contentWindow.document;
-  nlDoc.getElementById("btn-database").click();
+  await openPath(nlDoc, ["Tools", "Database..."]);
   await wait(500);
   const nlText = [...nlDoc.querySelectorAll("#panel-body .panel-note")].map((n) => n.textContent).join(" | ");
   const nlButton = [...nlDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
@@ -527,7 +527,7 @@ const openPath = async (doc, labels) => {
 
   const emptyFrame = await frame("nobackups=1");
   const emptyDoc = emptyFrame.contentWindow.document;
-  emptyDoc.getElementById("btn-database").click();
+  await openPath(emptyDoc, ["Tools", "Database..."]);
   await wait(500);
   const emptyText = [...emptyDoc.querySelectorAll("#panel-body .panel-note")].map((n) => n.textContent).join(" | ");
   const emptyButton = [...emptyDoc.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Restore...");
@@ -676,13 +676,13 @@ const openPath = async (doc, labels) => {
   ok("service: klik alamat membuka peramban", !!opened && opened.args.url === "http://localhost",
     JSON.stringify(opened && opened.args));
 
-  const logLink = apacheRow ? [...apacheRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Log") : null;
+  const logLink = apacheRow ? [...apacheRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "View log") : null;
   if (logLink) {
     logLink.click();
     await wait(450);
   }
   const tailCall = window.__CALLS__.filter((c) => c.cmd === "tail_log").pop();
-  ok("service: tautan Log membuka log service itu, 200 baris, dengan tombol muat ulang",
+  ok("service: tautan View log membuka log service itu, 200 baris, dengan tombol muat ulang",
     !!logLink && document.getElementById("panel-title").textContent === "Log" &&
       !!document.querySelector("#panel-body pre") && !!tailCall &&
       tailCall.args.service === "apache" && tailCall.args.lines === 200 &&
@@ -755,6 +755,162 @@ const openPath = async (doc, labels) => {
   document.getElementById("update-popover").classList.add("hidden");
   document.getElementById("panel-close").click();
   await wait(120);
+
+  // ---- Tahap 2: daftar situs, dialog Situs baru, panduan pertama kali ----
+  const s2Rows = [...document.querySelectorAll("#site-list .site-row")];
+  ok("situs: satu baris per situs dengan nama, alamat, folder, PHP dan HTTPS",
+    s2Rows.length === 2 && s2Rows.every((row) =>
+      row.querySelector(".site-name") && row.querySelector(".site-address") &&
+      row.querySelector(".site-folder") && row.querySelector(".site-php") && row.querySelector(".site-https")),
+    s2Rows.length + " baris");
+  ok("situs: ringkasan menyebut jumlah situs dan layanan yang berjalan",
+    /^2 sites · \d+ of \d+ services running/.test(document.getElementById("page-summary").textContent),
+    document.getElementById("page-summary").textContent);
+  ok("situs: tiap baris punya tombol peramban dan folder",
+    s2Rows.every((row) => row.querySelectorAll(".site-actions .site-icon").length === 2),
+    s2Rows.map((row) => row.querySelectorAll(".site-actions .site-icon").length).join(","));
+
+  const s2Address = s2Rows[0].querySelector(".site-address");
+  const s2OpenBefore = window.__CALLS__.filter((c) => c.cmd === "open_url").length;
+  s2Address.click();
+  await wait(220);
+  const s2Opened = window.__CALLS__.filter((c) => c.cmd === "open_url").pop();
+  ok("situs: alamat membuka peramban",
+    window.__CALLS__.filter((c) => c.cmd === "open_url").length === s2OpenBefore + 1 &&
+      !!s2Opened && s2Opened.args.url === "http://laravel-app.test",
+    JSON.stringify(s2Opened && s2Opened.args));
+  ok("situs: situs yang dijeda tidak bisa dibuka",
+    s2Rows[1].querySelector(".site-address").disabled === true &&
+      s2Rows[1].querySelectorAll(".site-actions .site-icon")[0].disabled === true,
+    s2Rows[1].querySelector(".site-address").title);
+
+  const s2Search = document.getElementById("site-search");
+  s2Search.value = "blog";
+  s2Search.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(150);
+  ok("situs: pencarian menyaring daftar", document.querySelectorAll("#site-list .site-row").length === 1,
+    document.querySelectorAll("#site-list .site-row").length + " baris");
+  s2Search.value = "zzz";
+  s2Search.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(150);
+  const s2NoMatch = document.getElementById("sites-empty");
+  ok("situs: pencarian tanpa hasil menyebut cara membersihkannya",
+    !s2NoMatch.classList.contains("hidden") && s2NoMatch.textContent.includes("No site matches") &&
+      !!s2NoMatch.querySelector(".link-btn"),
+    s2NoMatch.textContent.slice(0, 60));
+  const s2Clear = s2NoMatch.querySelector(".link-btn");
+  if (s2Clear) {
+    s2Clear.click();
+    await wait(200);
+  }
+  ok("situs: Clear search mengembalikan daftar", document.querySelectorAll("#site-list .site-row").length === 2,
+    document.querySelectorAll("#site-list .site-row").length + " baris");
+
+  // Lencana HTTPS: gembok dan teks, bukan warna saja.
+  const tlsFrame = await frame("tls=laravel-app");
+  const tlsDoc = tlsFrame.contentWindow.document;
+  const s2TlsRow = [...tlsDoc.querySelectorAll("#site-list .site-row")].find((row) => row.textContent.includes("laravel-app"));
+  const s2Badge = s2TlsRow ? s2TlsRow.querySelector(".badge") : null;
+  const s2OffRow = [...tlsDoc.querySelectorAll("#site-list .site-row")].find((row) => row.textContent.includes("blog"));
+  ok("situs: HTTPS menyala tampil sebagai lencana bergembok dan berteks",
+    !!s2Badge && s2Badge.textContent.trim() === "On" && !!s2Badge.querySelector("svg"),
+    s2Badge ? s2Badge.textContent.trim() : "tidak ada lencana");
+  ok("situs: HTTPS mati ditulis apa adanya",
+    !!s2OffRow && s2OffRow.querySelector(".site-off")?.textContent === "Off",
+    s2OffRow && s2OffRow.querySelector(".site-https") ? s2OffRow.querySelector(".site-https").textContent : "tidak ada");
+  tlsFrame.remove();
+
+  // Chip port membuka keadaan port.
+  const s2Chip = document.querySelector("#service-list .port-chip");
+  if (s2Chip) {
+    s2Chip.click();
+    await wait(350);
+  }
+  ok("layanan: chip port membuka keadaan port",
+    !!s2Chip && document.getElementById("panel-title").textContent === "Ports" &&
+      document.querySelectorAll("#panel-body .port-row").length >= 4 &&
+      !!document.querySelector("#panel-body .port-row.current"),
+    document.getElementById("panel-title").textContent);
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Dialog Situs baru: satu dialog, langkah berurutan, hasil akhirnya terlihat.
+  document.getElementById("btn-new-site").click();
+  await wait(250);
+  const s2Dialog = document.getElementById("dialog");
+  const s2Name = s2Dialog.querySelector("#dialog-body input[name=name]");
+  const s2Tld = s2Dialog.querySelector("#dialog-body input[name=tld]");
+  const s2Https = s2Dialog.querySelector("#dialog-body input[name=https]");
+  ok("situs baru: satu dialog dengan nama, TLD dan HTTPS",
+    s2Dialog.open === true && !!s2Name && !!s2Tld && !!s2Https &&
+      s2Dialog.querySelector("#dialog-body").textContent.includes("www/"),
+    s2Dialog.querySelector("#dialog-title").textContent);
+  s2Name.value = "Bad Name";
+  s2Name.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(80);
+  ok("situs baru: nama tidak sah menahan tombol", document.getElementById("dialog-ok").disabled === true,
+    s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "");
+  s2Name.value = "laravel-app";
+  s2Name.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(80);
+  ok("situs baru: nama yang sudah dipakai ditolak",
+    document.getElementById("dialog-ok").disabled === true &&
+      (s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "").includes("already exists"),
+    s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "");
+  s2Name.value = "toko-online";
+  s2Name.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(80);
+  ok("situs baru: nama sah membuka tombol Create site", document.getElementById("dialog-ok").disabled === false);
+  const s2CallsBefore = window.__CALLS__.length;
+  document.getElementById("dialog-form").requestSubmit();
+  await wait(1500);
+  const s2Calls = window.__CALLS__.slice(s2CallsBefore).map((call) => call.cmd);
+  const s2App = window.__CALLS__.slice(s2CallsBefore).filter((call) => call.cmd === "quick_app").pop();
+  const s2Open = window.__CALLS__.slice(s2CallsBefore).filter((call) => call.cmd === "open_url").pop();
+  ok("situs baru: folder, vhost, hosts lalu peramban dijalankan berurutan",
+    s2Calls.includes("quick_app") && s2Calls.includes("sync_sites") && s2Calls.includes("open_url") &&
+      s2Calls.indexOf("quick_app") < s2Calls.indexOf("sync_sites") &&
+      s2Calls.indexOf("sync_sites") < s2Calls.indexOf("open_url") &&
+      !!s2App && s2App.args.name === "toko-online" && s2App.args.kind === "blank" &&
+      !!s2Open && s2Open.args.url === "http://toko-online.test",
+    s2Calls.join(" -> "));
+  const s2Steps = [...document.querySelectorAll("#dialog-body .steps li")].map((node) => node.dataset.state);
+  ok("situs baru: setiap langkah selesai atau dilewati dengan alasannya",
+    s2Steps.length === 5 && s2Steps.every((state) => state === "done" || state === "skipped"),
+    s2Steps.join(","));
+  ok("situs baru: hasil akhirnya disebut di banner",
+    document.getElementById("banner").textContent.includes("toko-online is ready at http://toko-online.test"),
+    document.getElementById("banner").textContent.slice(0, 70));
+  ok("situs baru: dialog tertutup setelah selesai", document.getElementById("dialog").open === false);
+
+  // Panduan pertama kali: www kosong.
+  const s2EmptyFrame = await frame("nosites=1");
+  const s2EmptyDoc = s2EmptyFrame.contentWindow.document;
+  const s2First = [...s2EmptyDoc.querySelectorAll(".first-step")];
+  ok("pertama kali: tiga langkah panduan, bukan daftar kosong",
+    s2First.length === 3 && s2EmptyDoc.getElementById("site-head").classList.contains("hidden") &&
+      s2EmptyDoc.querySelectorAll("#site-list .site-row").length === 0,
+    s2First.length + " langkah");
+  ok("pertama kali: langkahnya web server, PHP, lalu situs pertama",
+    s2First[0].textContent.includes("web server") && s2First[1].textContent.includes("PHP") &&
+      s2First[2].textContent.includes("first site") &&
+      !!s2EmptyDoc.querySelector(".first-step .link-btn"),
+    s2First.map((node) => node.querySelector("strong").textContent).join(" | "));
+  s2EmptyFrame.remove();
+
+  // Bar bawah hilang; aksinya pindah ke menu.
+  ok("bar bawah diganti ringkasan halaman",
+    !document.getElementById("btn-web") && !document.getElementById("btn-terminal") &&
+      !document.getElementById("btn-root") && !document.getElementById("btn-database"),
+    "tombol bar bawah: " + ["btn-web", "btn-terminal", "btn-root", "btn-database"].filter((id) => !!document.getElementById(id)).join(","));
+  click("menu-button");
+  await wait(200);
+  const s2ToolLabels = [...document.querySelectorAll("#menu .menu-item .label")].map((node) => node.textContent);
+  ok("menu memuat aksi yang dulu di bar bawah",
+    s2ToolLabels.includes("Terminal") && s2ToolLabels.includes("Root folder") && s2ToolLabels.includes("Database..."),
+    s2ToolLabels.join(","));
+  document.body.click();
+  await wait(150);
 
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {

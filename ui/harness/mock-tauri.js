@@ -23,6 +23,8 @@
 //   profilefail=1           start_profile melaporkan service yang gagal
 //   norun=1                 semua service berhenti (tombol pilih port hidup)
 //   startfail=1             start_service gagal (baris service menjelaskan diri)
+//   nosites=1               www kosong (panduan pertama kali)
+//   tls=laravel-app         situs itu sudah punya sertifikat (lencana HTTPS)
 //   ports=free              choose_free_ports tidak memindahkan port apa pun
 //   portfail=1              choose_free_ports gagal
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
@@ -123,6 +125,11 @@
         if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
         if (PARAMS.get("norun") === "1") snap.services = snap.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
         if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
+        if (PARAMS.get("nosites") === "1") snap.sites = [];
+        const tlsParam = PARAMS.get("tls");
+        if (tlsParam) {
+          for (const name of tlsParam.split(",")) TLS.add(name.trim());
+        }
         snap.sites = snap.sites.map((s) => TLS.has(s.name) ? { ...s, tls: true, url: s.url.replace(/^http:/, "https:") } : s);
         if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
         if (PARAMS.get("notes") === "1") {
@@ -191,6 +198,12 @@
       }
       if (cmd === "stop_service") return null;
       if (cmd === "open_url") return null;
+      if (cmd === "port_report") return [
+        { port: 80, free: false, state: "in-use" },
+        { port: 443, free: true, state: "free" },
+        { port: 3306, free: true, state: "free" },
+        { port: 9000, free: false, state: "in-use" }
+      ];
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
         return NOBACKUPS ? [] : BACKUPS;
