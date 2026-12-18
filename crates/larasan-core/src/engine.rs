@@ -40,7 +40,16 @@ impl SiteView {
     pub fn from_site(site: &Site, settings: &Settings) -> Self {
         Self {
             name: site.name.clone(),
-            url: vhost::site_url(&site.name, &settings.tld, site.tls),
+            url: vhost::site_url_with_port(
+                &site.name,
+                &settings.tld,
+                site.tls,
+                if site.tls {
+                    settings.https_port
+                } else {
+                    settings.http_port
+                },
+            ),
             root: site.root.clone(),
             paused: site.paused,
             tls: site.tls,

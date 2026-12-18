@@ -64,8 +64,19 @@ pub fn validate_name(name: &str) -> Result<String> {
 }
 
 pub fn site_url(name: &str, tld: &str, tls: bool) -> String {
+    site_url_with_port(name, tld, tls, if tls { 443 } else { 80 })
+}
+
+/// URL situs dengan port. Port standar tidak ditulis, port lain ditulis,
+/// karena tanpa itu semua tautan mati setelah port diganti.
+pub fn site_url_with_port(name: &str, tld: &str, tls: bool, port: u16) -> String {
     let scheme = if tls { "https" } else { "http" };
-    format!("{scheme}://{name}.{tld}")
+    let default_port = if tls { 443 } else { 80 };
+    if port == default_port {
+        format!("{scheme}://{name}.{tld}")
+    } else {
+        format!("{scheme}://{name}.{tld}:{port}")
+    }
 }
 
 /// Memindai folder www: setiap subfolder menjadi satu situs.
@@ -454,6 +465,26 @@ mod tests {
         assert!(conf.contains("DocumentRoot"));
         assert!(conf.contains("proxy:fcgi://127.0.0.1:9000"));
         assert!(conf.contains("AllowOverride All"));
+    }
+
+    #[test]
+    fn url_situs_memuat_port_non_standar() {
+        assert_eq!(
+            site_url_with_port("blog", "test", false, 80),
+            "http://blog.test"
+        );
+        assert_eq!(
+            site_url_with_port("blog", "test", false, 8080),
+            "http://blog.test:8080"
+        );
+        assert_eq!(
+            site_url_with_port("blog", "test", true, 8443),
+            "https://blog.test:8443"
+        );
+        assert_eq!(
+            site_url_with_port("blog", "test", true, 443),
+            "https://blog.test"
+        );
     }
 
     #[test]

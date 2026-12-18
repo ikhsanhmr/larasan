@@ -465,7 +465,15 @@ impl ServiceManager {
                 .unwrap_or_default();
             let actual = platform::process_name(record.pid).map(|name| name.to_lowercase());
             let same_program = !expected.is_empty() && actual.as_deref() == Some(expected.as_str());
-            let still_holds_port = spec.ports.iter().any(|port| !ports::is_free(*port));
+            // Port yang dicatat saat proses lahir, bukan port dari spec baru:
+            // setelah ganti port, spec menunjuk port lain dan sisa proses di
+            // port lama tidak akan pernah dikenali.
+            let recorded_ports = if record.ports.is_empty() {
+                spec.ports.clone()
+            } else {
+                record.ports.clone()
+            };
+            let still_holds_port = recorded_ports.iter().any(|port| !ports::is_free(*port));
             if same_program && still_holds_port && platform::kill_tree(record.pid).is_ok() {
                 cleaned.push(format!("{id} (PID {})", record.pid));
             }
