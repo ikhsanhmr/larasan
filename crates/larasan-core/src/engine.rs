@@ -495,6 +495,36 @@ impl Larasan {
                 "the HTTP and HTTPS ports must differ".to_string(),
             ));
         }
+        for (label, port) in [
+            ("HTTP", settings.http_port),
+            ("HTTPS", settings.https_port),
+            ("MySQL", settings.mysql_port),
+            ("PostgreSQL", settings.postgres_port),
+            ("PHP FastCGI", settings.php_fastcgi_port),
+        ] {
+            if port == 0 {
+                return Err(Error::config(format!(
+                    "the {label} port must be between 1 and 65535"
+                )));
+            }
+        }
+        let mut seen: Vec<(&str, u16)> = vec![
+            ("HTTP", settings.http_port),
+            ("HTTPS", settings.https_port),
+            ("MySQL", settings.mysql_port),
+            ("PostgreSQL", settings.postgres_port),
+            ("PHP FastCGI", settings.php_fastcgi_port),
+        ];
+        seen.sort_by_key(|(_, port)| *port);
+        for pair in seen.windows(2) {
+            if let [(first_label, first_port), (second_label, second_port)] = pair {
+                if first_port == second_port {
+                    return Err(Error::config(format!(
+                        "the {first_label} and {second_label} ports must differ (both are {first_port})"
+                    )));
+                }
+            }
+        }
         if settings.web_server != "apache" && settings.web_server != "nginx" {
             return Err(Error::config(format!(
                 "unknown web server: {}",
@@ -513,10 +543,18 @@ impl Larasan {
             .hosts_path
             .clone()
             .unwrap_or_else(platform::default_hosts_path);
+        // Validasi selesai, baru disimpan.
         self.save()?;
         self.rewrite_configs();
         self.rebuild_specs();
-        self.sync_sites()?;
+        // Situs dan hosts ditulis setelah pengaturan tersimpan. Kalau hosts
+        // gagal (misalnya tidak Administrator), pengaturan tetap tersimpan,
+        // dan pesannya harus mengatakan itu.
+        if let Err(err) = self.sync_sites() {
+            return Err(Error::config(format!(
+                "settings were saved, but writing the vhost and hosts files failed: {err}"
+            )));
+        }
         Ok(())
     }
 
@@ -1091,6 +1129,23 @@ mod tests {
             "my.ini harus memakai port baru, isinya: {text}"
         );
         assert!(!text.contains("port=3306"));
+    }
+
+    #[test]
+    fn port_nol_atau_kembar_ditolak_sebelum_disimpan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let before = engine.settings();
+
+        let mut settings = engine.settings();
+        settings.http_port = 0;
+        assert!(engine.apply_settings(settings).is_err());
+        assert_eq!(engine.settings().http_port, before.http_port);
+
+        let mut settings = engine.settings();
+        settings.mysql_port = settings.http_port;
+        assert!(engine.apply_settings(settings).is_err());
+        assert_eq!(engine.settings().mysql_port, before.mysql_port);
     }
 
     #[test]

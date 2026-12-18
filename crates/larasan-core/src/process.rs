@@ -292,10 +292,18 @@ impl ServiceManager {
                     self.log_path(id).display()
                 )));
             } else {
-                detail = format!(
-                    "process is running but port {ready} is not responding yet. Check the log at {}",
+                // Jangan pernah melaporkan "running" untuk proses yang tidak
+                // mendengarkan di port-nya: pengguna akan mengira situsnya
+                // hidup padahal tidak ada yang menerima koneksi.
+                let _ = platform::kill_tree(pid);
+                self.running.remove(id);
+                let _ = std::fs::remove_file(self.pid_path(id));
+                return Err(Error::process(format!(
+                    "{} did not listen on port {ready} within {}s. Another program may be using that port, or the server configuration is wrong. Check the log at {}",
+                    spec.display,
+                    spec.ready_timeout_secs,
                     self.log_path(id).display()
-                );
+                )));
             }
         }
 
@@ -678,6 +686,35 @@ mod tests {
         let cleaned = manager.cleanup_orphans();
         assert_eq!(cleaned.len(), 1, "proses dengan nama yang cocok dihentikan");
         let _ = child.wait();
+    }
+
+    #[test]
+    fn proses_yang_tidak_mendengarkan_di_portnya_dilaporkan_gagal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+
+        // Port yang bebas tetapi tidak akan pernah didengarkan oleh sleeper.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+
+        #[cfg(unix)]
+        let spec = ServiceSpec::new("uji", "Uji", "/bin/sh", layout.root())
+            .arg("-c")
+            .arg("sleep 5")
+            .ready_port(port, 1);
+        #[cfg(windows)]
+        let spec = ServiceSpec::new("uji", "Uji", windows_shell(), layout.root())
+            .arg("/c")
+            .arg("ping -n 6 127.0.0.1 > NUL")
+            .ready_port(port, 1);
+        manager.register(spec);
+
+        let result = manager.start("uji");
+        assert!(result.is_err(), "start tidak boleh melaporkan sukses");
+        assert!(!manager.is_running("uji"), "proses gagal harus dibersihkan");
     }
 
     #[test]
