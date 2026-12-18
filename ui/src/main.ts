@@ -2759,12 +2759,12 @@ function openNewSite(): void {
       await refresh();
       finish();
     } catch (failure) {
+      // Satu tempat saja: pesan di dalam dialog. Banner yang muncul bersamaan
+      // membuat pengguna melihat kesalahan yang sama dua kali.
       error.textContent = `The site was not finished: ${String(failure)}`;
       error.classList.remove("hidden");
-      banner(`The site ${name} was not finished: ${String(failure)}`, "error");
       ok.disabled = false;
       cancel.disabled = false;
-      cancel.textContent = "Close";
       nameInput.disabled = false;
       tldInput.disabled = false;
       https.disabled = false;
@@ -4763,6 +4763,12 @@ function wireUpdates(): void {
     action = next;
     installButton.hidden = next === null;
     installButton.textContent = next === "install" ? "Install now" : "Download now";
+    // Installer menutup jendela Larasan (proses diakhiri), jadi pengguna harus
+    // tahu itu sebelum menekan tombolnya.
+    installButton.title =
+      next === "install"
+        ? "Install the downloaded update. Larasan closes while the installer runs, so save any work first."
+        : "Download the update in the background. Nothing is installed yet.";
   };
 
   const close = (): void => {
@@ -4800,7 +4806,7 @@ function wireUpdates(): void {
       case "installing":
         return "Installing the update...";
       case "installed":
-        return "Update installed. Restart Larasan to finish.";
+        return "Update installed. Restart Larasan to finish. The installer closes Larasan while it runs.";
       case "failed":
         return `Update failed: ${next.error ?? "unknown error"}`;
       case "uptodate":
