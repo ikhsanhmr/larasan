@@ -38,7 +38,7 @@
     ],
     "shortDescription": "Local development environment portable",
     "longDescription": "Larasan mengelola Apache/Nginx, PHP, MySQL/MariaDB, PostgreSQL, Node.js, Python, dan Composer dalam satu folder portable, dengan virtual host otomatis berakhiran .test.",
-    "copyright": "MIT, Muhammad Ikhsan",
+    "copyright": "LOKPROMEDIA",
     "windows": {
       "nsis": {
         "installMode": "currentUser",
