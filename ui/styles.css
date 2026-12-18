@@ -252,7 +252,11 @@ html, body {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  min-height: 520px;
+  /* Dulu min-height 520px: di jendela pendek (560) halaman jadi lebih tinggi
+     dari jendela, sehingga judul jendela ikut tergulir. Sekarang seluruh
+     aplikasi mengikuti tinggi jendela; bagian yang panjang menggulir di
+     dalam dirinya sendiri. */
+  min-height: 0;
   position: relative;
   overflow: hidden;
   background: var(--bg);
@@ -272,7 +276,11 @@ html, body {
 }
 .title-icon {
   width: 14px; height: 14px; border-radius: 3px;
-  background: var(--logo-bg);
+  /* Penanda merek yang sama pada 14 px, bukan kotak warna tanpa tanda. */
+  background-image: url("icon.png");
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
   flex: none;
 }
 .title-text {
@@ -311,7 +319,14 @@ html, body {
 }
 .mark {
   width: 46px; height: 46px; border-radius: 10px;
-  background: var(--logo-bg) url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 1024 1024%22%3E%3Crect x=%22236%22 y=%22176%22 width=%22104%22 height=%22672%22 rx=%2252%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22460%22 y=%22176%22 width=%22104%22 height=%22672%22 rx=%2252%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22684%22 y=%22176%22 width=%22104%22 height=%22672%22 rx=%2252%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22183%22 y=%22251%22 width=%22210%22 height=%22158%22 rx=%2279%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22407%22 y=%22521%22 width=%22210%22 height=%22158%22 rx=%2279%22 fill=%22%23FFFFFF%22/%3E%3Crect x=%22631%22 y=%22349%22 width=%22210%22 height=%22158%22 rx=%2279%22 fill=%22%23FFFFFF%22/%3E%3C/svg%3E") center/74% no-repeat;
+  /* Berkas ikon resmi yang sama dengan ikon jendela (disalin dari
+     src-tauri/icons/128x128.png oleh scripts/copy-assets.mjs). Dulu di sini
+     ada SVG yang digambar ulang dengan tangan, sehingga geometrinya
+     melenceng dari ikon asli. */
+  background-image: url("icon.png");
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
   flex: none;
 }
 .menu-label { font-size: 15px; }
@@ -1148,4 +1163,56 @@ select:focus-visible,
   border-color: var(--btn-border);
   color: var(--muted);
   cursor: default;
+}
+
+/* ------------------------------------------------------------ jendela
+   Jendela Larasan tidak memakai bingkai bawaan Windows (decorations: false),
+   jadi tepi untuk mengubah ukuran harus disediakan sendiri: delapan jalur
+   tipis di pinggir jendela yang memanggil start_resize_dragging. Tanpa ini
+   jendela terlihat terkunci walau resizable: true. */
+.resize-edge {
+  position: fixed;
+  z-index: 60;
+  background: transparent;
+}
+.resize-edge.n { top: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+.resize-edge.s { bottom: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+.resize-edge.e { top: 8px; bottom: 8px; right: 0; width: 4px; cursor: ew-resize; }
+.resize-edge.w { top: 8px; bottom: 8px; left: 0; width: 4px; cursor: ew-resize; }
+.resize-edge.ne { top: 0; right: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+.resize-edge.nw { top: 0; left: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+.resize-edge.se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+.resize-edge.sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+
+/* Ikon aplikasi di layar sambutan: berkas yang sama dengan ikon jendela,
+   ukurannya mengikuti penanda merek di tombol Menu. */
+.first-logo {
+  width: 46px; height: 46px;
+  border-radius: 10px;
+  display: block;
+  margin: 0 0 10px;
+  flex: none;
+}
+
+/* --------------------------------------------------------- ukuran jendela
+   Jendela bisa diperkecil sampai 860x560 dan diperbesar sampai layar penuh.
+   Daftar situs adalah bagian yang tumbuh: dengan banyak situs ia memakai
+   tinggi yang tersedia dan menggulir di dalam dirinya, bukan mendorong
+   daftar service keluar jendela. Bagian lain setinggi isinya. */
+.sites-block {
+  /* Tinggi mengikuti isinya: daftar situs yang panjang membuat halaman
+     menggulir di dalam area dashboard, bukan menimpa daftar service di
+     bawahnya. */
+  flex: 0 0 auto;
+}
+
+/* Di lebar minimum, jarak tepi halaman dikurangi supaya isi tidak perlu
+   digulir ke samping; tata letak lain tidak berubah. */
+@media (max-width: 980px) {
+  .dashboard { padding: 8px 24px 16px; }
+  .panel { max-width: calc(100vw - 24px); }
+}
+@media (max-width: 900px) {
+  .dashboard { padding: 8px 16px 16px; }
+  .site-search input { width: 150px; }
 }

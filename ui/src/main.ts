@@ -1835,6 +1835,14 @@ function updateSummary(): void {
 function renderFirstRun(container: HTMLElement): void {
   const box = document.createElement("div");
   box.className = "first-run";
+  // Penanda merek: berkas ikon yang sama dengan ikon jendela, bukan gambar
+  // lain dan bukan teks saja.
+  const logo = document.createElement("img");
+  logo.className = "first-logo";
+  logo.src = "icon.png";
+  logo.alt = "";
+  logo.width = 46;
+  logo.height = 46;
   const title = document.createElement("h2");
   title.textContent = "Welcome to Larasan";
   const intro = document.createElement("p");
@@ -1880,7 +1888,7 @@ function renderFirstRun(container: HTMLElement): void {
     : "Not installed yet. Components installs PHP.", actionButton("Components", () => void openComponents()));
   step(false, "Create your first site", "Larasan creates the folder, writes the vhost and hosts entry, and opens it.", actionButton("+ New site", openNewSite));
 
-  box.append(title, intro, list);
+  box.append(logo, title, intro, list);
   container.appendChild(box);
 }
 
@@ -4453,6 +4461,25 @@ function wire(): void {
       }
     })();
   });
+
+  // Jendela tanpa bingkai bawaan: tepi digeser lewat API jendela Tauri.
+  // Galat diabaikan karena di peramban tiruan perintah ini tidak ada, dan
+  // jendela asli tetap bisa diubah ukurannya dari judul sistem.
+  for (const tepi of document.querySelectorAll<HTMLElement>(".resize-edge")) {
+    tepi.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.preventDefault();
+      const arah = tepi.dataset.resize;
+      if (!arah) {
+        return;
+      }
+      void invoke("plugin:window|start_resize_dragging", { value: arah }).catch(
+        () => undefined,
+      );
+    });
+  }
 
   for (const [id, action] of [
     ["win-min", "minimize"],
