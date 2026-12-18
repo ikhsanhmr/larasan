@@ -23,8 +23,17 @@ use crate::error::{Error, Result};
 use crate::paths::Layout;
 use crate::platform;
 
-/// Penanda bahwa pembersihan otomatis sudah pernah dijalankan.
+/// Penanda bahwa pembersihan otomatis sudah benar-benar bersih.
 const MARKER: &str = ".postgres-cleanup-done";
+
+/// Berkas hitungan percobaan otomatis. Dipisah dari penanda supaya penanda
+/// hanya berarti satu hal: sisa PostgreSQL sudah tidak ada.
+const PERCOBAAN: &str = ".postgres-cleanup-attempts";
+
+/// Setelah tiga percobaan otomatis yang tetap menyisakan sisa, Larasan berhenti
+/// mencoba sendiri. Penyebabnya biasanya berkas yang masih dipegang
+/// `postgres.exe`; mengulanginya setiap aplikasi dibuka tidak mengubah apa pun.
+const BATAS_PERCOBAAN: u32 = 3;
 
 /// Nama folder data PostgreSQL yang dihapus.
 const DATA_NAME: &str = "postgres";
@@ -215,25 +224,112 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
     report
 }
 
-/// Pembersihan otomatis sekali saja, saat aplikasi dibuka.
+/// Pembersihan otomatis saat aplikasi dibuka.
 ///
-/// `None` berarti pembersihan ini sudah pernah berjalan. Penanda ditulis juga
-/// ketika tidak ada sisa apa pun, supaya pemeriksaan folder besar tidak
-/// diulang setiap kali aplikasi dibuka.
+/// `None` berarti tidak ada yang perlu dikerjakan lagi: sisa sudah bersih, atau
+/// percobaan otomatis sudah mencapai batasnya.
+///
+/// Penanda `MARKER` hanya ditulis kalau sisa PostgreSQL benar-benar tidak ada
+/// lagi. Kalau masih ada yang tertinggal (mis. berkas yang dipegang
+/// `postgres.exe`), penanda tidak ditulis dan jumlah percobaan dicatat di
+/// `PERCOBAAN`, supaya aplikasi mencoba lagi di pembukaan berikutnya. Setelah
+/// tiga percobaan, percobaan otomatis berhenti dan alasannya ditulis satu kali
+/// ke log; tombol di Preferences tetap bisa dipakai kapan saja.
 pub fn bersihkan_sekali(layout: &Layout) -> Option<CleanupReport> {
     let marker = layout.data().join(MARKER);
     if marker.is_file() {
         return None;
     }
+    let berkas_percobaan = layout.data().join(PERCOBAAN);
+    let percobaan = baca_percobaan(&berkas_percobaan);
+    if percobaan >= BATAS_PERCOBAAN {
+        return None;
+    }
+
     let report = bersihkan(layout);
-    if let Some(parent) = marker.parent() {
+    if !sisa_masih_ada(layout) {
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Gagal menulis penanda hanya berarti pembersihan diulang lain kali;
+        // pembersihannya sendiri idempoten, jadi itu tidak perlu dilaporkan
+        // sebagai galat.
+        let _ = std::fs::write(&marker, "ok\n");
+        let _ = std::fs::remove_file(&berkas_percobaan);
+        return Some(report);
+    }
+
+    let percobaan = percobaan.saturating_add(1);
+    tulis_percobaan(&berkas_percobaan, percobaan);
+    if percobaan >= BATAS_PERCOBAAN {
+        catat(
+            layout,
+            &format!(
+                "pembersihan sisa PostgreSQL otomatis berhenti setelah {percobaan} percobaan karena sisa masih ada: {}. Berkasnya mungkin masih dipegang proses lain. Pembersihan manual lewat Preferences tetap bisa dijalankan.",
+                ringkas_sisa(layout)
+            ),
+        );
+    }
+    Some(report)
+}
+
+/// Apakah sisa PostgreSQL masih ada setelah pembersihan.
+///
+/// Diperiksa dari kenyataan di folder, bukan dari teks catatan: catatan yang
+/// berbunyi "tautannya dihapus" adalah keberhasilan, sedangkan catatan
+/// kegagalan dan folder yang masih ada adalah sisa. Hanya kenyataan folder yang
+/// boleh menentukan penanda.
+fn sisa_masih_ada(layout: &Layout) -> bool {
+    if std::fs::symlink_metadata(layout.data().join(DATA_NAME)).is_ok() {
+        return true;
+    }
+    if let Ok(entries) = std::fs::read_dir(layout.secrets()) {
+        for entry in entries.flatten() {
+            if nama_rahasia_postgres(&entry.path()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Sisa yang masih terlihat, untuk satu baris log.
+fn ringkas_sisa(layout: &Layout) -> String {
+    let mut bagian: Vec<String> = Vec::new();
+    let folder = layout.data().join(DATA_NAME);
+    if std::fs::symlink_metadata(&folder).is_ok() {
+        bagian.push(format!("{} masih ada", folder.display()));
+    }
+    if let Ok(entries) = std::fs::read_dir(layout.secrets()) {
+        let nama: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| nama_rahasia_postgres(path))
+            .map(|path| path.display().to_string())
+            .collect();
+        if !nama.is_empty() {
+            bagian.push(format!("{} masih ada", nama.join(", ")));
+        }
+    }
+    if bagian.is_empty() {
+        "sisa tidak bisa dibaca".to_string()
+    } else {
+        bagian.join("; ")
+    }
+}
+
+fn baca_percobaan(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|isi| isi.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn tulis_percobaan(path: &Path, jumlah: u32) {
+    if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    // Gagal menulis penanda hanya berarti pembersihan diulang lain kali;
-    // pembersihannya sendiri idempoten, jadi itu tidak perlu dilaporkan
-    // sebagai galat.
-    let _ = std::fs::write(&marker, "ok\n");
-    Some(report)
+    let _ = std::fs::write(path, format!("{jumlah}\n"));
 }
 
 /// Apakah berkas ini `postgres-*.txt` di `data/secrets`.
@@ -648,6 +744,108 @@ mod tests {
             "pesan harus jelas saat tidak ada sisa: {}",
             report.message
         );
+    }
+
+    #[test]
+    fn penanda_ditulis_dan_hitungan_percobaan_dibersihkan_saat_bersih() {
+        let (_dir, layout) = layout_uji();
+        std::fs::create_dir_all(layout.data().join("postgres")).expect("data pg");
+        std::fs::write(layout.data().join("postgres").join("PG_VERSION"), "16\n").expect("versi");
+        // Sisa percobaan dari pembukaan sebelumnya tidak boleh tersisa setelah
+        // pembersihan berhasil.
+        std::fs::write(layout.data().join(PERCOBAAN), "2\n").expect("percobaan");
+
+        let report = bersihkan_sekali(&layout).expect("pembersihan harus berjalan");
+        assert!(report.removed);
+        assert!(
+            layout.data().join(MARKER).is_file(),
+            "penanda harus ditulis setelah pembersihan benar-benar bersih"
+        );
+        assert!(
+            !layout.data().join(PERCOBAAN).exists(),
+            "hitungan percobaan harus hilang setelah bersih"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn penanda_tidak_ditulis_kalau_sisa_masih_ada() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, layout) = layout_uji();
+        let folder = layout.data().join("postgres");
+        let terkunci = folder.join("terkunci");
+        std::fs::create_dir_all(&terkunci).expect("dir");
+        std::fs::write(terkunci.join("dalam.txt"), "x").expect("dalam");
+        // Meniru berkas yang masih dipegang proses lain: isinya tidak bisa
+        // dihapus, jadi folder pun tidak bisa hilang.
+        std::fs::set_permissions(&terkunci, std::fs::Permissions::from_mode(0o555)).expect("izin");
+
+        let report = bersihkan_sekali(&layout).expect("percobaan pertama harus berjalan");
+        let _ = std::fs::set_permissions(&terkunci, std::fs::Permissions::from_mode(0o755));
+
+        assert!(!report.notes.is_empty(), "kegagalan harus dicatat");
+        assert!(
+            !layout.data().join(MARKER).is_file(),
+            "penanda tidak boleh ditulis kalau sisa masih ada"
+        );
+        assert_eq!(
+            baca_percobaan(&layout.data().join(PERCOBAAN)),
+            1,
+            "percobaan pertama harus tercatat"
+        );
+        assert!(
+            layout.data().join("postgres").exists(),
+            "folder yang tidak bisa dihapus harus tetap ada"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn percobaan_otomatis_berhenti_setelah_tiga_kali() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, layout) = layout_uji();
+        let folder = layout.data().join("postgres");
+        let terkunci = folder.join("terkunci");
+        std::fs::create_dir_all(&terkunci).expect("dir");
+        std::fs::write(terkunci.join("dalam.txt"), "x").expect("dalam");
+        std::fs::set_permissions(&terkunci, std::fs::Permissions::from_mode(0o555)).expect("izin");
+
+        for percobaan in 1..=BATAS_PERCOBAAN {
+            assert!(
+                bersihkan_sekali(&layout).is_some(),
+                "percobaan {percobaan} harus berjalan"
+            );
+        }
+        assert!(
+            bersihkan_sekali(&layout).is_none(),
+            "sesudah batas, percobaan otomatis harus berhenti"
+        );
+        assert_eq!(
+            baca_percobaan(&layout.data().join(PERCOBAAN)),
+            BATAS_PERCOBAAN
+        );
+
+        let log = std::fs::read_to_string(layout.logs().join("larasan.log")).expect("log");
+        let baris_berhenti = log
+            .lines()
+            .filter(|baris| baris.contains("berhenti setelah 3 percobaan"))
+            .count();
+        assert_eq!(
+            baris_berhenti, 1,
+            "alasan berhenti harus ditulis satu kali, bukan tiap pembukaan: {log}"
+        );
+        assert!(
+            log.contains("masih ada"),
+            "baris berhenti harus menyebut sisa yang tertinggal: {log}"
+        );
+
+        // Tombol manual tetap membersihkan setelah itu.
+        let _ = std::fs::set_permissions(&terkunci, std::fs::Permissions::from_mode(0o755));
+        let manual = bersihkan(&layout);
+        assert!(manual.removed, "pembersihan manual harus tetap bekerja");
+        assert!(!layout.data().join("postgres").exists());
     }
 
     #[test]
