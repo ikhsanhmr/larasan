@@ -107,6 +107,27 @@ struct Running {
     started: Instant,
 }
 
+/// Menunggu proses benar-benar berhenti. `true` hanya kalau OS sudah
+/// melaporkan prosesnya keluar; `false` berarti belum bisa dipastikan.
+fn wait_child_exit(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    // wait() menunggu proses benar-benar dilepas; hasilnya
+                    // yang menentukan apakah prosesnya boleh dianggap mati.
+                    return child.wait().is_ok();
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 pub struct ServiceManager {
     layout: Layout,
     specs: BTreeMap<String, ServiceSpec>,
@@ -334,7 +355,28 @@ impl ServiceManager {
                 // Jangan pernah melaporkan "running" untuk proses yang tidak
                 // mendengarkan di port-nya: pengguna akan mengira situsnya
                 // hidup padahal tidak ada yang menerima koneksi.
-                let _ = platform::kill_tree(pid);
+                //
+                // B-13: catatan proses hanya dilepas setelah prosesnya benar
+                // benar berhenti. Kalau kill gagal, membuang catatannya
+                // membuat proses itu hilang dari pengawasan sementara port
+                // tetap dipegangnya.
+                let kill_result = platform::kill_tree(pid);
+                let stopped = match self.running.get_mut(id) {
+                    Some(running) => wait_child_exit(&mut running.child, Duration::from_secs(10)),
+                    None => true,
+                };
+                if !stopped {
+                    let sebab = match kill_result {
+                        Ok(()) => "the process was asked to stop but is still running".to_string(),
+                        Err(err) => format!("stopping it failed: {err}"),
+                    };
+                    return Err(Error::process(format!(
+                        "{} did not listen on port {ready} within {}s, and {sebab} (PID {pid}). Stop it manually or restart Windows. Check the log at {}",
+                        spec.display,
+                        spec.ready_timeout_secs,
+                        self.log_path(id).display()
+                    )));
+                }
                 self.running.remove(id);
                 let _ = std::fs::remove_file(self.pid_path(id));
                 return Err(Error::process(format!(
@@ -358,20 +400,25 @@ impl ServiceManager {
 
         let pid = running.child.id();
         let kill_result = platform::kill_tree(pid);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match running.child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {
-                    if Instant::now() > deadline {
-                        let _ = running.child.kill();
-                        let _ = running.child.wait();
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(_) => break,
-            }
+        let stopped = wait_child_exit(&mut running.child, Duration::from_secs(10));
+
+        if !stopped {
+            // B-03: berkas PID hanya dihapus kalau prosesnya terbukti berhenti.
+            // Proses yang masih hidup tetap dipegang catatannya, supaya UI
+            // tidak menawarkan "start" untuk port yang masih dipakai.
+            let started = running.started;
+            self.running.insert(
+                id.to_string(),
+                Running {
+                    child: running.child,
+                    started,
+                },
+            );
+            return Err(Error::process(format!(
+                "{} (PID {pid}) did not stop; it is still running. Check the log at {}",
+                id,
+                self.log_path(id).display()
+            )));
         }
 
         let _ = std::fs::remove_file(self.pid_path(id));
@@ -414,17 +461,22 @@ impl ServiceManager {
     }
 
     fn reap_one(&mut self, id: &str) -> bool {
-        let exited = match self.running.get_mut(id) {
+        let (exited, terbukti) = match self.running.get_mut(id) {
             Some(running) => match running.child.try_wait() {
-                Ok(Some(_)) => true,
-                Ok(None) => false,
-                Err(_) => true,
+                Ok(Some(_)) => (true, true),
+                Ok(None) => (false, false),
+                // Tidak bisa dipastikan: catatan proses dilepas supaya UI
+                // tidak mengunci tombol Stop, tetapi berkas PID dibiarkan
+                // karena prosesnya belum terbukti mati.
+                Err(_) => (true, false),
             },
-            None => false,
+            None => return false,
         };
         if exited {
             self.running.remove(id);
-            let _ = std::fs::remove_file(self.pid_path(id));
+            if terbukti {
+                let _ = std::fs::remove_file(self.pid_path(id));
+            }
         }
         exited
     }
@@ -495,9 +547,10 @@ impl ServiceManager {
             let record: PidRecord = match serde_json::from_str(text.trim()) {
                 Ok(record) => record,
                 Err(_) => {
-                    // Berkas lama hanya berisi angka: tidak cukup bukti untuk
-                    // membunuh apa pun, jadi dibuang saja.
-                    let _ = std::fs::remove_file(&pid_path);
+                    // Berkas lama atau rusak: tidak menyebut PID yang bisa
+                    // dipercaya, jadi tidak ada yang dibunuh. Berkasnya pun
+                    // dibiarkan, karena menghapusnya tidak membuktikan apa
+                    // pun tentang proses yang mungkin masih hidup.
                     continue;
                 }
             };
@@ -521,10 +574,23 @@ impl ServiceManager {
                 record.ports.clone()
             };
             let still_holds_port = recorded_ports.iter().any(|port| !ports::is_free(*port));
-            if same_program && still_holds_port && platform::kill_tree(record.pid).is_ok() {
-                cleaned.push(format!("{id} (PID {})", record.pid));
+            if actual.is_none() {
+                // Prosesnya sudah tidak ada: berkas PID hanya sisa, aman
+                // dihapus.
+                let _ = std::fs::remove_file(&pid_path);
+                continue;
             }
-            let _ = std::fs::remove_file(&pid_path);
+            if !(same_program && still_holds_port) {
+                // PID itu hidup tetapi bukan proses komponen ini (nomornya
+                // sudah dipakai ulang). Tidak ada yang dibunuh, dan berkasnya
+                // tetap disimpan sebagai bukti untuk pemeriksaan berikutnya.
+                continue;
+            }
+            // B-03: berkas PID hanya dihapus kalau kill benar-benar berhasil.
+            if platform::kill_tree(record.pid).is_ok() {
+                cleaned.push(format!("{id} (PID {})", record.pid));
+                let _ = std::fs::remove_file(&pid_path);
+            }
         }
         cleaned
     }
@@ -692,11 +758,40 @@ mod tests {
             "proses dengan nama lain tidak boleh dibunuh"
         );
         assert!(
+            layout.run_dir().join("uji.pid").exists(),
+            "berkas PID untuk proses yang masih hidup tidak boleh dihapus"
+        );
+        assert!(
             child.try_wait().expect("try_wait").is_none(),
             "proses lain harus tetap hidup"
         );
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn cleanup_orphans_membuang_berkas_pid_untuk_proses_yang_sudah_mati() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+
+        let mut child = spawn_sleeper();
+        let pid = child.id();
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let pid_path = layout.run_dir().join("uji.pid");
+        let record = format!("{{\"pid\":{pid},\"exe\":\"sh\",\"started_at\":0,\"ports\":[]}}");
+        std::fs::write(&pid_path, record).expect("tulis pid");
+
+        let cleaned = manager.cleanup_orphans();
+        assert!(cleaned.is_empty(), "tidak ada proses hidup yang dibunuh");
+        assert!(
+            !pid_path.exists(),
+            "berkas PID untuk proses yang sudah mati boleh dibuang"
+        );
     }
 
     #[test]

@@ -301,6 +301,11 @@ mod tests {
             "root relatif harus diabsolutkan, bukan dipakai apa adanya: {:?}",
             layout.root()
         );
-        assert_eq!(layout.root(), folder.join("data"));
+        assert!(
+            crate::testutil::sama_path(layout.root(), &folder.join("data")),
+            "root {:?} harus menunjuk {:?}",
+            layout.root(),
+            folder.join("data")
+        );
     }
 }

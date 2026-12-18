@@ -8,16 +8,16 @@ Tanggal: 17 Desember 2026.
 
 _Diperbarui 18 Desember 2026._
 
-Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **211 tes lulus**.
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **218 tes lulus**.
 
 | Bagian | Yang diuji |
 | --- | --- |
 | `paths` | susunan folder portable, pembuatan folder, path relatif |
-| `state` | simpan/muat `state.json`, penulisan atomik, cadangan, file rusak tidak ditimpa |
+| `state` | simpan/muat `state.json`, penulisan atomik, cadangan, file rusak tidak ditimpa, pemulihan dari `.bak` lalu `.bak2`, migrasi schema lama, TLD tidak sah jatuh ke `test` dengan catatan di banner |
 | `ports` | deteksi port terpakai, menunggu port bebas/aktif, parsing `netstat` Windows dan `ss` Linux |
 | `hosts` | blok terkelola: tambah, ganti, hapus, baris pengguna utuh, CRLF dipertahankan, cadangan |
 | `vhost` | nama situs divalidasi, vhost Apache dan Nginx, penyesuaian `httpd.conf` dan `nginx.conf`, pemindaian `www` |
-| `process` | start/stop nyata dengan proses sungguhan, start ganda ditolak, port bentrok ditolak dengan PID, proses mati sendiri terdeteksi |
+| `process` | start/stop nyata dengan proses sungguhan, start ganda ditolak, port bentrok ditolak dengan PID, proses mati sendiri terdeteksi, berkas PID hanya dibuang kalau prosesnya terbukti mati |
 | `procfile` | parsing `nama: perintah`, kutip, nama ganda |
 | `version` | perbandingan versi numerik (8.10 > 8.9), versi aktif |
 | `download` | ekstrak ZIP dan tar.gz, checksum benar/salah, menolak arsip dengan path berbahaya, menolak komponen tanpa checksum |

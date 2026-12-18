@@ -3,6 +3,7 @@
 //! Lapisan UI (Tauri) hanya memanggil fungsi di sini, supaya semua keputusan
 //! penting tetap berada di kode yang bisa dites.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -98,6 +99,21 @@ pub struct SyncReport {
     pub reload_skipped: Option<String>,
 }
 
+/// Catatan berkas pendukung nginx yang pernah disalin Larasan: hash sumber
+/// saat disalin, dan hash isi tujuan sesudah disalin. Dipakai untuk memutuskan
+/// boleh-tidaknya berkas tujuan ditimpa versi nginx yang baru (N-25).
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SupportLedger {
+    #[serde(default)]
+    files: BTreeMap<String, SupportEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct SupportEntry {
+    source_sha256: String,
+    copied_sha256: String,
+}
+
 pub struct Larasan {
     layout: Layout,
     state: State,
@@ -144,7 +160,10 @@ impl Larasan {
     }
 
     /// Mengganti state di memori, menyimpannya, lalu menyusun ulang spec.
-    pub fn restore_state(&mut self, state: State) -> Result<()> {
+    pub fn restore_state(&mut self, mut state: State) -> Result<()> {
+        // Cadangan restore bisa berasal dari versi Larasan yang lebih lama,
+        // jadi schema-nya dinaikkan dan TLD-nya diperiksa dulu.
+        state.upgrade()?;
         self.state = state;
         self.save()?;
         self.rebuild_specs();
@@ -904,6 +923,22 @@ impl Larasan {
         // dijalankan (port, web server, PHP sistem) yang perlu menghentikan
         // service. Mengganti tema tidak boleh mematikan Apache/PHP/MySQL.
         let previous = self.state.settings.clone();
+        let hosts_path_baru = settings
+            .hosts_path
+            .clone()
+            .unwrap_or_else(platform::default_hosts_path);
+        // B-21: kalau berkas hosts dipindah, blok Larasan di berkas lama
+        // dibersihkan lebih dulu. Tanpa ini entri domain tetap tertinggal di
+        // berkas hosts lama, dan pengguna melihat domain yang aplikasi ini
+        // tidak lagi kelola.
+        if hosts_path_baru != self.hosts_path {
+            hosts::sync_file(&self.hosts_path, &[]).map_err(|err| {
+                Error::config(format!(
+                    "the hosts file path was not changed: the Larasan block in {} could not be removed ({err})",
+                    self.hosts_path.display()
+                ))
+            })?;
+        }
         if settings_need_restart(&previous, &settings) {
             // Port bisa berubah di sini. Proses yang masih hidup memegang port
             // lama, jadi ia harus berhenti dulu; kalau tidak, konfigurasi baru
@@ -913,12 +948,7 @@ impl Larasan {
         }
 
         self.state.settings = settings;
-        self.hosts_path = self
-            .state
-            .settings
-            .hosts_path
-            .clone()
-            .unwrap_or_else(platform::default_hosts_path);
+        self.hosts_path = hosts_path_baru;
         // Konfigurasi ditulis lebih dulu. Kalau gagal, pengaturan lama
         // dikembalikan supaya tidak ada state tersimpan yang tidak cocok
         // dengan berkas konfigurasi di disk.
@@ -1257,8 +1287,14 @@ impl Larasan {
     }
 
     /// Menyalin berkas pendukung nginx dari paket ke etc/nginx. Berkas yang
-    /// sudah ada tidak ditimpa, supaya suntingan pengguna bertahan.
+    /// sudah ada tidak ditimpa sembarangan.
+    ///
+    /// N-25: hash berkas sumber dicatat. Berkas tujuan ditimpa hanya kalau
+    /// hash sumbernya berubah (misalnya setelah ganti versi nginx) DAN berkas
+    /// tujuan belum disunting pengguna. Suntingan pengguna selalu menang.
     fn copy_nginx_support_files(&self, dir: &std::path::Path) -> Result<()> {
+        let mut ledger = self.read_support_ledger();
+        let mut ledger_berubah = false;
         for name in [
             "mime.types",
             "fastcgi_params",
@@ -1267,22 +1303,121 @@ impl Larasan {
             "uwsgi_params",
         ] {
             let target = dir.join(name);
-            if target.exists() {
-                continue;
-            }
+            let wajib = name == "mime.types" || name == "fastcgi_params";
             let Some(source) = self.component_exe("nginx", &format!("conf/{name}")) else {
                 // N-26: mime.types dan fastcgi_params wajib ada; tanpa itu
                 // nginx gagal start dengan pesan yang jauh dari penyebabnya.
-                if name == "mime.types" || name == "fastcgi_params" {
+                // Berkas tujuan yang sudah ada tetap dipakai.
+                if wajib && !target.exists() {
                     return Err(Error::process(format!(
                         "the nginx package does not contain conf/{name}; reinstall the Nginx component"
                     )));
                 }
                 continue;
             };
-            std::fs::copy(&source, &target).map_err(|e| Error::io(&target, e))?;
+            let source_sha = crate::checksum::sha256_file(&source)?;
+            let target_sha = if target.exists() {
+                crate::checksum::sha256_file(&target).ok()
+            } else {
+                None
+            };
+            let catatan = ledger.files.get(name).cloned();
+
+            let salin = match (&target_sha, &catatan) {
+                // Belum ada berkas tujuan: salin.
+                (None, _) => true,
+                (Some(target_sha), Some(catatan)) => {
+                    if catatan.source_sha256 == source_sha {
+                        // Sumber tidak berubah sejak salinan terakhir: apa pun
+                        // yang ada di tujuan (termasuk suntingan pengguna)
+                        // dibiarkan.
+                        false
+                    } else {
+                        // Sumber berubah. Timpa hanya kalau tujuan masih persis
+                        // seperti yang kita salin.
+                        target_sha == &catatan.copied_sha256
+                    }
+                }
+                (Some(target_sha), None) => {
+                    // Berkas ada tetapi belum pernah dicatat. Kalau isinya sama
+                    // dengan paket aktif, ini salinan bersih: catat saja. Kalau
+                    // berbeda tetapi cocok dengan paket versi nginx lain yang
+                    // terpasang, ini sisa versi lama yang belum pernah dicatat
+                    // dan aman diperbarui. Selain itu dianggap suntingan
+                    // pengguna.
+                    if target_sha == &source_sha {
+                        ledger.files.insert(
+                            name.to_string(),
+                            SupportEntry {
+                                source_sha256: source_sha.clone(),
+                                copied_sha256: source_sha.clone(),
+                            },
+                        );
+                        ledger_berubah = true;
+                        false
+                    } else {
+                        self.nginx_support_cocok_versi_lain(name, target_sha)
+                    }
+                }
+            };
+
+            if salin {
+                std::fs::copy(&source, &target).map_err(|e| Error::io(&target, e))?;
+                ledger.files.insert(
+                    name.to_string(),
+                    SupportEntry {
+                        source_sha256: source_sha.clone(),
+                        copied_sha256: source_sha,
+                    },
+                );
+                ledger_berubah = true;
+            }
+        }
+        if ledger_berubah {
+            self.write_support_ledger(&ledger)?;
         }
         Ok(())
+    }
+
+    /// Apakah isi berkas pendukung ini sama dengan salinan paket dari versi
+    /// nginx lain yang terpasang. Dipakai untuk mengenali sisa salinan versi
+    /// lama, bukan suntingan pengguna.
+    fn nginx_support_cocok_versi_lain(&self, name: &str, sha: &str) -> bool {
+        let component = self.state.component("nginx");
+        component.versions.iter().any(|versi| {
+            let path = self
+                .layout
+                .component_version_dir("nginx", versi)
+                .join("conf")
+                .join(name);
+            crate::checksum::sha256_file(&path)
+                .map(|lain| lain == sha)
+                .unwrap_or(false)
+        })
+    }
+
+    fn support_ledger_path(&self) -> PathBuf {
+        self.layout.data().join("nginx-support.json")
+    }
+
+    fn read_support_ledger(&self) -> SupportLedger {
+        std::fs::read_to_string(self.support_ledger_path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_support_ledger(&self, ledger: &SupportLedger) -> Result<()> {
+        let path = self.support_ledger_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        let text = serde_json::to_string_pretty(ledger).map_err(|e| {
+            Error::config(format!(
+                "the nginx support ledger could not be written: {e}"
+            ))
+        })?;
+        crate::paths::write_atomic(&path, text.as_bytes())
     }
 
     pub fn php_ini_path(&self) -> PathBuf {
@@ -1656,7 +1791,10 @@ impl Larasan {
     }
 
     pub fn snapshot(&mut self) -> Snapshot {
-        let notes = self.rebuild_specs();
+        let mut notes = self.rebuild_specs();
+        // Catatan saat memuat berkas ikut tampil di banner: cadangan yang
+        // dipakai karena state.json rusak, atau TLD yang dijatuhkan ke "test".
+        notes.extend(self.state.load_notes.iter().cloned());
         let sites = self.sites().unwrap_or_default();
         Snapshot {
             root: self.layout.root().to_path_buf(),
@@ -1781,7 +1919,14 @@ mod tests {
         assert_eq!(report.sites[0].url, "http://blog.test");
 
         let snapshot = engine.snapshot();
-        assert_eq!(snapshot.root, dir.path());
+        // Path dibandingkan dalam bentuk kanonik: Windows bisa memberi awalan
+        // `\\?\` dan nama panjang di satu sisi, nama pendek 8.3 di sisi lain.
+        assert!(
+            crate::testutil::sama_path(&snapshot.root, dir.path()),
+            "root snapshot {:?} harus menunjuk {:?}",
+            snapshot.root,
+            dir.path()
+        );
         assert!(snapshot
             .notes
             .iter()
@@ -1810,7 +1955,14 @@ mod tests {
 
         let reopened = Larasan::open(Layout::new(dir.path())).expect("reopen");
         assert_eq!(reopened.settings().theme, "dark");
-        assert_eq!(reopened.settings().system_php_dir, Some(php_dir.clone()));
+        let tersimpan = reopened
+            .settings()
+            .system_php_dir
+            .expect("folder PHP sistem harus tersimpan");
+        assert!(
+            crate::testutil::sama_path(&tersimpan, &php_dir),
+            "path tersimpan {tersimpan:?} harus menunjuk {php_dir:?}"
+        );
 
         // Folder yang tidak berisi php-cgi.exe ditolak, bukan disimpan.
         let mut buruk = reopened.settings();
@@ -1819,6 +1971,120 @@ mod tests {
         buruk.system_php_dir = Some(kosong);
         let mut engine = Larasan::open(Layout::new(dir.path())).expect("buka lagi");
         assert!(engine.apply_settings(buruk).is_err());
+    }
+
+    #[test]
+    fn ganti_berkas_hosts_membersihkan_blok_di_berkas_lama() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
+        engine.sync_sites().expect("sync");
+
+        let lama = dir.path().join("hosts-uji");
+        let isi = std::fs::read_to_string(&lama).expect("berkas hosts lama");
+        assert!(
+            isi.contains(crate::hosts::BEGIN),
+            "prasyarat: blok Larasan ada di berkas hosts lama, isinya: {isi:?}"
+        );
+
+        let baru = dir.path().join("hosts-baru");
+        let mut settings = engine.settings();
+        settings.hosts_path = Some(baru.clone());
+        engine.apply_settings(settings).expect("apply");
+
+        // B-21: blok Larasan tidak boleh tertinggal di berkas hosts lama.
+        let isi = std::fs::read_to_string(&lama).expect("berkas hosts lama");
+        assert!(
+            !isi.contains(crate::hosts::BEGIN),
+            "blok Larasan harus dibersihkan dari berkas hosts lama, isinya: {isi:?}"
+        );
+        let isi = std::fs::read_to_string(&baru).expect("berkas hosts baru");
+        assert!(
+            isi.contains("blog.test"),
+            "berkas hosts baru harus berisi situs, isinya: {isi:?}"
+        );
+    }
+
+    /// Nginx palsu: dua berkas di folder versi, cukup untuk menyusun spec dan
+    /// menyalin berkas pendukung.
+    fn nginx_palsu(engine: &mut Larasan, versi: &str, mime: &str) {
+        let vdir = engine.layout().component_version_dir("nginx", versi);
+        std::fs::create_dir_all(vdir.join("conf")).expect("conf");
+        std::fs::write(vdir.join("nginx.exe"), "stub").expect("exe");
+        std::fs::write(
+            vdir.join("conf").join("nginx.conf"),
+            "http { include mime.types; }\n",
+        )
+        .expect("nginx.conf");
+        std::fs::write(vdir.join("conf").join("mime.types"), mime).expect("mime");
+        std::fs::write(
+            vdir.join("conf").join("fastcgi_params"),
+            format!("versi {versi}\n"),
+        )
+        .expect("fastcgi_params");
+        let component = engine
+            .state_mut()
+            .components
+            .entry("nginx".to_string())
+            .or_default();
+        if !component.versions.iter().any(|item| item == versi) {
+            component.versions.push(versi.to_string());
+        }
+        if component.active.is_none() {
+            component.active = Some(versi.to_string());
+        }
+    }
+
+    #[test]
+    fn berkas_pendukung_nginx_mengikuti_versi_tanpa_menimpa_suntingan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        engine.state_mut().settings.web_server = "nginx".to_string();
+
+        nginx_palsu(&mut engine, "1.27.0", "types { text/html html; }\n");
+        let _ = engine.snapshot();
+        let target = engine.layout().etc().join("nginx").join("mime.types");
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("mime.types"),
+            "types { text/html html; }\n"
+        );
+        assert!(
+            engine.layout().data().join("nginx-support.json").exists(),
+            "hash berkas pendukung harus dicatat"
+        );
+
+        // Versi baru membawa mime.types lain: berkas pendukung ikut berganti.
+        nginx_palsu(
+            &mut engine,
+            "1.29.0",
+            "types { text/html html; application/wasm wasm; }\n",
+        );
+        engine
+            .switch_version("nginx", "1.29.0")
+            .expect("ganti versi");
+        let _ = engine.snapshot();
+        let isi = std::fs::read_to_string(&target).expect("mime.types");
+        assert!(
+            isi.contains("application/wasm"),
+            "berkas pendukung harus ikut versi baru, isinya: {isi:?}"
+        );
+
+        // Suntingan pengguna bertahan walau versi berikutnya dipasang.
+        std::fs::write(&target, "types { suntingan pengguna; }\n").expect("sunting");
+        nginx_palsu(
+            &mut engine,
+            "1.31.0",
+            "types { text/html html; application/wasm wasm; image/avif avif; }\n",
+        );
+        engine
+            .switch_version("nginx", "1.31.0")
+            .expect("ganti versi");
+        let _ = engine.snapshot();
+        let isi = std::fs::read_to_string(&target).expect("mime.types");
+        assert_eq!(
+            isi, "types { suntingan pengguna; }\n",
+            "suntingan pengguna tidak boleh ditimpa"
+        );
     }
 
     #[test]
