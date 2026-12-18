@@ -289,7 +289,7 @@ async fn fetch_and_download(app: &AppHandle) -> Result<(), String> {
                     if total.is_some() {
                         inner.progress.total = total;
                     }
-                }
+                };
             },
             || {},
         )
@@ -324,10 +324,11 @@ pub fn install_on_exit(app: &AppHandle) {
     }
     let pending = {
         let state = app.state::<UpdateState>();
-        match state.0.lock() {
+        let taken = match state.0.lock() {
             Ok(mut inner) => inner.pending.take(),
             Err(_) => None,
-        }
+        };
+        taken
     };
     if let Some(pending) = pending {
         if let Err(err) = pending.update.install(&pending.bytes) {
