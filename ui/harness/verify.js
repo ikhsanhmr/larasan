@@ -517,13 +517,13 @@ const openPath = async (doc, labels) => {
     await wait(120);
     const tombolRestore = [...ukuranDoc.querySelectorAll("#panel-body .link-btn")]
       .find((b) => b.textContent === "Restore...");
-    const catatan = [...ukuranDoc.querySelectorAll("#panel-body .setup-state")]
+    const catatan = [...ukuranDoc.querySelectorAll("#panel-body .panel-note")]
       .map((n) => n.textContent).join(" | ");
     ok("Database: berkas kosong mematikan Restore dengan alasan yang terbaca",
       !!tombolRestore && tombolRestore.disabled && /empty or missing/i.test(tombolRestore.title || ""),
       tombolRestore ? tombolRestore.disabled + " " + tombolRestore.title : "tombol tidak ada");
-    ok("Database: berkas kosong disebut di keterangan target",
-      /empty or missing/i.test(catatan), catatan.slice(0, 120));
+    ok("Database: berkas kosong disebut di catatan panel",
+      /empty or missing/i.test(catatan), catatan.slice(0, 140));
   }
   ukuranFrame.remove();
 

@@ -3179,6 +3179,9 @@ function openDatabase(): void {
         })();
       });
       actions.appendChild(restore);
+      const peringatan = document.createElement("p");
+      peringatan.className = "panel-note";
+      peringatan.setAttribute("role", "status");
       // Berkas kosong atau hilang tidak bisa dipulihkan: tombolnya dimatikan
       // dengan alasan yang terbaca, bukan dibiarkan gagal sesudah diklik.
       const describe = (): void => {
@@ -3188,14 +3191,19 @@ function openDatabase(): void {
         restore.title = kosong
           ? `${entry.file} is empty or missing, so there is nothing to restore from it.`
           : "";
-        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})${
-          kosong ? " · the file is empty or missing" : ""
-        }`;
+        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
+        // Peringatan berkas kosong/hilang ditaruh di barisnya sendiri: kalau
+        // ditempel di keterangan target, baris itu melar dan tombol Restore
+        // terpotong di jendela sempit.
+        peringatan.textContent = kosong
+          ? `${entry.file} is empty or missing, so there is nothing to restore from it.`
+          : "";
+        peringatan.classList.toggle("hidden", !kosong);
       };
       select.addEventListener("change", describe);
       describe();
       row.append(select, target, actions);
-      list.appendChild(row);
+      list.append(row, peringatan);
     };
 
     void load();
