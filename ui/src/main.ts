@@ -396,6 +396,25 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
+// Ukuran berkas apa adanya. `megabytes` membulatkan ke MB, jadi berkas 512
+// byte tampil sebagai "0.0 MB" dan berkas kosong tidak bisa dibedakan dari
+// berkas yang hilang. Daftar backup memakai ini karena backup kecil itu biasa.
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 bytes";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} ${Math.round(bytes) === 1 ? "byte" : "bytes"}`;
+  }
+  if (bytes < 1048576) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  if (bytes < 1073741824) {
+    return `${(bytes / 1048576).toFixed(1)} MB`;
+  }
+  return `${(bytes / 1073741824).toFixed(1)} GB`;
+}
+
 // Waktu ubah berkas situs, pendek dan tetap terbaca: 15 Nov 2023, 05:13.
 function shortTime(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString("en-GB", {
@@ -3301,13 +3320,6 @@ function engineLabel(engine: string): string {
 
 // Waktu dibuat dari manifest backup (detik Unix). Nilai yang tidak masuk akal
 // ditampilkan sebagai "unknown time", bukan tanggal 1970.
-// Backup yang berkasnya sudah tidak ada tetap terdaftar di manifest dengan
-// byte_size 0 (backend tidak lagi menyembunyikannya). Entri seperti itu tidak
-// bisa dipulihkan, jadi tombolnya dimatikan dan barisnya diberi keterangan.
-function isMissingBackup(entry: BackupEntry): boolean {
-  return !(typeof entry.byte_size === "number" && entry.byte_size > 0);
-}
-
 function backupTime(createdAt: number): string {
   if (!Number.isFinite(createdAt) || createdAt <= 0) {
     return "unknown time";
@@ -3494,12 +3506,10 @@ function openDatabase(): void {
       for (const entry of sorted) {
         const option = document.createElement("option");
         option.value = entry.file;
-        const missing = isMissingBackup(entry);
-        const size = missing
-          ? " · file not found"
-          : typeof entry.byte_size === "number" && entry.byte_size > 0
-            ? ` · ${megabytes(entry.byte_size)}`
-            : "";
+        // Ukuran selalu ditampilkan kalau backend mengirimnya, termasuk
+        // "0 bytes": berkas kosong atau hilang harus terlihat apa adanya,
+        // bukan disembunyikan seperti berkas normal.
+        const size = typeof entry.byte_size === "number" ? ` · ${formatBytes(entry.byte_size)}` : "";
         option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}${size}`;
         select.appendChild(option);
       }
@@ -3507,29 +3517,15 @@ function openDatabase(): void {
       target.className = "setup-state";
       const current = (): BackupEntry =>
         sorted.find((entry) => entry.file === select.value) ?? sorted[0];
-      const describe = (): void => {
-        const entry = current();
-        const base = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
-        if (isMissingBackup(entry)) {
-          // Berkasnya sudah tidak ada: restore dimatikan dan barisnya
-          // mengatakan kenapa, bukan membiarkan tombol gagal saat ditekan.
-          target.textContent = `${base} · the backup file is not in data/backups any more`;
-          restore.disabled = true;
-          restore.title = `${entry.file} is not in data/backups, so there is nothing to restore from.`;
-        } else {
-          target.textContent = base;
-          restore.disabled = false;
-          restore.title = `Restore ${entry.database} from ${entry.file}`;
-        }
-      };
-      select.addEventListener("change", describe);
+      // describe() mematikan tombol Restore dan mengisi peringatan, jadi ia
+      // baru dipasang dan dipanggil setelah keduanya dibuat di bawah.
 
       const actions = document.createElement("span");
       actions.className = "setup-actions";
       const restore = actionButton("Restore...", () => {
         void (async () => {
           const entry = current();
-          if (isMissingBackup(entry)) {
+          if (!(typeof entry.byte_size === "number" && entry.byte_size > 0)) {
             return;
           }
           const answer = await askForm(
@@ -3579,11 +3575,32 @@ function openDatabase(): void {
         })();
       });
       actions.appendChild(restore);
-      // Baru setelah tombol Restore ada: describe() mematikan tombol itu saat
-      // berkas backup-nya sudah tidak ada.
+      const peringatan = document.createElement("p");
+      peringatan.className = "panel-note";
+      peringatan.setAttribute("role", "status");
+      // Berkas kosong atau hilang tidak bisa dipulihkan: tombolnya dimatikan
+      // dengan alasan yang terbaca, bukan dibiarkan gagal sesudah diklik.
+      // Dipasang sesudah `restore` ada, karena describe() menyentuhnya.
+      const describe = (): void => {
+        const entry = current();
+        const kosong = !(typeof entry.byte_size === "number" && entry.byte_size > 0);
+        restore.disabled = kosong;
+        restore.title = kosong
+          ? `${entry.file} is empty or missing, so there is nothing to restore from it.`
+          : "";
+        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
+        // Peringatan berkas kosong/hilang ditaruh di barisnya sendiri: kalau
+        // ditempel di keterangan target, baris itu melar dan tombol Restore
+        // terpotong di jendela sempit.
+        peringatan.textContent = kosong
+          ? `${entry.file} is empty or missing, so there is nothing to restore from it.`
+          : "";
+        peringatan.classList.toggle("hidden", !kosong);
+      };
+      select.addEventListener("change", describe);
       describe();
       row.append(select, target, actions);
-      list.appendChild(row);
+      list.append(row, peringatan);
     };
 
     void load();

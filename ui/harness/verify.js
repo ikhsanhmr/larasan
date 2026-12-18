@@ -499,8 +499,35 @@ const openPath = async (doc, labels) => {
       restoreBanner.includes("Restored blog from mysql-blog-1700000100.sql.") && restoreBanner.includes("saved in"),
       restoreBanner);
   }
-  document.getElementById("panel-close").click();
-  await wait(150);
+  // Ukuran backup: berkas kecil dan kosong harus terbaca apa adanya.
+  const ukuranFrame = await frame("banyak=1");
+  const ukuranDoc = ukuranFrame.contentWindow.document;
+  await openPath(ukuranDoc, ["Tools", "Database..."]);
+  await wait(500);
+  const backupSelect = ukuranDoc.querySelector("#panel-body select");
+  const opsi = backupSelect ? [...backupSelect.options].map((o) => o.textContent) : [];
+  const kecil = opsi.find((teks) => teks.includes("mysql-kecil-1700000150.sql")) || "";
+  const kosong = opsi.find((teks) => teks.includes("mysql-kosong-1700000050.sql")) || "";
+  const besar = opsi.find((teks) => teks.includes("mysql-blog-1700000100.sql")) || "";
+  ok("Database: ukuran backup kecil tampil dalam byte, bukan 0.0 MB",
+    kecil.includes("512 bytes") && !kecil.includes("0.0 MB"), kecil);
+  ok("Database: backup besar tetap tampil dalam MB", besar.includes("2.0 MB"), besar);
+  ok("Database: backup kosong tampil 0 bytes", kosong.includes("0 bytes"), kosong);
+  if (backupSelect) {
+    backupSelect.value = "mysql-kosong-1700000050.sql";
+    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(120);
+    const tombolRestore = [...ukuranDoc.querySelectorAll("#panel-body .link-btn")]
+      .find((b) => b.textContent === "Restore...");
+    const catatan = [...ukuranDoc.querySelectorAll("#panel-body .panel-note")]
+      .map((n) => n.textContent).join(" | ");
+    ok("Database: berkas kosong mematikan Restore dengan alasan yang terbaca",
+      !!tombolRestore && tombolRestore.disabled && /empty or missing/i.test(tombolRestore.title || ""),
+      tombolRestore ? tombolRestore.disabled + " " + tombolRestore.title : "tombol tidak ada");
+    ok("Database: berkas kosong disebut di catatan panel",
+      /empty or missing/i.test(catatan), catatan.slice(0, 140));
+  }
+  ukuranFrame.remove();
 
   const restoreFailFrame = await frame("restorefail=1");
   const rfDoc = restoreFailFrame.contentWindow.document;
@@ -1328,25 +1355,26 @@ const openPath = async (doc, labels) => {
   const backupOptions = [...sqlDoc.querySelectorAll("#panel-body select option")].map((o) => o.textContent);
   const missingOption = backupOptions.find((text) => text.includes("mysql-blog-1699990000.sql"));
   ok("backup: entri yang berkasnya hilang tetap terdaftar dan diberi keterangan",
-    !!missingOption && missingOption.includes("file not found") &&
+    !!missingOption && missingOption.includes("0 bytes") &&
       backupOptions.some((text) => text.includes("2.0 MB")),
     backupOptions.join(" | "));
-  const backupSelect = sqlDoc.querySelector("#panel-body select");
+  const backupPick = sqlDoc.querySelector("#panel-body select");
   const backupRestore = [...sqlDoc.querySelectorAll("#panel-body .setup-actions button")]
     .find((b) => b.textContent === "Restore...");
-  if (backupSelect && missingOption) {
-    backupSelect.value = "mysql-blog-1699990000.sql";
-    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  if (backupPick && missingOption) {
+    backupPick.value = "mysql-blog-1699990000.sql";
+    backupPick.dispatchEvent(new Event("change", { bubbles: true }));
     await wait(250);
   }
-  const missingState = sqlDoc.querySelector("#panel-body .setup-state").textContent;
+  const missingState = [...sqlDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((n) => n.textContent).join(" | ");
   ok("backup: memilih entri yang hilang mematikan Restore dan menjelaskan sebabnya",
     !!backupRestore && backupRestore.disabled === true &&
-      missingState.includes("not in data/backups"),
+      /empty or missing/i.test(missingState),
     (backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol") + " / " + missingState);
-  if (backupSelect) {
-    backupSelect.value = "mysql-blog-1700000100.sql";
-    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  if (backupPick) {
+    backupPick.value = "mysql-blog-1700000100.sql";
+    backupPick.dispatchEvent(new Event("change", { bubbles: true }));
     await wait(250);
   }
   ok("backup: entri yang berkasnya ada tetap bisa dipulihkan",
