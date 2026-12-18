@@ -4,6 +4,16 @@ Dokumen ini sengaja membedakan tiga hal: yang sudah teruji, yang sudah ditulis t
 
 Tanggal: 17 Desember 2026.
 
+## Repair mengganti seluruh folder versi
+
+Repair memasang komponen ke folder sementara, memeriksa hasilnya, lalu menukar
+folder versi lama dengan yang baru. Artinya seluruh isi folder versi itu
+diganti: modul `.so` yang Anda tambahkan sendiri, atau berkas konfigurasi yang
+Anda sunting di dalam folder versi, ikut hilang. Suntingan yang ingin dipertahankan
+taruh di luar folder versi (`etc/`, `www/`, `data/`), yang tidak disentuh repair.
+Kalau repair gagal, folder lama tetap utuh (atau dipulihkan dari cadangan sisa
+penukaran yang terputus).
+
 ## Sudah teruji (dijalankan di Linux)
 
 _Diperbarui 18 Desember 2026._
