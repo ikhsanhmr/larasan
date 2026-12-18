@@ -1478,6 +1478,87 @@ const openPath = async (doc, labels) => {
     healthyRow ? "blog tanpa lencana" : "baris blog tidak ada");
   if (masalahFrame) { masalahFrame.remove(); }
 
+  // ---- layar galat fatal: tombol pemulihan ditentukan backend ----
+  // Snapshot selalu gagal (fail=1). Tombol "Start with default settings" hanya
+  // boleh muncul kalau backend mengatakan pemulihan mungkin; teks galat tidak
+  // lagi dipakai sebagai penentu, karena state dari versi Larasan yang lebih
+  // baru juga menyebut "schema" dan justru ditolak backend.
+  const defaultsFrame = await frame("fail=1&defaults=1");
+  const dDoc = defaultsFrame.contentWindow.document;
+  await wait(500);
+  const dButtons = [...dDoc.querySelectorAll("#dashboard-error .dash-error-actions button")]
+    .map((node) => node.textContent);
+  ok("layar galat: tombol pemulihan muncul saat backend mengizinkan",
+    dButtons.includes("Start with default settings"), dButtons.join(","));
+  ok("layar galat: Try again dan Open data folder tetap ada di sebelahnya",
+    dButtons.includes("Try again") && dButtons.includes("Open data folder"), dButtons.join(","));
+  const izinCalls = defaultsFrame.contentWindow.__CALLS__
+    .filter((call) => call.cmd === "can_start_with_defaults").length;
+  ok("layar galat: izin pemulihan ditanyakan ke backend, bukan ditebak dari teks galat",
+    izinCalls === 1, "can_start_with_defaults dipanggil " + izinCalls + " kali");
+  const startButton = [...dDoc.querySelectorAll("#dashboard-error button")]
+    .find((node) => node.textContent === "Start with default settings");
+  if (startButton) {
+    startButton.click();
+    await wait(500);
+  }
+  const defaultsRun = defaultsFrame.contentWindow.__CALLS__
+    .filter((call) => call.cmd === "start_with_defaults").pop();
+  ok("layar galat: tombol pemulihan memanggil start_with_defaults",
+    !!defaultsRun, JSON.stringify(defaultsRun ? defaultsRun.args : null));
+  defaultsFrame.remove();
+
+  // Backend menolak pemulihan: tombolnya tidak ditawarkan sama sekali.
+  const noDefaultsFrame = await frame("fail=1");
+  const ndDoc = noDefaultsFrame.contentWindow.document;
+  await wait(500);
+  const ndButtons = [...ndDoc.querySelectorAll("#dashboard-error .dash-error-actions button")]
+    .map((node) => node.textContent);
+  ok("layar galat: backend yang menolak pemulihan tidak menampilkan tombolnya",
+    ndButtons.includes("Try again") && !ndButtons.includes("Start with default settings"),
+    ndButtons.join(","));
+  noDefaultsFrame.remove();
+
+  // Build lama tanpa perintah itu: tidak ada tombol, dan tidak ada galat yang
+  // bocor ke pengguna.
+  const noCmdFrame = await frame("fail=1&defaultsmissing=1");
+  const ncDoc = noCmdFrame.contentWindow.document;
+  await wait(500);
+  const ncButtons = [...ncDoc.querySelectorAll("#dashboard-error .dash-error-actions button")]
+    .map((node) => node.textContent);
+  const ncBanner = ncDoc.getElementById("banner");
+  ok("layar galat: perintah yang tidak ada di build lama tidak menampilkan tombol atau galat",
+    !ncButtons.includes("Start with default settings") && ncBanner.hidden && ncBanner.textContent.trim() === "",
+    ncButtons.join(",") + " / banner: " + (ncBanner.hidden ? "tersembunyi" : ncBanner.textContent.slice(0, 60)));
+  noCmdFrame.remove();
+
+  // Gagal membuka folder log: alasannya tetap sampai ke pengguna lewat banner.
+  const openFailFrame = await frame("openpathfail=1");
+  const ofDoc = openFailFrame.contentWindow.document;
+  const ofName = ofDoc.querySelector("#site-list .site-name");
+  if (ofName) {
+    ofName.click();
+    await wait(600);
+  }
+  const ofComposer = [...ofDoc.querySelectorAll("#panel-body .composer-actions .link-btn")]
+    .find((node) => node.textContent === "Composer install");
+  if (ofComposer) {
+    ofComposer.click();
+    await wait(500);
+  }
+  const ofLogs = ofDoc.querySelector("#panel-body .composer-status .composer-log");
+  if (ofLogs) {
+    ofLogs.click();
+    await wait(400);
+  }
+  const ofBanner = ofDoc.getElementById("banner");
+  ok("composer: folder log yang tidak bisa dibuka menampilkan alasannya",
+    ofBanner.className.includes("banner--error") &&
+      ofBanner.textContent.includes("could not open") &&
+      ofBanner.textContent.includes("access is denied"),
+    ofBanner.textContent.slice(0, 90));
+  openFailFrame.remove();
+
   // Pemeriksaan penutup: selalu yang terakhir. Kalau proses berhenti di
   // tengah, pemeriksaan ini tidak terdaftar dan jumlah hasil tidak lagi sama
   // dengan patokan, jadi pemotongan tidak bisa lolos sebagai hasil yang lebih

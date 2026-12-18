@@ -1992,7 +1992,12 @@ function openSiteDetail(name: string): void {
             openLogs.textContent = "Open logs folder";
             openLogs.title = `Open the folder that holds ${report.log_path}`;
             openLogs.addEventListener("click", () => {
-              void call("open_path", { kind: "logs" }).catch(() => undefined);
+              // call() sudah menampilkan alasan penolakan di banner; catch ini
+              // hanya meredam rejection supaya tidak muncul sebagai galat tak
+              // tertangani. Tidak ada pesan yang disembunyikan.
+              void call("open_path", { kind: "logs" }).catch(() => {
+                /* call() already showed the reason in the banner */
+              });
             });
             composerStatus.appendChild(document.createTextNode(" "));
             composerStatus.appendChild(openLogs);
@@ -3958,7 +3963,23 @@ function renderFatalError(message: string): void {
   actions.append(retry, open);
   // Berkas state yang rusak tidak boleh mengunci aplikasi: tawarkan membuka
   // dengan pengaturan bawaan, yang mengganti nama berkas lama lebih dulu.
-  if (/corrupt|schema/i.test(message)) {
+  //
+  // Yang berhak memutuskan adalah backend, bukan teks galatnya: kata "schema"
+  // juga muncul untuk state yang ditulis Larasan versi lebih baru, dan untuk
+  // keadaan itu pemulihan justru ditolak. Pemeriksaannya memakai invoke
+  // langsung, bukan call(): layar ini baru saja membersihkan banner, dan
+  // perintah yang tidak ada di build lama bukan urusan pengguna, jadi tombolnya
+  // cukup tidak ditawarkan.
+  void (async () => {
+    let boleh = false;
+    try {
+      boleh = (await invoke<boolean>("can_start_with_defaults")) === true;
+    } catch {
+      boleh = false;
+    }
+    if (!boleh || !box.contains(actions)) {
+      return;
+    }
     const defaults = document.createElement("button");
     defaults.textContent = "Start with default settings";
     defaults.addEventListener("click", () => {
@@ -3971,7 +3992,7 @@ function renderFatalError(message: string): void {
         });
     });
     actions.append(defaults);
-  }
+  })();
   const details = document.createElement("details");
   const summary = document.createElement("summary");
   summary.textContent = "Technical details";

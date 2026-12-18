@@ -41,6 +41,9 @@
 //   noprocfile=1           list_site_services mengembalikan daftar kosong
 //   procfail=1             start_site_service melaporkan kegagalan
 //   stopprofilefail=1      stop_profile menolak
+//   defaults=1             can_start_with_defaults mengizinkan pemulihan
+//   defaultsmissing=1      perintah can_start_with_defaults tidak ada di backend
+//   openpathfail=1         open_path menolak (folder tidak bisa dibuka)
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -353,6 +356,17 @@
       if (cmd === "save_settings") {
         if (SAVEAPPLY) SAVED = JSON.parse(JSON.stringify(args.settings));
         if (PARAMS.get("settingsfail") === "1") throw "invalid args `settings` for command `save_settings`: invalid value: integer `70000`, expected u16";
+        return null;
+      }
+      if (cmd === "can_start_with_defaults") {
+        if (PARAMS.get("defaultsmissing") === "1") throw "command can_start_with_defaults not found";
+        return PARAMS.get("defaults") === "1";
+      }
+      if (cmd === "start_with_defaults") {
+        return JSON.parse(JSON.stringify(SNAPSHOT));
+      }
+      if (cmd === "open_path") {
+        if (PARAMS.get("openpathfail") === "1") throw "could not open C:\\larasan\\logs: access is denied";
         return null;
       }
       return null;
