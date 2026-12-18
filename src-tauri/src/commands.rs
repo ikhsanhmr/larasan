@@ -445,6 +445,27 @@ pub async fn clean_postgres_remnants(
     state.with(|core| Ok(larasan_core::cleanup::bersihkan(core.layout())))
 }
 
+/// Daftar cadangan `postgres-*.sql` yang tersisa di `data/backups`. Berkasnya
+/// data pengguna, jadi hanya ditampilkan supaya pengguna bisa menghapusnya
+/// sendiri; tidak pernah ditawarkan untuk Restore.
+#[tauri::command]
+pub async fn postgres_backups(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::cleanup::PostgresBackup>, String> {
+    state.with(|core| Ok(larasan_core::cleanup::cadangan_postgres(core.layout())))
+}
+
+/// Menghapus satu cadangan PostgreSQL lama yang dipilih pengguna.
+#[tauri::command]
+pub async fn delete_postgres_backup(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.with(|core| {
+        larasan_core::cleanup::hapus_cadangan_postgres(core.layout(), &name).map_err(error_text)
+    })
+}
+
 #[tauri::command]
 pub async fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| {

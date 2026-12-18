@@ -79,6 +79,15 @@ type CleanupReport = {
   message: string;
 };
 
+// Satu cadangan postgres-*.sql lama di data/backups. Data pengguna: hanya
+// ditampilkan dan bisa dihapus satu per satu, tidak pernah ditawarkan untuk
+// Restore.
+type PostgresBackup = {
+  file: string;
+  bytes: number;
+  modified: number;
+};
+
 // Bentuk SyncReport dari engine. reload_skipped baru dikirim engine versi
 // berikutnya; kalau tidak ada, diperlakukan null (tidak ditebak dari snapshot).
 type SyncReport = {
@@ -1291,7 +1300,7 @@ function openSettings(): void {
     const sisaNote = document.createElement("p");
     sisaNote.className = "panel-note";
     sisaNote.textContent =
-      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
+      "Larasan tidak lagi memakai PostgreSQL. Tombol ini menghapus data/postgres, bin/postgres, dan data/secrets/postgres-*.txt kalau masih ada, dan tidak bisa dibatalkan.";
     const sisaRow = document.createElement("div");
     sisaRow.className = "setup-row";
     const sisaStatus = document.createElement("span");
@@ -1315,7 +1324,92 @@ function openSettings(): void {
       })();
     });
     sisaRow.append(sisaButton, sisaStatus);
-    careSection.append(sisaHeading, sisaNote, sisaRow);
+
+    // Cadangan PostgreSQL lama: data pengguna, jadi tidak ikut dihapus.
+    // Daftarnya di sini supaya pengguna bisa membebaskan ruang tanpa membuka
+    // Explorer, dan tidak ada berkas yang hilang tanpa dia tahu.
+    const backupHeading = document.createElement("h3");
+    backupHeading.className = "help-heading";
+    backupHeading.textContent = "Cadangan PostgreSQL lama";
+    const backupNote = document.createElement("p");
+    backupNote.className = "panel-note";
+    backupNote.textContent =
+      "Berkas postgres-*.sql di data/backups tidak dihapus otomatis karena itu data Anda, dan Larasan tidak menawarkannya untuk Restore. Hapus di sini kalau ruang disknya dibutuhkan.";
+    const backupStatus = document.createElement("p");
+    backupStatus.className = "panel-note";
+    backupStatus.setAttribute("role", "status");
+    const backupList = document.createElement("div");
+    backupList.className = "setup-list";
+    careSection.append(
+      sisaHeading,
+      sisaNote,
+      sisaRow,
+      backupHeading,
+      backupNote,
+      backupStatus,
+      backupList,
+    );
+
+    const renderBackups = async (): Promise<void> => {
+      backupList.innerHTML = "";
+      let daftar: PostgresBackup[];
+      try {
+        daftar = await call<PostgresBackup[]>("postgres_backups");
+      } catch {
+        backupStatus.textContent = "Daftar cadangan PostgreSQL tidak bisa dibaca.";
+        return;
+      }
+      if (daftar.length === 0) {
+        backupStatus.textContent = "Tidak ada cadangan postgres-*.sql di data/backups.";
+        return;
+      }
+      const total = daftar.reduce((jumlah, item) => jumlah + item.bytes, 0);
+      backupStatus.textContent = `${daftar.length} berkas, total ${formatSize(total)}.`;
+      for (const item of daftar) {
+        const row = document.createElement("div");
+        row.className = "setup-row";
+        const label = document.createElement("span");
+        label.className = "setup-state";
+        label.textContent = `${item.file} · ${formatSize(item.bytes)} · ${backupTime(item.modified)}`;
+        const hapus = actionButton("Hapus", () => {
+          void (async () => {
+            const jawab = await askForm(
+              "Hapus cadangan PostgreSQL",
+              [
+                {
+                  key: "file",
+                  label: `Ketik ${item.file} untuk konfirmasi`,
+                  hint: `Berkas ${item.file} (${formatSize(item.bytes)}) akan dihapus dari data/backups dan tidak bisa dikembalikan.`,
+                  validate: (raw) =>
+                    raw.trim() === item.file
+                      ? null
+                      : `Ketik ${item.file} persis untuk konfirmasi.`,
+                },
+              ],
+              "Hapus",
+            );
+            if (jawab === null) {
+              return;
+            }
+            hapus.disabled = true;
+            try {
+              await call("delete_postgres_backup", { name: item.file });
+              banner(
+                `Cadangan ${item.file} dihapus: ${formatSize(item.bytes)} dibebaskan.`,
+                "success",
+              );
+              await renderBackups();
+            } catch {
+              // call() sudah menampilkan galatnya di banner.
+              hapus.disabled = false;
+            }
+          })();
+        });
+        row.append(label, hapus);
+        backupList.appendChild(row);
+      }
+    };
+    void renderBackups();
 
     const actions = document.createElement("div");
     actions.className = "panel-actions full settings-footer";
@@ -2934,6 +3028,22 @@ function engineLabel(engine: string): string {
     return "MariaDB";
   }
   return engine;
+}
+
+// Ukuran berkas dalam satuan yang enak dibaca. Nilai yang tidak masuk akal
+// dikatakan apa adanya, bukan ditampilkan sebagai angka negatif.
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return "ukuran tidak diketahui";
+  }
+  if (bytes < 1024) {
+    return `${bytes} byte`;
+  }
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    return `${kb.toFixed(1)} KB`;
+  }
+  return `${(kb / 1024).toFixed(1)} MB`;
 }
 
 // Waktu dibuat dari manifest backup (detik Unix). Nilai yang tidak masuk akal

@@ -337,6 +337,31 @@ impl State {
             ));
             self.settings.tld = "test".to_string();
         }
+        self.rapikan_profil();
+    }
+
+    /// Membuang layanan yang komponennya sudah tidak ada di katalog dari setiap
+    /// profil tersimpan, dan menyegarkan deskripsi profil bawaan yang namanya
+    /// sama dengan profil bawaan sekarang.
+    ///
+    /// Ini yang membuat pengguna lama tidak lagi melihat "PostgreSQL" di panel
+    /// Profiles setelah PostgreSQL dihapus: profilnya tersimpan di state.json,
+    /// dan tanpa langkah ini isinya tidak pernah disegarkan. Profil buatan
+    /// pengguna tidak diubah selain pembuangan layanan yang memang tidak ada
+    /// komponennya.
+    fn rapikan_profil(&mut self) {
+        let deskripsi_bawaan: BTreeMap<String, String> = default_profiles()
+            .into_iter()
+            .map(|profil| (profil.name, profil.description))
+            .collect();
+        for profil in self.profiles.values_mut() {
+            profil
+                .services
+                .retain(|id| crate::profiles::layanan_punya_komponen(id));
+            if let Some(deskripsi) = deskripsi_bawaan.get(&profil.name) {
+                profil.description = deskripsi.clone();
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -680,6 +705,72 @@ mod tests {
             !isi.contains("postgres_port"),
             "state baru tidak boleh lagi memuat postgres_port: {isi}"
         );
+    }
+
+    #[test]
+    fn profil_lama_tanpa_komponen_dibersihkan_saat_dimuat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        // Profil tersimpan dari versi yang masih mengelola PostgreSQL, plus
+        // satu profil buatan pengguna.
+        let lama = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "settings": { "tld": "test" },
+            "components": {},
+            "sites": {},
+            "profiles": {
+                "Web modern": {
+                    "name": "Web modern",
+                    "description": "Nginx, PHP, PostgreSQL",
+                    "services": ["nginx", "php", "postgres"],
+                    "web_server": "nginx",
+                    "php_version": "8.3.14"
+                },
+                "Produksi": {
+                    "name": "Produksi",
+                    "description": "Profil saya sendiri",
+                    "services": ["php", "postgres", "apache"]
+                }
+            },
+            "desired_running": {}
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&lama).unwrap()).expect("tulis");
+
+        let loaded = State::load(&path).expect("state lama harus tetap terbuka");
+        let modern = loaded.profiles.get("Web modern").expect("Web modern");
+        assert_eq!(
+            modern.services,
+            vec!["nginx".to_string(), "php".to_string()],
+            "layanan tanpa komponen harus dibuang dari profil"
+        );
+        assert_eq!(
+            modern.description, "Nginx, PHP",
+            "deskripsi profil bawaan harus ikut disegarkan"
+        );
+        let sendiri = loaded.profiles.get("Produksi").expect("Produksi");
+        assert_eq!(
+            sendiri.services,
+            vec!["php".to_string(), "apache".to_string()],
+            "profil buatan pengguna hanya kehilangan layanan yang tidak ada"
+        );
+        assert_eq!(
+            sendiri.description, "Profil saya sendiri",
+            "deskripsi profil buatan pengguna tidak diubah"
+        );
+        for profil in loaded.profiles.values() {
+            for layanan in &profil.services {
+                assert!(
+                    crate::profiles::layanan_punya_komponen(layanan),
+                    "profil {} masih memuat layanan tanpa komponen: {layanan}",
+                    profil.name
+                );
+            }
+            assert!(
+                !profil.description.contains("PostgreSQL"),
+                "deskripsi profil {} masih menyebut PostgreSQL",
+                profil.name
+            );
+        }
     }
 
     #[test]
