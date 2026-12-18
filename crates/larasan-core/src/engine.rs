@@ -1967,7 +1967,7 @@ mod tests {
     #[test]
     fn ganti_port_dengan_apache_terpasang_menyimpan_state_dan_konfigurasi() {
         // N-15: penanda yang diperiksa harus sama dengan yang ditulis vhost.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         let version_dir = engine.layout().component_version_dir("apache", "2.4.72");
         std::fs::create_dir_all(version_dir.join("bin")).expect("bin");
@@ -2010,7 +2010,7 @@ mod tests {
 
     #[test]
     fn snapshot_memuat_service_dan_situs() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
         let report = engine.sync_sites().expect("sync");
@@ -2035,12 +2035,12 @@ mod tests {
 
     #[test]
     fn tema_dan_php_sistem_tersimpan_setelah_dibuka_ulang() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         // Folder PHP sistem harus benar-benar berisi php.exe dan php-cgi.exe,
         // dan harus di luar folder Larasan; nilai yang tidak bisa dipakai
         // sekarang ditolak saat menyimpan.
-        let luar = tempfile::tempdir().expect("tempdir php");
+        let luar = crate::testutil::tempdir_aman();
         let php_dir = luar.path().join("php83");
         std::fs::create_dir_all(&php_dir).expect("folder php");
         for program in ["php", "php-cgi"] {
@@ -2074,7 +2074,7 @@ mod tests {
 
     #[test]
     fn ganti_berkas_hosts_membersihkan_blok_di_berkas_lama() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
         engine.sync_sites().expect("sync");
@@ -2106,7 +2106,7 @@ mod tests {
 
     #[test]
     fn galat_konfigurasi_nginx_tidak_disamarkan_jadi_tidak_terpasang() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         engine.state_mut().settings.web_server = "nginx".to_string();
         // Paket nginx tanpa conf/mime.types: N-26 menolak menyiapkan
@@ -2139,7 +2139,7 @@ mod tests {
 
     #[test]
     fn hosts_lama_dipertahankan_kalau_berkas_baru_gagal_ditulis() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
         engine.sync_sites().expect("sync");
@@ -2200,7 +2200,7 @@ mod tests {
 
     #[test]
     fn berkas_pendukung_nginx_mengikuti_versi_tanpa_menimpa_suntingan() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         engine.state_mut().settings.web_server = "nginx".to_string();
 
@@ -2252,7 +2252,7 @@ mod tests {
 
     #[test]
     fn ganti_port_menulis_ulang_konfigurasi_mysql() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
 
         // MariaDB palsu supaya konfigurasinya bisa dibuat, plus my.ini lama
@@ -2283,7 +2283,7 @@ mod tests {
 
     #[test]
     fn port_nol_atau_kembar_ditolak_sebelum_disimpan() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         let before = engine.settings();
 
@@ -2300,7 +2300,7 @@ mod tests {
 
     #[test]
     fn pengaturan_tidak_valid_ditolak() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         let mut settings = engine.state().settings.clone();
         settings.tld = String::new();
@@ -2317,7 +2317,7 @@ mod tests {
 
     #[test]
     fn pengaturan_valid_tersimpan() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         let mut settings = engine.state().settings.clone();
         settings.tld = "lokal".to_string();
@@ -2331,7 +2331,7 @@ mod tests {
 
     #[test]
     fn situs_dijeda_hilang_dari_hosts() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         std::fs::create_dir_all(engine.layout().www().join("toko")).expect("mkdir");
         engine.sync_sites().expect("sync");
@@ -2354,7 +2354,7 @@ mod tests {
 
     #[test]
     fn php_ini_bukan_utf8_tidak_ditimpa() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let engine = engine_di(dir.path());
         let path = tulis_php_ini(&engine, b"memory_limit = 128M\n\xff\xfe\n");
         let sebelum = std::fs::read(&path).expect("baca");
@@ -2380,7 +2380,7 @@ mod tests {
 
     #[test]
     fn set_php_directive_menulis_tanpa_berkas_sementara() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let engine = engine_di(dir.path());
         let path = tulis_php_ini(&engine, b"memory_limit = 128M\n");
 
@@ -2409,7 +2409,7 @@ mod tests {
 
     #[test]
     fn ensure_php_ini_menyalin_template_tanpa_berkas_sementara() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let layout = Layout::new(dir.path());
         layout.ensure().expect("folder");
         let mut state = State::default();
@@ -2449,7 +2449,7 @@ mod tests {
     }
     #[test]
     fn restore_backup_menolak_tanpa_konfirmasi() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         let backups = engine.layout().backups();
         std::fs::create_dir_all(&backups).expect("mkdir");
@@ -2479,6 +2479,24 @@ mod tests {
 /// dieksekusi atau dibaca Apache/PHP/Larasan sendiri.
 const FOLDER_DIPERIKSA: [&str; 6] = ["www", "etc", "bin", "data", "tmp", "logs"];
 
+/// Folder dependensi yang isinya tidak ditelusuri. Jumlah entrinya puluhan
+/// ribu (vendor 10-30 ribu, node_modules 50-200 ribu), dan junction di
+/// dalamnya bukan tanda bahaya. Foldernya sendiri tetap diperiksa sebagai
+/// reparse point.
+const FOLDER_DEPENDENSI: [&str; 3] = ["vendor", "node_modules", ".git"];
+
+/// Kedalaman pemeriksaan di dalam akar situs: akar itu sendiri (sudah lewat
+/// `canonicalize`), lalu isinya satu tingkat, lalu isi folder tingkat satu.
+/// Di situlah `index.php`, `.htaccess`, `uploads`, `storage`, dan `public`
+/// berada, jadi junction yang benar-benar dipakai Apache/PHP tertangkap tanpa
+/// harus menelusuri seluruh isi situs.
+const KEDALAMAN_SITUS: usize = 2;
+
+/// Batas entri per situs, sebagai pengaman terakhir untuk situs yang tidak
+/// lazim. Kalau batas ini tercapai, hasilnya dicatat: "tidak ditemukan" dan
+/// "tidak selesai diperiksa" tidak boleh terlihat sama.
+const BATAS_ENTRI_SITUS: usize = 2000;
+
 /// Penjaga saat berjalan sebagai Administrator.
 ///
 /// Folder aplikasi, dan folder di dalamnya yang dieksekusi atau ditulisi,
@@ -2489,6 +2507,20 @@ const FOLDER_DIPERIKSA: [&str; 6] = ["www", "etc", "bin", "data", "tmp", "logs"]
 /// Pemeriksaan yang tidak bisa dilakukan diperlakukan sebagai penolakan,
 /// dengan jalan keluar eksplisit lewat `LARASAN_ALLOW_UNSAFE_FOLDER=1`.
 fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
+    periksa_folder_aman_dengan(layout, notes, true)
+}
+
+/// Inti penjaga, dengan hak Administrator sebagai parameter supaya jalur
+/// menolak dan jalur meloloskan bisa dites tanpa menjalankan tes sebagai
+/// Administrator.
+fn periksa_folder_aman_dengan(
+    layout: &Layout,
+    notes: &mut Vec<String>,
+    elevated: bool,
+) -> Result<()> {
+    if !elevated {
+        return Ok(());
+    }
     let root = layout.root();
     let mut masalah: Vec<String> = Vec::new();
 
@@ -2520,53 +2552,62 @@ fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
         }
     }
 
-    if let Some(temuan) = situs_di_luar_www(layout) {
-        masalah.push(temuan);
-    }
+    masalah.extend(situs_di_luar_www(layout, notes));
 
     if masalah.is_empty() {
         return Ok(());
     }
     let ringkas = masalah.join("; ");
-    let lolos = std::env::var("LARASAN_ALLOW_UNSAFE_FOLDER")
+    if folder_aman_diloloskan() {
+        let pesan = format!(
+            "running as Administrator even though {ringkas} (allowed by LARASAN_ALLOW_UNSAFE_FOLDER)"
+        );
+        // Catatan banner hilang saat banner ditutup, jadi alasannya juga
+        // ditulis ke logs/security.log.
+        tulis_catatan_keamanan(layout, &pesan);
+        notes.push(pesan);
+        return Ok(());
+    }
+    Err(Error::config(format!(
+        "Larasan is running as Administrator, but {ringkas}. A program planted there would run with Administrator rights. Give those folders a tighter ACL and start Larasan again, for example: icacls \"{}\" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F /T (this keeps Administrators and SYSTEM and removes every other account; the same command works for any folder named above). Or set LARASAN_ALLOW_UNSAFE_FOLDER=1 to start anyway",
+        root.display()
+    )))
+}
+
+/// Menulis satu baris ke `logs/security.log` dengan cap waktu UTC berpenanda
+/// `Z`. Berkas ini dibaca beberapa hari kemudian, jadi cap waktu tanpa
+/// penanda zona mudah salah dibaca sebagai waktu lokal.
+fn tulis_catatan_keamanan(layout: &Layout, pesan: &str) {
+    use std::io::Write;
+    let path = layout.logs().join("security.log");
+    // Berkas log tidak boleh ditanam sebagai symlink, dan isinya tidak boleh
+    // membawa baris baru dari nama folder yang dicatat.
+    if platform::is_reparse_point(&path) {
+        return;
+    }
+    let bersih: String = pesan
+        .chars()
+        .map(|huruf| if huruf.is_control() { ' ' } else { huruf })
+        .collect();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "{} {bersih}", crate::state::timestamp_utc_iso());
+    }
+}
+
+/// Apakah pengguna memilih jalan keluar eksplisit `LARASAN_ALLOW_UNSAFE_FOLDER`.
+fn folder_aman_diloloskan() -> bool {
+    std::env::var("LARASAN_ALLOW_UNSAFE_FOLDER")
         .map(|nilai| {
             matches!(
                 nilai.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes"
             )
         })
-        .unwrap_or(false);
-    if lolos {
-        let pesan = format!(
-            "running as Administrator even though {ringkas} (allowed by LARASAN_ALLOW_UNSAFE_FOLDER)"
-        );
-        // Catatan banner hilang saat banner ditutup, jadi alasannya juga
-        // ditulis ke logs/security.log.
-        {
-            use std::io::Write;
-            let path = layout.logs().join("security.log");
-            // Berkas log tidak boleh ditanam sebagai symlink, dan isinya tidak
-            // boleh membawa baris baru dari nama folder yang dicatat.
-            if !platform::is_reparse_point(&path) {
-                let bersih: String = pesan
-                    .chars()
-                    .map(|huruf| if huruf.is_control() { ' ' } else { huruf })
-                    .collect();
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                {
-                    let _ = writeln!(file, "{} {bersih}", crate::state::timestamp_nama_berkas());
-                }
-            }
-        }
-        notes.push(pesan);
-        return Ok(());
-    }
-    Err(Error::config(format!(
-        "Larasan is running as Administrator, but {ringkas}. A program planted there would run with Administrator rights. Move the folder somewhere only administrators can write (for example C:\\Larasan) and start Larasan again, or set LARASAN_ALLOW_UNSAFE_FOLDER=1 to start anyway"
-    )))
+        .unwrap_or(false)
 }
 
 /// Memeriksa akar situs di dalam `www`: setiap folder situs harus benar-benar
@@ -2574,38 +2615,37 @@ fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
 /// folder yang tidak bisa dibaca dianggap temuan.
 ///
 /// `canonicalize` menyelesaikan reparse point berapa pun kedalamannya, jadi
-/// tidak perlu menelusuri tingkat demi tingkat.
-fn situs_di_luar_www(layout: &Layout) -> Option<String> {
+/// akar situs tidak perlu ditelusuri tingkat demi tingkat.
+fn situs_di_luar_www(layout: &Layout, catatan: &mut Vec<String>) -> Vec<String> {
     let www = layout.www();
     let kanonik_www = match std::fs::canonicalize(&www) {
         Ok(path) => path,
         Err(err) => {
-            return Some(format!(
+            return vec![format!(
                 "the site folder {} could not be resolved ({err})",
                 www.display()
-            ))
+            )]
         }
     };
     let entries = match std::fs::read_dir(&www) {
         Ok(entries) => entries,
         Err(err) => {
-            return Some(format!(
+            return vec![format!(
                 "the site folder {} could not be read ({err})",
                 www.display()
-            ))
+            )]
         }
     };
-    // Anggaran entri dipakai bersama semua situs: folder situs besar tidak
-    // boleh membuat start lambat.
-    let mut sisa = 5000;
+    let mut masalah = Vec::new();
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(err) => {
-                return Some(format!(
+                masalah.push(format!(
                     "an entry in {} could not be read ({err})",
                     www.display()
-                ))
+                ));
+                continue;
             }
         };
         let path = entry.path();
@@ -2615,69 +2655,104 @@ fn situs_di_luar_www(layout: &Layout) -> Option<String> {
         match std::fs::canonicalize(&path) {
             Ok(kanonik) => {
                 if !kanonik.starts_with(&kanonik_www) {
-                    return Some(format!(
+                    masalah.push(format!(
                         "the site root {} points outside {} ({})",
                         path.display(),
                         www.display(),
                         kanonik.display()
                     ));
+                    continue;
                 }
             }
             Err(err) => {
-                return Some(format!(
+                masalah.push(format!(
                     "the site root {} could not be resolved ({err})",
                     path.display()
-                ))
+                ));
+                continue;
             }
         }
         // Junction atau symlink di dalam situs juga berbahaya: berkas yang
         // ditunjuknya bisa berada di folder milik pengguna lain, dan Apache
         // atau PHP menjalankannya sebagai Administrator.
-        if let Some(temuan) = reparse_di_dalam_situs(&path, &mut sisa) {
-            return Some(temuan);
-        }
+        masalah.extend(periksa_reparse_situs(&path, catatan));
     }
-    None
+    masalah
 }
 
-/// Menelusuri isi folder situs untuk mencari junction, symlink, atau reparse
-/// point lain, dengan batas jumlah entri. Galat baca dihitung sebagai temuan.
-fn reparse_di_dalam_situs(dir: &Path, sisa: &mut usize) -> Option<String> {
-    if *sisa == 0 {
-        return None;
-    }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) => return Some(format!("{} could not be read ({err})", dir.display())),
-    };
-    for entry in entries {
-        if *sisa == 0 {
-            return None;
-        }
-        *sisa -= 1;
-        let entry = match entry {
-            Ok(entry) => entry,
+/// Memeriksa reparse point di sekitar akar situs sampai `KEDALAMAN_SITUS`.
+///
+/// Folder dependensi yang dikenal tidak ditelusuri isinya, tetapi foldernya
+/// sendiri tetap diperiksa: junction bernama `vendor` sama berbahayanya dengan
+/// junction lain. Kalau pemeriksaan berhenti karena batas entri, itu dicatat
+/// di `catatan` supaya hasilnya tidak terbaca sebagai "bersih".
+fn periksa_reparse_situs(akar: &Path, catatan: &mut Vec<String>) -> Vec<String> {
+    let mut masalah = Vec::new();
+    let mut terperiksa = 0usize;
+    let mut lengkap = true;
+    let mut antre: Vec<(PathBuf, usize)> = vec![(akar.to_path_buf(), 1)];
+    while let Some((dir, kedalaman)) = antre.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
             Err(err) => {
-                return Some(format!(
-                    "an entry in {} could not be read ({err})",
-                    dir.display()
-                ))
+                masalah.push(format!("{} could not be read ({err})", dir.display()));
+                continue;
             }
         };
-        let path = entry.path();
-        if platform::is_reparse_point(&path) {
-            return Some(format!(
-                "{} is a junction or symlink, so it can point outside the Larasan folder",
-                path.display()
-            ));
-        }
-        if path.is_dir() {
-            if let Some(temuan) = reparse_di_dalam_situs(&path, sisa) {
-                return Some(temuan);
+        for entry in entries {
+            if terperiksa >= BATAS_ENTRI_SITUS {
+                lengkap = false;
+                break;
             }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    masalah.push(format!(
+                        "an entry in {} could not be read ({err})",
+                        dir.display()
+                    ));
+                    continue;
+                }
+            };
+            terperiksa += 1;
+            let path = entry.path();
+            if platform::is_reparse_point(&path) {
+                masalah.push(format!(
+                    "{} is a junction or symlink, so it can point outside the Larasan folder",
+                    path.display()
+                ));
+                continue;
+            }
+            if kedalaman >= KEDALAMAN_SITUS || !path.is_dir() {
+                continue;
+            }
+            if nama_folder_dependensi(&path) {
+                continue;
+            }
+            antre.push((path, kedalaman + 1));
+        }
+        if !lengkap {
+            break;
         }
     }
-    None
+    if !lengkap {
+        catatan.push(format!(
+            "only the first {BATAS_ENTRI_SITUS} entries of site {} were checked for junctions",
+            akar.display()
+        ));
+    }
+    masalah
+}
+
+/// Apakah folder ini salah satu folder dependensi yang isinya tidak perlu
+/// ditelusuri.
+fn nama_folder_dependensi(path: &Path) -> bool {
+    path.file_name()
+        .map(|nama| {
+            let nama = nama.to_string_lossy().to_ascii_lowercase();
+            FOLDER_DEPENDENSI.contains(&nama.as_str())
+        })
+        .unwrap_or(false)
 }
 
 /// Apakah berkas konfigurasi yang sudah ada perlu dibuat ulang. Berkas yang
@@ -2752,12 +2827,11 @@ mod tests_baru {
 
     #[test]
     fn inisialisasi_database_idempoten_tanpa_komponen() {
-        let dir = std::env::temp_dir().join(format!("larasan-dbinit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        let layout = Layout::new(&dir);
+        let folder = crate::testutil::tempdir_aman();
+        let dir = folder.path();
+        let layout = Layout::new(dir);
         layout.ensure().expect("layout");
-        let mut engine = engine_di(&dir);
+        let mut engine = engine_di(dir);
         // Tanpa komponen terpasang tidak ada yang perlu diinisialisasi, dan
         // pemanggilan berulang tidak boleh gagal atau menjalankan proses.
         engine
@@ -2769,27 +2843,192 @@ mod tests_baru {
         engine
             .ensure_database_initialised("apache")
             .expect("service lain diabaikan");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn datadir_dengan_tabel_sistem_tidak_diinisialisasi_ulang() {
-        let dir = std::env::temp_dir().join(format!("larasan-dbready-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("dir");
-        let layout = Layout::new(&dir);
+        let folder = crate::testutil::tempdir_aman();
+        let dir = folder.path();
+        let layout = Layout::new(dir);
         layout.ensure().expect("layout");
         std::fs::create_dir_all(layout.data().join("mysql").join("mysql")).expect("sistem");
         std::fs::create_dir_all(layout.data().join("postgres")).expect("pg");
         std::fs::write(layout.data().join("postgres").join("PG_VERSION"), "16\n").expect("versi");
-        let mut engine = engine_di(&dir);
+        let mut engine = engine_di(dir);
         engine
             .ensure_database_initialised("mysql")
             .expect("sudah siap");
         engine
             .ensure_database_initialised("postgres")
             .expect("sudah siap");
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn catatan_keamanan_memakai_cap_waktu_utc_berpenanda() {
+        let folder = crate::testutil::tempdir_aman();
+        let layout = Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        tulis_catatan_keamanan(&layout, "baris pertama\nbaris kedua");
+        let isi = std::fs::read_to_string(layout.logs().join("security.log")).expect("log");
+        assert_eq!(
+            isi.lines().count(),
+            1,
+            "satu pesan harus jadi satu baris: {isi}"
+        );
+        let baris = isi.lines().next().expect("baris");
+        let cap = baris.split(' ').next().expect("cap waktu");
+        assert!(
+            cap.ends_with('Z') && cap.contains('T'),
+            "cap waktu harus UTC berpenanda Z: {baris}"
+        );
+        assert!(
+            isi.contains("baris pertama baris kedua"),
+            "baris baru dari pesan harus dilipat: {isi}"
+        );
+    }
+
+    #[test]
+    fn penjaga_tidak_berjalan_tanpa_hak_administrator() {
+        let folder = crate::testutil::tempdir_aman();
+        let layout = Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        let mut catatan = Vec::new();
+        periksa_folder_aman_dengan(&layout, &mut catatan, false)
+            .expect("tanpa hak Administrator penjaga dilewati");
+        assert!(catatan.is_empty());
+    }
+
+    #[test]
+    fn pemeriksaan_situs_yang_tidak_selesai_dicatat() {
+        // "Tidak ada temuan" dan "tidak selesai diperiksa" harus bisa
+        // dibedakan: situs dengan ribuan entri memberi catatan, bukan diam.
+        let folder = crate::testutil::tempdir_aman();
+        let layout = Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        let situs = layout.www().join("besar");
+        std::fs::create_dir_all(&situs).expect("mkdir");
+        for nomor in 0..(BATAS_ENTRI_SITUS + 5) {
+            std::fs::write(situs.join(format!("berkas-{nomor}.txt")), "x").expect("berkas");
+        }
+        let mut catatan = Vec::new();
+        let masalah = situs_di_luar_www(&layout, &mut catatan);
+        assert!(masalah.is_empty(), "tidak ada junction: {masalah:?}");
+        assert_eq!(catatan.len(), 1, "harus ada satu catatan: {catatan:?}");
+        assert!(
+            catatan[0].contains("only the first") && catatan[0].contains("besar"),
+            "catatan harus menyebut situs dan batasnya: {catatan:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn junction_di_dalam_situs_dilaporkan() {
+        let folder = crate::testutil::tempdir_aman();
+        let layout = Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        let situs = layout.www().join("blog");
+        std::fs::create_dir_all(situs.join("public").join("aset")).expect("mkdir");
+        std::os::unix::fs::symlink("/etc", situs.join("public").join("luar")).expect("symlink");
+        let mut catatan = Vec::new();
+        let masalah = situs_di_luar_www(&layout, &mut catatan);
+        assert!(
+            masalah
+                .iter()
+                .any(|baris| baris.contains("junction or symlink")),
+            "junction dua tingkat di dalam situs harus tertangkap: {masalah:?}"
+        );
+        assert!(catatan.is_empty(), "pemeriksaan harus selesai: {catatan:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_dependensi_diperiksa_tetapi_isinya_tidak_ditelusuri() {
+        let folder = crate::testutil::tempdir_aman();
+        let layout = Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        // Isi vendor tidak ditelusuri: symlink di dalamnya bukan temuan.
+        let situs = layout.www().join("blog");
+        std::fs::create_dir_all(situs.join("vendor").join("paket")).expect("mkdir");
+        std::os::unix::fs::symlink("/etc", situs.join("vendor").join("paket").join("luar"))
+            .expect("symlink");
+        let mut catatan = Vec::new();
+        let masalah = situs_di_luar_www(&layout, &mut catatan);
+        assert!(
+            masalah.is_empty(),
+            "isi vendor tidak ditelusuri: {masalah:?}"
+        );
+
+        // Foldernya sendiri tetap diperiksa: vendor yang berupa junction ditolak.
+        let lain = layout.www().join("toko");
+        std::fs::create_dir_all(&lain).expect("mkdir");
+        std::os::unix::fs::symlink("/etc", lain.join("vendor")).expect("symlink");
+        let masalah = situs_di_luar_www(&layout, &mut catatan);
+        assert!(
+            masalah
+                .iter()
+                .any(|baris| baris.contains("vendor") && baris.contains("junction or symlink")),
+            "folder dependensi yang berupa junction harus tertangkap: {masalah:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_longgar_ditolak_lalu_diloloskan_dengan_catatan() {
+        use std::process::Command;
+
+        let folder = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        // Folder yang bisa ditulisi pengguna lain: persis kondisi yang membuat
+        // berkas asing ikut berjalan dengan hak Administrator.
+        let icacls = std::path::PathBuf::from(
+            std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()),
+        )
+        .join("System32")
+        .join("icacls.exe");
+        let keluaran = Command::new(&icacls)
+            .arg(folder.path())
+            .arg("/grant")
+            .arg("*S-1-5-11:(OI)(CI)M")
+            .output()
+            .expect("jalankan icacls");
+        assert!(
+            keluaran.status.success(),
+            "icacls gagal: {}",
+            String::from_utf8_lossy(&keluaran.stderr).trim()
+        );
+
+        let mut catatan = Vec::new();
+        let pesan = periksa_folder_aman_dengan(&layout, &mut catatan, true)
+            .expect_err("folder longgar harus ditolak")
+            .to_string();
+        assert!(
+            pesan.contains("icacls"),
+            "pesan harus memberi langkah konkret: {pesan}"
+        );
+        assert!(
+            pesan.contains("/inheritance:r"),
+            "pesan harus memuat perintah yang bisa disalin: {pesan}"
+        );
+        assert!(
+            !pesan.contains("Move the folder"),
+            "saran lama menyesatkan: {pesan}"
+        );
+
+        // Jalan keluar eksplisit: lolos, alasannya masuk banner dan security.log.
+        std::env::set_var("LARASAN_ALLOW_UNSAFE_FOLDER", "1");
+        let mut catatan_lolos = Vec::new();
+        let hasil = periksa_folder_aman_dengan(&layout, &mut catatan_lolos, true);
+        std::env::remove_var("LARASAN_ALLOW_UNSAFE_FOLDER");
+        hasil.expect("LARASAN_ALLOW_UNSAFE_FOLDER=1 harus meloloskan");
+        assert!(
+            catatan_lolos
+                .iter()
+                .any(|baris| baris.contains("LARASAN_ALLOW_UNSAFE_FOLDER")),
+            "alasan lolos harus tercatat di banner: {catatan_lolos:?}"
+        );
+        let log = std::fs::read_to_string(layout.logs().join("security.log")).expect("log");
+        assert!(log.contains("LARASAN_ALLOW_UNSAFE_FOLDER"), "{log}");
     }
 }
 
@@ -2860,7 +3099,7 @@ mod tests_quick {
 
     #[test]
     fn strip_single_root_menaikkan_isi_folder_akar() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let root = dir.path().join("proyek");
         std::fs::create_dir_all(root.join("wordpress").join("wp-admin")).expect("mkdir");
         std::fs::write(root.join("wordpress").join("index.php"), "<?php").expect("tulis");
@@ -2873,7 +3112,7 @@ mod tests_quick {
 
     #[test]
     fn strip_single_root_tidak_menyentuh_akar_yang_sudah_benar() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let root = dir.path().join("proyek");
         std::fs::create_dir_all(root.join("sub")).expect("mkdir");
         std::fs::write(root.join("index.php"), "<?php").expect("tulis");
@@ -2884,7 +3123,7 @@ mod tests_quick {
 
     #[test]
     fn strip_single_root_membiarkan_beberapa_entri() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::testutil::tempdir_aman();
         let root = dir.path().join("proyek");
         std::fs::create_dir_all(root.join("a")).expect("mkdir");
         std::fs::create_dir_all(root.join("b")).expect("mkdir");

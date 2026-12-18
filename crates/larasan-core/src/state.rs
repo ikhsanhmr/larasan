@@ -125,8 +125,9 @@ impl Default for State {
     }
 }
 
-/// Tanggal dan waktu lokal dalam bentuk yang aman untuk nama berkas
-/// (`20261218-193000`).
+/// Tanggal dan waktu **UTC** dalam bentuk yang aman untuk nama berkas
+/// (`20261218-193000`). UTC dipakai supaya nama berkas cadangan tidak
+/// bertabrakan saat jam mesin diubah atau zona waktunya berbeda.
 pub(crate) fn timestamp_nama_berkas() -> String {
     let detik = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -137,6 +138,27 @@ pub(crate) fn timestamp_nama_berkas() -> String {
     let (tahun, bulan, tanggal) = tanggal_dari_hari(hari);
     format!(
         "{tahun:04}{bulan:02}{tanggal:02}-{:02}{:02}{:02}",
+        sisa / 3600,
+        (sisa % 3600) / 60,
+        sisa % 60
+    )
+}
+
+/// Tanggal dan waktu UTC dengan penanda zona (`2026-12-18T12:52:36Z`).
+///
+/// Dipakai baris `logs/security.log`: berkas itu dibaca orang lain beberapa
+/// hari kemudian, dan cap waktu tanpa penanda zona mudah salah dibaca sebagai
+/// waktu lokal.
+pub(crate) fn timestamp_utc_iso() -> String {
+    let detik = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|delta| delta.as_secs())
+        .unwrap_or(0);
+    let hari = (detik / 86_400) as i64;
+    let sisa = detik % 86_400;
+    let (tahun, bulan, tanggal) = tanggal_dari_hari(hari);
+    format!(
+        "{tahun:04}-{bulan:02}-{tanggal:02}T{:02}:{:02}:{:02}Z",
         sisa / 3600,
         (sisa % 3600) / 60,
         sisa % 60
