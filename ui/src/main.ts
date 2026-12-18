@@ -1,5 +1,12 @@
 // UI Larasan. Tata letak mengikuti acuan Laragon: daftar service di kiri,
 // port di kanan, baris tombol di bawah, dan menu popup dari tombol Menu.
+//
+// Catatan perilaku:
+// - Pesan aksi (simpan, buat proyek, gagal) tampil di banner dan tidak
+//   ditimpa oleh refresh(); refresh hanya mengurus catatan startup.
+// - Panel tidak boleh menutupi banner; tinggi banner dipublikasikan lewat
+//   variabel CSS --banner-space yang dipakai .panel.
+// - Semua warna ada di styles.css; di sini tidak ada warna.
 
 import { invoke } from "./bridge.js";
 
@@ -64,7 +71,11 @@ const SERVICE_COMPONENT: Record<string, string> = {
   ngrok: "ngrok",
 };
 
+const VERSION = "0.1.3";
+
 let snapshot: Snapshot | null = null;
+let lastNotes = "";
+let panelOpen: (() => void) | null = null;
 
 const ICONS: Record<string, string> = {
   lock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
@@ -81,7 +92,10 @@ const ICONS: Record<string, string> = {
   m_server: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="6" rx="2"/><rect x="3" y="13" width="18" height="6" rx="2"/></svg>',
   m_db: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6"/></svg>',
   m_code: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg>',
+  m_start: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>',
   m_stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+  m_restart: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>',
+  m_help: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7"/><path d="M12 17h.01"/></svg>',
   m_prefs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
 };
 
@@ -92,7 +106,6 @@ function icon(name: string): HTMLSpanElement {
   return span;
 }
 
-
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) {
@@ -101,17 +114,39 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
-function banner(message: string, kind: "error" | "info" = "info"): void {
-  const node = el<HTMLParagraphElement>("banner");
+// ---------------------------------------------------------------- banner
+
+type BannerKind = "info" | "success" | "error";
+
+// Tinggi banner dipakai .panel (lewat --banner-space) supaya panel berhenti
+// di atas banner, bukan menutupinya.
+function syncBannerSpace(): void {
+  const node = document.getElementById("banner");
+  const height = !node || node.hidden ? 0 : node.getBoundingClientRect().height + 6;
+  document.documentElement.style.setProperty("--banner-space", `${Math.round(height)}px`);
+}
+
+function banner(message: string, kind: BannerKind = "info"): void {
+  const node = el<HTMLDivElement>("banner");
   if (!message) {
-    node.hidden = true;
-    node.textContent = "";
+    clearBanner();
     return;
   }
+  el("banner-text").textContent = message;
+  node.className = `banner banner--${kind}`;
   node.hidden = false;
-  node.className = kind === "error" ? "banner" : "banner info";
-  node.textContent = message;
+  syncBannerSpace();
 }
+
+function clearBanner(): void {
+  const node = el<HTMLDivElement>("banner");
+  node.hidden = true;
+  node.className = "banner";
+  el("banner-text").textContent = "";
+  syncBannerSpace();
+}
+
+// ---------------------------------------------------------------- helpers
 
 async function call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   try {
@@ -131,6 +166,27 @@ function serviceVersion(serviceId: string): string {
   return componentOf(serviceId)?.active ?? "";
 }
 
+const THEMES: Array<[string, string]> = [
+  ["light", "Light"],
+  ["dark", "Dark"],
+  ["blue", "Blue"],
+];
+
+function themeLabel(name: string): string {
+  return THEMES.find(([value]) => value === name)?.[1] ?? name;
+}
+
+function applyTheme(name: string): void {
+  const chosen = THEMES.some(([value]) => value === name) ? name : "light";
+  document.documentElement.dataset.theme = chosen;
+}
+
+function megabytes(bytes: number): string {
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+// ---------------------------------------------------------------- dashboard
+
 function renderServices(services: ServiceStatus[]): void {
   const list = el<HTMLDivElement>("service-list");
   const ports = el<HTMLDivElement>("port-list");
@@ -148,10 +204,15 @@ function renderServices(services: ServiceStatus[]): void {
     toggle.setAttribute("aria-label", `${service.display} service`);
     toggle.title = service.running ? `Stop ${service.display}` : `Start ${service.display}`;
     toggle.addEventListener("click", async () => {
-      if (service.running) {
-        await call("stop_service", { id: service.id });
-      } else {
-        await call("start_service", { id: service.id });
+      toggle.disabled = true;
+      try {
+        if (service.running) {
+          await call("stop_service", { id: service.id });
+        } else {
+          await call("start_service", { id: service.id });
+        }
+      } finally {
+        toggle.disabled = false;
       }
       await refresh();
     });
@@ -189,19 +250,31 @@ function renderServices(services: ServiceStatus[]): void {
     value.textContent = service.ports.length ? service.ports.join("/") : "-";
     portRow.appendChild(value);
     if (index === 0) {
-      const reload = document.createElement("button");
-      reload.className = "link-btn";
-      reload.textContent = "Reload";
-      reload.addEventListener("click", async () => {
-        const report = await call<{ files_written: number; hosts_changed: boolean }>("sync_sites");
-        banner(`${report.files_written} vhost files written, hosts ${report.hosts_changed ? "updated" : "unchanged"}`);
+      // Tombol ini menulis ulang berkas vhost dan hosts, bukan sekadar
+      // memuat ulang tampilan: labelnya harus menyebut aksinya.
+      const sync = document.createElement("button");
+      sync.className = "link-btn";
+      sync.textContent = "Sync sites";
+      sync.title = "Write the vhost files for every site and update the hosts file";
+      sync.addEventListener("click", async () => {
+        sync.disabled = true;
+        try {
+          const report = await call<{ files_written: number; hosts_changed: boolean }>("sync_sites");
+          banner(`${report.files_written} vhost files written, hosts ${report.hosts_changed ? "updated" : "unchanged"}`, "success");
+        } catch {
+          // call() sudah menampilkan galatnya di banner.
+        } finally {
+          sync.disabled = false;
+        }
         await refresh();
       });
-      portRow.appendChild(reload);
+      portRow.appendChild(sync);
     }
     ports.appendChild(portRow);
   });
 }
+
+// ---------------------------------------------------------------- panel
 
 function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
   el("panel-title").textContent = title;
@@ -211,15 +284,50 @@ function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHei
   const panel = el("panel");
   panel.classList.toggle("panel-auto", autoHeight);
   panel.classList.remove("hidden");
+  syncBannerSpace();
 }
 
 function closePanel(): void {
   el("panel").classList.add("hidden");
+  const cleanup = panelOpen;
+  panelOpen = null;
+  if (cleanup) {
+    cleanup();
+  }
+  syncBannerSpace();
 }
 
-async function openLog(serviceId?: string): Promise<void> {
+function panelActions(body: HTMLDivElement): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className = "panel-actions full";
+  body.appendChild(row);
+  return row;
+}
+
+function actionButton(label: string, onClick: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "link-btn";
+  button.textContent = label;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+// ---------------------------------------------------------------- log
+
+let logTimer = 0;
+
+function stopLogTimer(): void {
+  if (logTimer !== 0) {
+    window.clearInterval(logTimer);
+    logTimer = 0;
+  }
+}
+
+function openLog(serviceId?: string): void {
   const services = snapshot?.services ?? [];
   openPanel("Log", (body) => {
+    const tools = document.createElement("div");
+    tools.className = "panel-actions full";
     const select = document.createElement("select");
     for (const service of services) {
       const option = document.createElement("option");
@@ -230,88 +338,250 @@ async function openLog(serviceId?: string): Promise<void> {
     if (serviceId) {
       select.value = serviceId;
     }
+    select.setAttribute("aria-label", "Service to read the log from");
+    const refreshButton = actionButton("Refresh", () => void load());
+    const auto = document.createElement("input");
+    auto.type = "checkbox";
+    auto.checked = true;
+    auto.id = "log-auto";
+    const autoWrap = document.createElement("label");
+    autoWrap.className = "ext-row";
+    autoWrap.appendChild(auto);
+    autoWrap.appendChild(document.createTextNode("Auto refresh"));
+    tools.append(select, refreshButton, autoWrap);
+    body.appendChild(tools);
+
+    // Galat ditampilkan di luar <pre>, supaya teks log tidak tercampur pesan.
+    const error = document.createElement("p");
+    error.className = "panel-error hidden";
+    body.appendChild(error);
+
     const pre = document.createElement("pre");
-    pre.style.marginTop = "10px";
+    pre.setAttribute("aria-live", "polite");
+    pre.textContent = "Reading the log...";
+    body.appendChild(pre);
+
+    let loading = false;
     const load = async (): Promise<void> => {
+      if (loading) {
+        return;
+      }
+      loading = true;
       try {
         const lines = await invoke<string[]>("tail_log", { service: select.value, lines: 200 });
-        pre.textContent = lines.length ? lines.join("\n") : "the log is still empty";
-      } catch (error) {
-        pre.textContent = String(error);
+        pre.textContent = lines.length ? lines.join("\n") : "The log is still empty.";
+        error.classList.add("hidden");
+        error.textContent = "";
+      } catch (failure) {
+        error.textContent = `Could not read the log: ${String(failure)}`;
+        error.classList.remove("hidden");
+      } finally {
+        loading = false;
       }
     };
+
     select.addEventListener("change", () => void load());
-    body.appendChild(select);
-    body.appendChild(pre);
+    auto.addEventListener("change", () => {
+      stopLogTimer();
+      if (auto.checked) {
+        logTimer = window.setInterval(() => void load(), 4000);
+      }
+    });
+    stopLogTimer();
+    logTimer = window.setInterval(() => void load(), 4000);
+    panelOpen = stopLogTimer;
     void load();
   });
 }
 
-async function openPhpIni(): Promise<void> {
-  openPanel("php.ini", (body) => {
+// ---------------------------------------------------------------- php.ini
+
+function openPhpIni(): void {
+  openPanel("php.ini (read only)", (body) => {
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent = "Larasan shows php.ini read only so a typo cannot break PHP. Use the PHP extensions panel for extensions, or open the etc folder and edit the file in your editor, then restart PHP.";
+    body.appendChild(note);
+    const tools = document.createElement("div");
+    tools.className = "panel-actions";
+    tools.appendChild(actionButton("Open the etc folder", () => void call("open_path", { kind: "etc" })));
+    tools.appendChild(actionButton("Extensions...", () => void openExtensions()));
+    body.appendChild(tools);
+
+    const error = document.createElement("p");
+    error.className = "panel-error hidden";
+    body.appendChild(error);
+
     const pre = document.createElement("pre");
+    pre.textContent = "Reading php.ini...";
+    body.appendChild(pre);
     invoke<string>("read_php_ini")
       .then((text) => {
         pre.textContent = text;
       })
-      .catch((error: unknown) => {
-        pre.textContent = String(error);
+      .catch((failure: unknown) => {
+        pre.textContent = "";
+        error.textContent = `Could not read php.ini: ${String(failure)}`;
+        error.classList.remove("hidden");
       });
-    body.appendChild(pre);
   });
 }
 
+// ---------------------------------------------------------------- extensions
+
 async function openExtensions(): Promise<void> {
-  const extensions = await call<Extension[]>("php_extensions");
+  let extensions: Extension[] = [];
+  try {
+    extensions = await call<Extension[]>("php_extensions");
+  } catch {
+    return;
+  }
   openPanel("PHP extensions", (body) => {
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent = "Changes are written to php.ini. Restart PHP for them to take effect.";
+    body.appendChild(note);
     for (const extension of extensions) {
       const row = document.createElement("label");
       row.className = "ext-row";
       const box = document.createElement("input");
       box.type = "checkbox";
       box.checked = extension.enabled;
+      const error = document.createElement("span");
+      error.className = "ext-error";
       box.addEventListener("change", async () => {
-        await call("set_php_extension", { name: extension.name, enabled: box.checked });
-        banner(`Extension ${extension.name} ${box.checked ? "enabled" : "disabled"}. Restart PHP for it to take effect.`);
+        const wanted = box.checked;
+        box.disabled = true;
+        error.textContent = "";
+        try {
+          await call("set_php_extension", { name: extension.name, enabled: wanted });
+          banner(`Extension ${extension.name} ${wanted ? "enabled" : "disabled"}. Restart PHP for it to take effect.`, "success");
+        } catch (failure) {
+          // Nilai centang dikembalikan: kotak tidak boleh berbohong soal
+          // keadaan php.ini yang sebenarnya.
+          box.checked = !wanted;
+          error.textContent = `Not saved: ${String(failure)}`;
+        } finally {
+          box.disabled = false;
+        }
       });
       row.appendChild(box);
       row.appendChild(document.createTextNode(extension.name));
+      row.appendChild(error);
       body.appendChild(row);
     }
   });
 }
 
+// ---------------------------------------------------------------- preferences
+
+type FieldKey =
+  | "tld"
+  | "http_port"
+  | "https_port"
+  | "mysql_port"
+  | "postgres_port"
+  | "php_fastcgi_port"
+  | "backup_keep";
+
+type FieldSpec = {
+  key: FieldKey;
+  label: string;
+  type: "text" | "number";
+  validate: (raw: string) => string | null;
+};
+
+function portError(raw: string): string | null {
+  const text = raw.trim();
+  if (text === "") {
+    return "Enter a port number.";
+  }
+  if (!/^\d+$/.test(text)) {
+    return "Use digits only.";
+  }
+  const value = Number(text);
+  if (value < 1 || value > 65535) {
+    return "Use a port between 1 and 65535.";
+  }
+  return null;
+}
+
+function countError(raw: string): string | null {
+  const text = raw.trim();
+  if (text === "") {
+    return "Enter a number.";
+  }
+  if (!/^\d+$/.test(text)) {
+    return "Use a whole number.";
+  }
+  const value = Number(text);
+  if (value < 1) {
+    return "Keep at least 1 backup.";
+  }
+  if (value > 365) {
+    return "Keep at most 365 backups.";
+  }
+  return null;
+}
+
+function tldError(raw: string): string | null {
+  const text = raw.trim();
+  if (text === "") {
+    return "Enter a top-level domain such as test.";
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(text)) {
+    return "Use letters, digits, dots and hyphens.";
+  }
+  return null;
+}
+
+const SETTINGS_FIELDS: FieldSpec[] = [
+  { key: "tld", label: "TLD", type: "text", validate: tldError },
+  { key: "http_port", label: "Port HTTP", type: "number", validate: portError },
+  { key: "https_port", label: "Port HTTPS", type: "number", validate: portError },
+  { key: "mysql_port", label: "Port MySQL", type: "number", validate: portError },
+  { key: "postgres_port", label: "Port PostgreSQL", type: "number", validate: portError },
+  { key: "php_fastcgi_port", label: "Port PHP FastCGI", type: "number", validate: portError },
+  { key: "backup_keep", label: "Keep backups", type: "number", validate: countError },
+];
+
 function openSettings(): void {
   if (!snapshot) {
     return;
   }
-  const current = snapshot.settings;
   openPanel("Preferences", (body) => {
     const grid = document.createElement("div");
     grid.className = "grid";
-    const fields: Array<[string, string, string, string]> = [
-      ["TLD", "tld", current.tld, "text"],
-      ["Port HTTP", "http_port", String(current.http_port), "number"],
-      ["Port HTTPS", "https_port", String(current.https_port), "number"],
-      ["Port MySQL", "mysql_port", String(current.mysql_port), "number"],
-      ["Port PostgreSQL", "postgres_port", String(current.postgres_port), "number"],
-      ["Port PHP FastCGI", "php_fastcgi_port", String(current.php_fastcgi_port), "number"],
-      ["Keep backups", "backup_keep", String(current.backup_keep), "number"],
-    ];
-    const inputs = new Map<string, HTMLInputElement>();
-    for (const [label, key, value, type] of fields) {
+    body.appendChild(grid);
+
+    const inputs = new Map<FieldKey, HTMLInputElement>();
+    const errors = new Map<FieldKey, HTMLSpanElement>();
+
+    for (const spec of SETTINGS_FIELDS) {
       const wrap = document.createElement("label");
-      wrap.textContent = label;
+      wrap.appendChild(document.createTextNode(spec.label));
       const input = document.createElement("input");
-      input.type = type;
-      input.value = value;
-      inputs.set(key, input);
+      input.type = spec.type;
+      input.value = String(snapshot?.settings[spec.key] ?? "");
+      if (spec.type === "number") {
+        input.min = spec.key === "backup_keep" ? "1" : "1";
+        input.max = spec.key === "backup_keep" ? "365" : "65535";
+        input.step = "1";
+        input.inputMode = "numeric";
+      }
+      const error = document.createElement("span");
+      error.className = "field-error";
+      error.setAttribute("role", "alert");
+      input.addEventListener("input", update);
+      inputs.set(spec.key, input);
+      errors.set(spec.key, error);
       wrap.appendChild(input);
+      wrap.appendChild(error);
       grid.appendChild(wrap);
     }
 
     const webWrap = document.createElement("label");
-    webWrap.textContent = "Web server";
+    webWrap.appendChild(document.createTextNode("Web server"));
     const web = document.createElement("select");
     for (const [value, label] of [
       ["apache", "Apache"],
@@ -322,12 +592,13 @@ function openSettings(): void {
       option.textContent = label;
       web.appendChild(option);
     }
-    web.value = current.web_server;
+    web.value = snapshot?.settings.web_server ?? "apache";
+    web.addEventListener("change", update);
     webWrap.appendChild(web);
     grid.appendChild(webWrap);
 
     const themeWrap = document.createElement("label");
-    themeWrap.textContent = "Theme";
+    themeWrap.appendChild(document.createTextNode("Theme"));
     const themeSelect = document.createElement("select");
     for (const [value, label] of THEMES) {
       const option = document.createElement("option");
@@ -335,102 +606,319 @@ function openSettings(): void {
       option.textContent = label;
       themeSelect.appendChild(option);
     }
-    themeSelect.value = current.theme;
-    themeSelect.addEventListener("change", () => {
-      applyTheme(themeSelect.value);
-      void (async () => {
-        try {
-          await call("save_settings", { settings: { ...current, theme: themeSelect.value } });
-          banner(`Theme saved: ${themeSelect.value}.`);
-          await refresh();
-        } catch {
-          banner("The theme could not be saved.", "error");
-        }
-      })();
-    });
+    themeSelect.value = snapshot?.settings.theme ?? "light";
     themeWrap.appendChild(themeSelect);
     grid.appendChild(themeWrap);
 
-    const actions = document.createElement("div");
-    actions.className = "full";
-    const save = document.createElement("button");
-    save.textContent = "Save";
-    save.className = "link-btn";
-    save.addEventListener("click", async () => {
-      const settings: Settings = {
-        ...current,
-        tld: inputs.get("tld")?.value.trim() ?? current.tld,
-        http_port: Number(inputs.get("http_port")?.value ?? current.http_port),
-        https_port: Number(inputs.get("https_port")?.value ?? current.https_port),
-        mysql_port: Number(inputs.get("mysql_port")?.value ?? current.mysql_port),
-        postgres_port: Number(inputs.get("postgres_port")?.value ?? current.postgres_port),
-        php_fastcgi_port: Number(inputs.get("php_fastcgi_port")?.value ?? current.php_fastcgi_port),
-        backup_keep: Number(inputs.get("backup_keep")?.value ?? current.backup_keep),
+    const actions = panelActions(grid);
+    const status = document.createElement("span");
+    status.className = "panel-note";
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
+    const save = actionButton("Save", () => void saveSettings());
+    const cancel = actionButton("Cancel", closePanel);
+    actions.append(status, spacer, save, cancel);
+
+    function fieldError(spec: FieldSpec): string | null {
+      const raw = inputs.get(spec.key)?.value ?? "";
+      const own = spec.validate(raw);
+      if (own !== null) {
+        return own;
+      }
+      if (spec.key === "php_fastcgi_port") {
+        const http = inputs.get("http_port")?.value.trim() ?? "";
+        if (raw.trim() === http && http !== "") {
+          return "Must differ from the HTTP port.";
+        }
+      }
+      if (spec.key === "http_port") {
+        const fastcgi = inputs.get("php_fastcgi_port")?.value.trim() ?? "";
+        if (raw.trim() === fastcgi && fastcgi !== "") {
+          return "Must differ from the PHP FastCGI port.";
+        }
+      }
+      return null;
+    }
+
+    function valid(): boolean {
+      for (const spec of SETTINGS_FIELDS) {
+        if (fieldError(spec) !== null) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function changed(): boolean {
+      const current = snapshot?.settings;
+      if (!current) {
+        return false;
+      }
+      for (const spec of SETTINGS_FIELDS) {
+        const raw = (inputs.get(spec.key)?.value ?? "").trim();
+        if (spec.type === "text") {
+          if (raw !== String(current[spec.key])) {
+            return true;
+          }
+        } else if (Number(raw) !== Number(current[spec.key])) {
+          return true;
+        }
+      }
+      return web.value !== current.web_server;
+    }
+
+    function update(): void {
+      for (const spec of SETTINGS_FIELDS) {
+        const message = fieldError(spec);
+        const error = errors.get(spec.key);
+        const input = inputs.get(spec.key);
+        if (error) {
+          error.textContent = message ?? "";
+        }
+        if (input) {
+          if (message !== null) {
+            input.setAttribute("aria-invalid", "true");
+          } else {
+            input.removeAttribute("aria-invalid");
+          }
+        }
+      }
+      const dirty = changed();
+      save.disabled = !valid() || !dirty;
+      save.title = !valid()
+        ? "Fix the fields marked in red first"
+        : dirty
+          ? "Save these preferences"
+          : "Nothing has changed yet";
+      status.textContent = dirty ? "" : "Nothing has changed yet.";
+    }
+
+    async function saveSettings(): Promise<void> {
+      const base = snapshot?.settings;
+      if (!base || !valid() || !changed()) {
+        return;
+      }
+      const payload: Settings = {
+        ...base,
+        tld: (inputs.get("tld")?.value ?? base.tld).trim(),
+        http_port: Number(inputs.get("http_port")?.value ?? base.http_port),
+        https_port: Number(inputs.get("https_port")?.value ?? base.https_port),
+        mysql_port: Number(inputs.get("mysql_port")?.value ?? base.mysql_port),
+        postgres_port: Number(inputs.get("postgres_port")?.value ?? base.postgres_port),
+        php_fastcgi_port: Number(inputs.get("php_fastcgi_port")?.value ?? base.php_fastcgi_port),
+        backup_keep: Number(inputs.get("backup_keep")?.value ?? base.backup_keep),
         web_server: web.value,
-        system_php_dir: current.system_php_dir,
         theme: themeSelect.value,
       };
-      await call("save_settings", { settings });
-      banner("Settings saved. Running services were stopped; press Start to run them on the new ports.");
-      await refresh();
+      const portsMoved =
+        payload.http_port !== base.http_port ||
+        payload.https_port !== base.https_port ||
+        payload.mysql_port !== base.mysql_port ||
+        payload.postgres_port !== base.postgres_port ||
+        payload.php_fastcgi_port !== base.php_fastcgi_port ||
+        payload.web_server !== base.web_server;
+      save.disabled = true;
+      try {
+        await call("save_settings", { settings: payload });
+        banner(
+          portsMoved
+            ? "Settings saved. Running services were stopped; press Start to run them on the new ports."
+            : "Settings saved.",
+          "success",
+        );
+        await refresh();
+        for (const spec of SETTINGS_FIELDS) {
+          const input = inputs.get(spec.key);
+          if (input) {
+            input.value = String(snapshot?.settings[spec.key] ?? input.value);
+          }
+        }
+        web.value = snapshot?.settings.web_server ?? web.value;
+        themeSelect.value = snapshot?.settings.theme ?? themeSelect.value;
+      } catch {
+        // call() sudah menampilkan galatnya di banner.
+      } finally {
+        update();
+      }
+    }
+
+    // Ganti tema tidak boleh mengirim salinan pengaturan yang basi: port yang
+    // baru disimpan harus ikut, dan isian yang sedang diketik tidak tersentuh.
+    themeSelect.addEventListener("change", () => {
+      void (async () => {
+        const fresh = snapshot?.settings;
+        if (!fresh) {
+          return;
+        }
+        const wanted = themeSelect.value;
+        applyTheme(wanted);
+        try {
+          await call("save_settings", { settings: { ...fresh, theme: wanted } });
+          banner(`Theme saved: ${themeLabel(wanted)}.`, "success");
+          await refresh();
+        } catch {
+          applyTheme(fresh.theme);
+          themeSelect.value = fresh.theme;
+        }
+      })();
     });
-    actions.appendChild(save);
-    grid.appendChild(actions);
-    body.appendChild(grid);
+
+    update();
   });
+}
+
+// ---------------------------------------------------------------- dialog
+
+type TextPrompt = {
+  label: string;
+  hint?: string;
+  validate: (raw: string) => string | null;
+};
+
+// Satu kolom teks dengan validasi. Enter menjalankan Run karena Run satu-satunya
+// tombol submit di form; Cancel adalah tombol biasa.
+function askText(title: string, prompt: TextPrompt): Promise<string | null> {
+  const dialog = el<HTMLDialogElement>("dialog");
+  const form = el<HTMLFormElement>("dialog-form");
+  const body = el<HTMLDivElement>("dialog-body");
+  const cancel = el<HTMLButtonElement>("dialog-cancel");
+
+  // Dialog yang tertinggal terbuka tidak boleh membuat showModal() gagal.
+  if (dialog.open) {
+    dialog.close("cancel");
+  }
+
+  el("dialog-title").textContent = title;
+  body.innerHTML = "";
+  const wrap = document.createElement("label");
+  wrap.appendChild(document.createTextNode(prompt.label));
+  const input = document.createElement("input");
+  input.type = "text";
+  input.name = "name";
+  input.autofocus = true;
+  input.required = true;
+  input.spellcheck = false;
+  wrap.appendChild(input);
+  if (prompt.hint) {
+    const hint = document.createElement("span");
+    hint.className = "panel-note";
+    hint.textContent = prompt.hint;
+    wrap.appendChild(hint);
+  }
+  const error = document.createElement("span");
+  error.className = "field-error";
+  error.setAttribute("role", "alert");
+  wrap.appendChild(error);
+  body.appendChild(wrap);
+
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    const finish = (value: string | null): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      input.removeEventListener("input", onInput);
+      form.removeEventListener("submit", onSubmit);
+      cancel.removeEventListener("click", onCancel);
+      dialog.removeEventListener("cancel", onCancel);
+      if (dialog.open) {
+        dialog.close(value === null ? "cancel" : "ok");
+      }
+      resolve(value);
+    };
+    const validate = (): boolean => {
+      const message = prompt.validate(input.value);
+      error.textContent = message ?? "";
+      if (message === null) {
+        input.removeAttribute("aria-invalid");
+      } else {
+        input.setAttribute("aria-invalid", "true");
+      }
+      return message === null;
+    };
+    const onInput = (): void => {
+      validate();
+    };
+    const onSubmit = (event: SubmitEvent): void => {
+      event.preventDefault();
+      if (!validate()) {
+        input.focus();
+        return;
+      }
+      finish(input.value.trim());
+    };
+    const onCancel = (): void => {
+      finish(null);
+    };
+    input.addEventListener("input", onInput);
+    form.addEventListener("submit", onSubmit);
+    cancel.addEventListener("click", onCancel);
+    // Escape membatalkan lewat kejadian cancel. Kejadian close tidak dipakai:
+    // dialog yang ditutup paksa (misalnya sisa dialog sebelumnya) tidak boleh
+    // membatalkan permintaan yang baru.
+    dialog.addEventListener("cancel", onCancel);
+    validate();
+    dialog.showModal();
+    input.focus();
+  });
+}
+
+function projectNameError(raw: string): string | null {
+  const text = raw.trim();
+  if (text === "") {
+    return "Enter a project name.";
+  }
+  if (text.length > 40) {
+    return "Use at most 40 characters.";
+  }
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(text)) {
+    return "Use lowercase letters, digits and hyphens, starting with a letter or digit.";
+  }
+  if (text.endsWith("-")) {
+    return "Do not end with a hyphen.";
+  }
+  return null;
 }
 
 async function openQuickApp(kind: string, title: string): Promise<void> {
-  const dialog = el<HTMLDialogElement>("dialog");
-  el("dialog-title").textContent = title;
-  const body = el("dialog-body");
-  body.innerHTML = "";
-  const wrap = document.createElement("label");
-  wrap.textContent = "Project name (lowercase letters, digits, hyphens)";
-  const input = document.createElement("input");
-  wrap.appendChild(input);
-  body.appendChild(wrap);
-
-  // WordPress mengunduh arsip, jadi checksum wajib diisi.
-  const needsChecksum = kind === "wordpress";
-  const checksumWrap = document.createElement("label");
-  checksumWrap.textContent = needsChecksum
-    ? "SHA-256 of the WordPress archive (required, see wordpress.org/download)"
-    : "SHA-256 (only needed when the project downloads an archive)";
-  const checksumInput = document.createElement("input");
-  checksumWrap.appendChild(checksumInput);
-  checksumWrap.hidden = !needsChecksum;
-  body.appendChild(checksumWrap);
-  const ok = await new Promise<boolean>((resolve) => {
-    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
-    dialog.showModal();
+  const name = await askText(title, {
+    label: "Project name (lowercase letters, digits, hyphens)",
+    hint: "The folder is created in www with this name.",
+    validate: projectNameError,
   });
-  if (!ok || !input.value.trim()) {
+  if (name === null) {
     return;
   }
-  const plan = await call<{ name: string; dir: string }>("quick_app", {
-    kind,
-    name: input.value.trim(),
-    checksum: needsChecksum ? checksumInput.value.trim() : null,
-  });
-  banner(`Project ${plan.name} created at ${plan.dir}`);
+  try {
+    const plan = await call<{ name: string; dir: string }>("quick_app", { kind, name });
+    banner(`Project ${plan.name} created at ${plan.dir}`, "success");
+  } catch {
+    // call() sudah menampilkan galatnya di banner.
+  }
   await refresh();
 }
+
+// ---------------------------------------------------------------- menu
 
 function buildMenu(nodes: MenuNode[], nested = false): HTMLElement {
   const box = document.createElement("div");
   if (nested) {
     box.className = "submenu";
+    box.setAttribute("role", "menu");
   }
   for (const node of nodes) {
     if (node.separator) {
       const line = document.createElement("div");
       line.className = "menu-sep";
+      line.setAttribute("role", "separator");
       box.appendChild(line);
       continue;
     }
     const item = document.createElement("div");
     item.className = "menu-item";
+    item.setAttribute("role", "menuitem");
+    item.tabIndex = -1;
 
     const check = document.createElement("span");
     check.className = "check";
@@ -454,17 +942,229 @@ function buildMenu(nodes: MenuNode[], nested = false): HTMLElement {
       arrow.className = "arrow";
       arrow.textContent = "›";
       item.appendChild(arrow);
+      item.setAttribute("aria-haspopup", "menu");
+      item.setAttribute("aria-expanded", "false");
       item.appendChild(buildMenu(node.submenu, true));
+      item.addEventListener("mouseenter", () => {
+        item.classList.add("open");
+        item.setAttribute("aria-expanded", "true");
+        fitSubmenu(item);
+      });
+      item.addEventListener("mouseleave", () => {
+        item.classList.remove("open");
+        item.setAttribute("aria-expanded", "false");
+      });
+      // Fokus saja tidak membuka submenu; kalau sudah dibuka lewat papan tik,
+      // posisinya dihitung ulang saat fokus berpindah.
+      item.addEventListener("focus", () => {
+        if (item.classList.contains("open")) {
+          fitSubmenu(item);
+        }
+      });
     } else if (node.action) {
       const action = node.action;
       item.addEventListener("click", () => {
         hideMenu();
         action();
       });
+    } else {
+      item.setAttribute("aria-disabled", "true");
     }
     box.appendChild(item);
   }
   return box;
+}
+
+function childItems(node: HTMLElement): HTMLElement[] {
+  const parent = node.parentElement;
+  if (!parent) {
+    return [];
+  }
+  return Array.from(parent.children).filter(
+    (child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains("menu-item"),
+  );
+}
+
+// Submenu memakai posisi fixed dan ditempatkan dari ukuran item induk, jadi
+// tidak terpotong oleh menu yang bisa menggulir, dan bisa dibalik ke kiri bila
+// tidak muat di tepi kanan jendela.
+function fitSubmenu(item: HTMLElement): void {
+  const sub = item.querySelector(":scope > .submenu");
+  if (!(sub instanceof HTMLElement)) {
+    return;
+  }
+  sub.style.maxHeight = `${Math.max(120, window.innerHeight - 16)}px`;
+  sub.classList.add("measure");
+  const measured = sub.getBoundingClientRect();
+  sub.classList.remove("measure");
+  const itemRect = item.getBoundingClientRect();
+
+  let left = itemRect.right - 2;
+  const flipped = left + measured.width > window.innerWidth - 8;
+  if (flipped) {
+    left = itemRect.left - measured.width + 2;
+  }
+  if (left < 8) {
+    left = 8;
+  }
+  let top = itemRect.top - 5;
+  if (top + measured.height > window.innerHeight - 8) {
+    top = window.innerHeight - 8 - measured.height;
+  }
+  if (top < 8) {
+    top = 8;
+  }
+  sub.classList.toggle("flip", flipped);
+  sub.style.left = `${Math.round(left)}px`;
+  sub.style.top = `${Math.round(top)}px`;
+}
+
+function placeMenu(x: number, y: number): void {
+  const menu = el<HTMLDivElement>("menu");
+  menu.classList.remove("hidden");
+  menu.style.maxHeight = `${Math.max(120, window.innerHeight - 16)}px`;
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+  // Dua putaran ukur: tinggi menu bisa berubah setelah lebarnya ditetapkan.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const rect = menu.getBoundingClientRect();
+    let left = x;
+    let top = y;
+    if (left + rect.width > window.innerWidth - 8) {
+      left = window.innerWidth - rect.width - 8;
+    }
+    if (top + rect.height > window.innerHeight - 8) {
+      top = window.innerHeight - rect.height - 8;
+    }
+    menu.style.left = `${Math.max(8, Math.round(left))}px`;
+    menu.style.top = `${Math.max(8, Math.round(top))}px`;
+  }
+}
+
+function focusFirstItem(): void {
+  const menu = el<HTMLDivElement>("menu");
+  const first = Array.from(menu.children).find(
+    (child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains("menu-item"),
+  );
+  if (first) {
+    first.focus();
+  }
+}
+
+function openMenuAt(x: number, y: number): void {
+  const menu = el<HTMLDivElement>("menu");
+  menu.innerHTML = "";
+  // buildMenu mengembalikan wadah; isinya dipindah ke #menu supaya item menu
+  // menjadi anak langsung #menu (dipakai untuk fokus dan navigasi panah).
+  const built = buildMenu(menuNodes());
+  while (built.firstChild) {
+    menu.appendChild(built.firstChild);
+  }
+  placeMenu(x, y);
+  el("menu-button").setAttribute("aria-expanded", "true");
+  focusFirstItem();
+}
+
+function showMenu(): void {
+  const button = el("menu-button").getBoundingClientRect();
+  openMenuAt(button.left + 8, button.bottom + 2);
+}
+
+function hideMenu(): void {
+  el("menu").classList.add("hidden");
+  el("menu-button").setAttribute("aria-expanded", "false");
+}
+
+function menuVisible(): boolean {
+  return !el("menu").classList.contains("hidden");
+}
+
+function handleMenuKey(event: KeyboardEvent): void {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !active.classList.contains("menu-item")) {
+    return;
+  }
+  const submenu = active.querySelector(":scope > .submenu");
+  switch (event.key) {
+    case "ArrowDown":
+    case "ArrowUp": {
+      event.preventDefault();
+      const items = childItems(active);
+      const index = items.indexOf(active);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next = items[(index + step + items.length) % items.length];
+      if (next) {
+        next.focus();
+      }
+      break;
+    }
+    case "Home":
+    case "End": {
+      event.preventDefault();
+      const items = childItems(active);
+      const next = event.key === "Home" ? items[0] : items[items.length - 1];
+      if (next) {
+        next.focus();
+      }
+      break;
+    }
+    case "ArrowRight": {
+      if (submenu instanceof HTMLElement) {
+        event.preventDefault();
+        active.classList.add("open");
+        active.setAttribute("aria-expanded", "true");
+        fitSubmenu(active);
+        const first = childItems(submenu)[0] ?? (submenu.querySelector(".menu-item") as HTMLElement | null);
+        if (first) {
+          first.focus();
+        }
+      }
+      break;
+    }
+    case "ArrowLeft": {
+      const box = active.parentElement;
+      if (box && box.classList.contains("submenu")) {
+        event.preventDefault();
+        const owner = box.parentElement;
+        if (owner instanceof HTMLElement) {
+          owner.classList.remove("open");
+          owner.setAttribute("aria-expanded", "false");
+          owner.focus();
+        }
+      }
+      break;
+    }
+    case "Escape": {
+      event.preventDefault();
+      const box = active.parentElement;
+      if (box && box.classList.contains("submenu")) {
+        const owner = box.parentElement;
+        if (owner instanceof HTMLElement) {
+          owner.classList.remove("open");
+          owner.setAttribute("aria-expanded", "false");
+          owner.focus();
+          break;
+        }
+      }
+      hideMenu();
+      el("menu-button").focus();
+      break;
+    }
+    case "Enter":
+    case " ": {
+      event.preventDefault();
+      if (submenu instanceof HTMLElement) {
+        active.classList.toggle("open");
+        active.setAttribute("aria-expanded", active.classList.contains("open") ? "true" : "false");
+        fitSubmenu(active);
+      } else {
+        active.click();
+      }
+      break;
+    }
+    default:
+      break;
+  }
 }
 
 function versionSubmenu(componentId: string): MenuNode[] {
@@ -477,7 +1177,7 @@ function versionSubmenu(componentId: string): MenuNode[] {
     check: version === component.active,
     action: async () => {
       await call("switch_version", { id: componentId, version });
-      banner(`${componentId} switched to version ${version}`);
+      banner(`${componentId} switched to version ${version}`, "success");
       await refresh();
     },
   }));
@@ -486,17 +1186,34 @@ function versionSubmenu(componentId: string): MenuNode[] {
 function serviceMenu(serviceId: string): MenuNode[] {
   const service = snapshot?.services.find((item) => item.id === serviceId);
   const running = service?.running ?? false;
-  return [
-    { label: running ? `Stop ${service?.display ?? serviceId}` : `Start ${service?.display ?? serviceId}`, action: async () => {
+  const display = service?.display ?? serviceId;
+  const nodes: MenuNode[] = [
+    {
+      label: running ? `Stop ${display}` : `Start ${display}`,
+      icon: running ? "m_stop" : "m_start",
+      action: async () => {
         if (running) {
           await call("stop_service", { id: serviceId });
         } else {
           await call("start_service", { id: serviceId });
         }
         await refresh();
-      } },
-    { label: "Log", action: () => void openLog(serviceId) },
+      },
+    },
   ];
+  if (running) {
+    nodes.push({
+      label: `Restart ${display}`,
+      icon: "m_restart",
+      action: async () => {
+        await call("restart_service", { id: serviceId });
+        banner(`${display} restarted.`, "success");
+        await refresh();
+      },
+    });
+  }
+  nodes.push({ label: "Log", action: () => void openLog(serviceId) });
+  return nodes;
 }
 
 function menuNodes(): MenuNode[] {
@@ -510,15 +1227,20 @@ function menuNodes(): MenuNode[] {
       label: "Larasan",
       icon: "m_app",
       submenu: [
-        { label: "About Larasan", action: () => banner(`Larasan 0.1.3\nRoot: ${snapshot?.root ?? ""}\nHosts: ${snapshot?.hosts_path ?? ""}`) },
+        { label: "About Larasan", action: openAbout },
+        { label: "Help", action: openHelp },
       ],
     },
     {
       label: "www",
       icon: "m_www",
       submenu: [
-        ...sites.map<MenuNode>((site) => ({ label: site.name, action: () => void call("open_url", { url: site.url }) })),
+        ...sites.map<MenuNode>((site) => ({
+          label: site.paused ? `${site.name} (paused)` : site.name,
+          action: () => void call("open_url", { url: site.url }),
+        })),
         { separator: true, label: "" },
+        { label: "Sites...", action: openSites },
         { label: "Open the www folder", action: () => void call("open_path", { kind: "www" }) },
       ],
     },
@@ -539,6 +1261,7 @@ function menuNodes(): MenuNode[] {
         { label: "Log", action: () => void openLog() },
         { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
+        { label: "Help", icon: "m_help", action: openHelp },
       ],
     },
     { separator: true, label: "" },
@@ -554,19 +1277,39 @@ function menuNodes(): MenuNode[] {
       check: (snapshot?.services ?? []).some((service) => service.id === "mysql" && service.running),
       submenu: [
         ...serviceMenu("mysql"),
-        { label: "Backup database", action: () => void openPanel("Backup database", (body) => {
-            body.textContent = "Enter a database name and run the backup. Files are written to data/backups.";
-            const input = document.createElement("input");
-            const run = document.createElement("button");
-            run.className = "link-btn";
-            run.textContent = "Back up now";
-            run.addEventListener("click", async () => {
-              const path = await call<string>("backup_now", { engine: "mysql", database: input.value.trim() });
-              banner(`Backup written: ${path}`);
-            });
-            body.appendChild(input);
-            body.appendChild(run);
-          }) },
+        {
+          label: "Backup database",
+          action: () =>
+            void openPanel("Backup database", (body) => {
+              const note = document.createElement("p");
+              note.className = "panel-note";
+              note.textContent = "Enter a database name and run the backup. Files are written to data/backups.";
+              const input = document.createElement("input");
+              input.placeholder = "database name";
+              input.setAttribute("aria-label", "Database name");
+              const row = panelActions(body);
+              const run = actionButton("Back up now", () => {
+                void (async () => {
+                  const name = input.value.trim();
+                  if (name === "") {
+                    banner("Enter a database name first.", "error");
+                    return;
+                  }
+                  run.disabled = true;
+                  try {
+                    const path = await call<string>("backup_now", { engine: "mysql", database: name });
+                    banner(`Backup written: ${path}`, "success");
+                  } catch {
+                    // call() sudah menampilkan galatnya di banner.
+                  } finally {
+                    run.disabled = false;
+                  }
+                })();
+              });
+              row.append(input, run);
+              body.prepend(note);
+            }),
+        },
         { label: "dir: data", action: () => void call("open_path", { kind: "data" }) },
       ],
     },
@@ -588,26 +1331,131 @@ function menuNodes(): MenuNode[] {
     },
     { separator: true, label: "" },
     anyRunning
-      ? { label: "Stop", icon: "m_stop", action: async () => { await call("stop_all"); await refresh(); } }
-      : { label: "Start", icon: "m_stop", action: async () => { await call("start_all"); await refresh(); } },
+      ? {
+          label: "Stop",
+          icon: "m_stop",
+          action: async () => {
+            await call("stop_all");
+            await refresh();
+          },
+        }
+      : {
+          label: "Start",
+          icon: "m_start",
+          action: async () => {
+            await call("start_all");
+            await refresh();
+          },
+        },
     { separator: true, label: "" },
     { label: "Preferences...", icon: "m_prefs", action: openSettings },
   ];
 }
 
-function showMenu(): void {
-  const menu = el<HTMLDivElement>("menu");
-  menu.innerHTML = "";
-  menu.appendChild(buildMenu(menuNodes()));
-  const button = el("menu-button").getBoundingClientRect();
-  menu.style.left = `${button.left + 8}px`;
-  menu.style.top = `${button.bottom + 2}px`;
-  menu.classList.remove("hidden");
+// ---------------------------------------------------------------- panels lain
+
+function openSites(): void {
+  openPanel("Sites", (body) => {
+    const sites = snapshot?.sites ?? [];
+    if (sites.length === 0) {
+      const note = document.createElement("p");
+      note.className = "panel-note";
+      note.textContent = "There are no folders in www yet. Create a project from the Quick app menu.";
+      body.appendChild(note);
+      return;
+    }
+    const list = document.createElement("div");
+    list.className = "setup-list";
+    for (const site of sites) {
+      const row = document.createElement("div");
+      row.className = "setup-row";
+      const name = document.createElement("span");
+      name.className = "setup-name";
+      name.textContent = site.name;
+      const state = document.createElement("span");
+      state.className = "setup-state";
+      state.textContent = site.paused ? "paused" : site.url;
+      const actions = document.createElement("span");
+      actions.className = "setup-actions";
+      actions.appendChild(actionButton("Open", () => void call("open_url", { url: site.url })));
+      actions.appendChild(
+        actionButton(site.paused ? "Resume" : "Pause", () => {
+          void (async () => {
+            try {
+              await call("set_site_paused", { name: site.name, paused: !site.paused });
+              banner(`${site.name} ${site.paused ? "resumed" : "paused"}.`, "success");
+            } catch {
+              // call() sudah menampilkan galatnya di banner.
+            }
+            await refresh();
+            openSites();
+          })();
+        }),
+      );
+      actions.appendChild(actionButton("Open www folder", () => void call("open_path", { kind: "www" })));
+      row.append(name, state, actions);
+      list.appendChild(row);
+    }
+    body.appendChild(list);
+  });
 }
 
-function hideMenu(): void {
-  el("menu").classList.add("hidden");
+function openHelp(): void {
+  openPanel("Help", (body) => {
+    const sections: Array<[string, string]> = [
+      ["Right-click menu", "Right-click anywhere in the window to open the menu at the pointer. Inside a text box or a log the normal copy and paste menu appears instead."],
+      ["Keyboard", "Tab moves between buttons. With the menu open, the arrow keys move, Right opens a submenu, Left closes it, Enter runs the item, and Escape closes the menu."],
+      ["Services", "The switch on each row starts or stops that service. Stop and Start in the menu act on every service at once."],
+      ["Sites", "Projects live in www. Use Tools > Set up components to install PHP and the web server, and www > Sites to pause or open a site."],
+      ["Log and php.ini", "Tools > Log follows the service log. PHP > php.ini shows the file read only; edit it from the etc folder and restart PHP."],
+      ["Updates", "The arrow button in the top right asks GitHub for the newest release."],
+    ];
+    for (const [title, text] of sections) {
+      const heading = document.createElement("h3");
+      heading.textContent = title;
+      heading.className = "help-heading";
+      const paragraph = document.createElement("p");
+      paragraph.className = "panel-note";
+      paragraph.textContent = text;
+      body.append(heading, paragraph);
+    }
+  });
 }
+
+function openAbout(): void {
+  openPanel("About Larasan", (body) => {
+    const current = snapshot;
+    const rows: Array<[string, string]> = [
+      ["Version", VERSION],
+      ["Root folder", current?.root ?? "unknown"],
+      ["Hosts file", current?.hosts_path ?? "unknown"],
+      ["Administrator", current?.elevated ? "yes" : "no"],
+      ["Web server", current?.settings.web_server ?? "unknown"],
+      ["PHP", current?.components.find((item) => item.id === "php")?.active ?? "not installed"],
+      ["MariaDB", current?.components.find((item) => item.id === "mariadb")?.active ?? "not installed"],
+    ];
+    const list = document.createElement("div");
+    list.className = "setup-list";
+    for (const [label, value] of rows) {
+      const row = document.createElement("div");
+      row.className = "setup-row";
+      const name = document.createElement("span");
+      name.className = "setup-name";
+      name.textContent = label;
+      const state = document.createElement("span");
+      state.className = "setup-state";
+      state.textContent = value;
+      row.append(name, state);
+      list.appendChild(row);
+    }
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent = "Larasan manages a web server, PHP and databases in a single portable folder.";
+    body.append(note, list);
+  });
+}
+
+// ---------------------------------------------------------------- refresh
 
 function reportText(report: ActionReport): string {
   const parts: string[] = [];
@@ -625,13 +1473,88 @@ function reportText(report: ActionReport): string {
 
 let setupPrompted = false;
 
-async function refresh(): Promise<void> {
-  const next = await call<Snapshot>("snapshot");
+const ACTION_BUTTONS = [
+  "menu-button",
+  "btn-toggle",
+  "btn-web",
+  "btn-database",
+  "btn-terminal",
+  "btn-root",
+  "btn-help",
+  "btn-question",
+  "btn-preferences",
+  "btn-update",
+];
+
+function setActionsEnabled(enabled: boolean): void {
+  for (const id of ACTION_BUTTONS) {
+    const node = document.getElementById(id);
+    if (node instanceof HTMLButtonElement) {
+      node.disabled = !enabled;
+    }
+  }
+}
+
+// Keadaan galat: jendela tidak boleh kosong dengan pesan teknis mentah dan
+// tombol yang tetap bisa ditekan.
+function renderFatalError(message: string): void {
+  snapshot = null;
+  stopLogTimer();
+  el("service-list").innerHTML = "";
+  el("port-list").innerHTML = "";
+  el("toggle-label").textContent = "Start";
+  const deadIcon = el("btn-toggle").querySelector(".ico");
+  if (deadIcon) {
+    deadIcon.innerHTML = ICONS.start;
+  }
+  const box = el<HTMLDivElement>("dashboard-error");
+  box.innerHTML = "";
+  box.classList.remove("hidden");
+
+  const title = document.createElement("h2");
+  title.textContent = "Larasan could not read its data folder";
+  const text = document.createElement("p");
+  text.textContent =
+    "The dashboard stays empty until the snapshot loads. data/state.json may be damaged, or another copy of Larasan may be using the folder.";
+  const actions = document.createElement("div");
+  actions.className = "dash-error-actions";
+  const retry = document.createElement("button");
+  retry.className = "primary";
+  retry.textContent = "Try again";
+  retry.addEventListener("click", () => {
+    retry.disabled = true;
+    void refresh().finally(() => {
+      retry.disabled = false;
+    });
+  });
+  const open = document.createElement("button");
+  open.textContent = "Open data folder";
+  open.addEventListener("click", () => {
+    void call("open_path", { kind: "data" }).catch(() => undefined);
+  });
+  actions.append(retry, open);
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Technical details";
+  const pre = document.createElement("pre");
+  pre.textContent = message;
+  details.append(summary, pre);
+  box.append(title, text, actions, details);
+
+  setActionsEnabled(false);
+  clearBanner();
+  syncBannerSpace();
+}
+
+function renderSnapshot(next: Snapshot): void {
   snapshot = next;
+  el("dashboard-error").classList.add("hidden");
+  setActionsEnabled(true);
   applyTheme(next.settings.theme);
 
   const phpVersion = next.components.find((item) => item.id === "php")?.active ?? "";
-  el("window-title").textContent = `Larasan 2026 v0.1.3 [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
+  el("window-title").textContent =
+    `Larasan 2026 v${VERSION} [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
 
   renderServices(next.services);
 
@@ -644,51 +1567,72 @@ async function refresh(): Promise<void> {
   }
 
   if (!setupPrompted) {
-    const installed = (id: string): boolean => (next.components.find((item) => item.id === id)?.installed.length ?? 0) > 0;
+    const installed = (id: string): boolean =>
+      (next.components.find((item) => item.id === id)?.installed.length ?? 0) > 0;
     if (!installed("apache") || !installed("php") || !installed("mariadb")) {
       setupPrompted = true;
       openSetup();
     }
   }
 
+  // Catatan startup hanya tampil sekali, dengan gaya info, dan tidak menimpa
+  // pesan aksi yang baru saja muncul.
   const notes = [...next.notes];
   if (!next.elevated) {
     notes.push("Not running as Administrator: Windows will refuse changes to the hosts file.");
   }
-  banner(notes.join("\n"), "error");
+  const key = notes.join("\n");
+  if (key !== "" && key !== lastNotes) {
+    lastNotes = key;
+    banner(key, "info");
+  }
+  syncBannerSpace();
 }
+
+async function refresh(): Promise<void> {
+  try {
+    const next = await invoke<Snapshot>("snapshot");
+    renderSnapshot(next);
+  } catch (error) {
+    renderFatalError(String(error));
+  }
+}
+
+// ---------------------------------------------------------------- wiring
 
 function wire(): void {
   el("menu-button").addEventListener("click", () => {
-    if (el("menu").classList.contains("hidden")) {
-      showMenu();
-    } else {
+    if (menuVisible()) {
       hideMenu();
+    } else {
+      showMenu();
     }
   });
 
   document.addEventListener("click", (event) => {
-    const target = event.target as HTMLElement;
-    if (!target.closest("#menu") && !target.closest("#menu-button")) {
-      hideMenu();
+    const target = event.target;
+    if (target instanceof Element && (target.closest("#menu") || target.closest("#menu-button"))) {
+      return;
     }
+    hideMenu();
   });
 
-  // Laragon membuka menu dengan klik kanan di mana saja di jendela.
+  // Laragon membuka menu dengan klik kanan di mana saja di jendela. Di dalam
+  // kotak isian dan blok teks, menu bawaan (salin/tempel) yang dipakai.
   document.addEventListener("contextmenu", (event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest("input, textarea, select, pre, [contenteditable='true']")) {
+      return;
+    }
     event.preventDefault();
-    const menu = el<HTMLDivElement>("menu");
-    menu.innerHTML = "";
-    menu.appendChild(buildMenu(menuNodes()));
-    menu.style.left = `${event.clientX}px`;
-    menu.style.top = `${event.clientY}px`;
-    menu.classList.remove("hidden");
+    openMenuAt(event.clientX, event.clientY);
   });
 
+  el("menu").addEventListener("keydown", handleMenuKey);
   el("panel-close").addEventListener("click", closePanel);
-  const aboutText = "Larasan manages a web server, PHP and databases in a single portable folder.";
-  el("btn-help").addEventListener("click", () => banner(aboutText));
-  el("btn-question").addEventListener("click", () => banner(aboutText));
+  el("banner-close").addEventListener("click", clearBanner);
+  el("btn-help").addEventListener("click", openHelp);
+  el("btn-question").addEventListener("click", openAbout);
   el("btn-preferences").addEventListener("click", openSettings);
 
   for (const [id, action] of [
@@ -716,12 +1660,16 @@ function wire(): void {
     label.textContent = running ? "Stopping..." : "Starting...";
     try {
       const report = await call<ActionReport>(running ? "stop_all" : "start_all");
-      banner(reportText(report) || (running ? "All services stopped" : "All services were asked to start"),
-        report.failed.length ? "error" : "info");
+      banner(
+        reportText(report) || (running ? "All services stopped" : "All services were asked to start"),
+        report.failed.length ? "error" : "success",
+      );
       await refresh();
+    } catch {
+      // call() sudah menampilkan galatnya di banner.
     } finally {
       button.dataset.busy = "0";
-      button.disabled = false;
+      button.disabled = snapshot === null;
       button.removeAttribute("aria-busy");
       if (label.textContent === "Stopping..." || label.textContent === "Starting...") {
         label.textContent = previous;
@@ -730,25 +1678,35 @@ function wire(): void {
   });
 
   el("btn-web").addEventListener("click", () => {
-    const site = snapshot?.sites.find((item) => !item.paused);
-    if (!site) {
+    const sites = snapshot?.sites ?? [];
+    if (sites.length === 0) {
       banner("There are no folders in www yet. Create a project from the Quick app menu.", "error");
       return;
     }
-    void call("open_url", { url: site.url });
+    const openSite = sites.find((item) => !item.paused);
+    if (!openSite) {
+      banner("Every site is paused, so there is nothing to open. Use www > Sites to resume one.", "error");
+      return;
+    }
+    void call("open_url", { url: openSite.url });
   });
 
   el("btn-database").addEventListener("click", () => {
-    const rows = (snapshot?.services ?? []).filter((service) => service.id === "mysql" || service.id === "postgres");
+    const rows = (snapshot?.services ?? []).filter(
+      (service) => service.id === "mysql" || service.id === "postgres",
+    );
     openPanel("Database", (body) => {
       const pre = document.createElement("pre");
       pre.textContent = rows
-        .map((service) => `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`)
+        .map(
+          (service) =>
+            `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`,
+        )
         .join("\n");
       body.appendChild(pre);
       const hint = document.createElement("p");
+      hint.className = "panel-note";
       hint.textContent = "Backup and data folders are in the MySQL and PostgreSQL menus.";
-      hint.style.marginTop = "10px";
       body.appendChild(hint);
     });
   });
@@ -768,12 +1726,28 @@ function wire(): void {
 
   el("btn-terminal").addEventListener("click", () => void call("open_path", { kind: "terminal" }));
   el("btn-root").addEventListener("click", () => void call("open_path", { kind: "root" }));
+
+  window.addEventListener("resize", () => {
+    syncBannerSpace();
+    // Menu yang sedang terbuka digeser ulang, bukan ditutup: jendela bisa
+    // berubah ukuran tanpa pengguna menyentuh menu.
+    if (menuVisible()) {
+      const rect = el("menu").getBoundingClientRect();
+      placeMenu(rect.left, rect.top);
+    }
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => syncBannerSpace()).observe(el("banner"));
+  }
 }
 
 // Penyegaran ringan: hanya status proses, tanpa rebuild_specs atau is_elevated.
 function startStatusPolling(): void {
   window.setInterval(() => {
     void (async () => {
+      if (!snapshot) {
+        return;
+      }
       try {
         const statuses = await invoke<ServiceStatus[]>("service_status");
         if (!snapshot) {
@@ -798,9 +1772,12 @@ function startStatusPolling(): void {
 
 window.addEventListener("DOMContentLoaded", () => {
   wire();
+  syncBannerSpace();
   void refresh();
   startStatusPolling();
 });
+
+// ---------------------------------------------------------------- pembaruan
 
 type UpdateInfo = {
   available: boolean;
@@ -955,6 +1932,8 @@ function wireUpdates(): void {
   });
 }
 
+// ---------------------------------------------------------------- penyiapan
+
 type SetupItem = {
   id: string;
   display: string;
@@ -981,19 +1960,67 @@ type SetupProgress = {
   error: string | null;
 };
 
-const THEMES: Array<[string, string]> = [
-  ["light", "Light"],
-  ["dark", "Dark"],
-  ["blue", "Blue"],
-];
+// Keadaan penyiapan hidup di luar panel: menutup panel tidak menghentikan
+// unduhan, dan membukanya lagi menampilkan progres yang sedang berjalan.
+type SetupUi = {
+  running: boolean;
+  status: string;
+  barValue: number;
+  barVisible: boolean;
+};
 
-function applyTheme(name: string): void {
-  const chosen = THEMES.some(([value]) => value === name) ? name : "light";
-  document.documentElement.dataset.theme = chosen;
+let setupUi: SetupUi = { running: false, status: "", barValue: 0, barVisible: false };
+let setupTimer = 0;
+let setupRender: (() => void) | null = null;
+
+function stopSetupPolling(): void {
+  if (setupTimer !== 0) {
+    window.clearInterval(setupTimer);
+    setupTimer = 0;
+  }
 }
 
-function megabytes(bytes: number): string {
-  return `${(bytes / 1048576).toFixed(1)} MB`;
+function applySetupProgress(progress: SetupProgress): void {
+  if (progress.error !== null) {
+    setupUi.running = false;
+    setupUi.barVisible = false;
+    setupUi.status = `Setup failed: ${progress.error}`;
+    stopSetupPolling();
+  } else if (!progress.running && progress.stage === "done") {
+    setupUi.running = false;
+    setupUi.barValue = 100;
+    setupUi.barVisible = true;
+    setupUi.status = `Done: ${progress.finished.join(", ")}. Press Start to run the services.`;
+    stopSetupPolling();
+    void refresh();
+  } else if (progress.total !== null && progress.total > 0) {
+    const percent = Math.round((progress.downloaded / progress.total) * 100);
+    setupUi.barValue = percent;
+    setupUi.barVisible = true;
+    setupUi.status = `${progress.component}: ${progress.stage} ${percent}% (${megabytes(progress.downloaded)} of ${megabytes(progress.total)})`;
+  } else if (progress.downloaded > 0) {
+    setupUi.barVisible = true;
+    setupUi.status = `${progress.component}: ${progress.stage} ${megabytes(progress.downloaded)}`;
+  } else if (progress.component !== "") {
+    setupUi.status = `${progress.component}: ${progress.stage}`;
+  }
+  setupRender?.();
+}
+
+function startSetupPolling(): void {
+  stopSetupPolling();
+  setupTimer = window.setInterval(() => {
+    void (async () => {
+      try {
+        applySetupProgress(await invoke<SetupProgress>("setup_progress"));
+      } catch (error) {
+        setupUi.running = false;
+        setupUi.status = `Could not read setup progress: ${String(error)}`;
+        stopSetupPolling();
+        setupRender?.();
+      }
+    })();
+  }, 500);
 }
 
 function openSetup(): void {
@@ -1001,13 +2028,13 @@ function openSetup(): void {
     const box = document.createElement("div");
     box.className = "grid full";
     const intro = document.createElement("p");
-    intro.className = "full";
-    intro.textContent = "Larasan does not ship Apache, PHP or MariaDB. This panel downloads the newest official Windows build of each one, checks the SHA256 published by the vendor, and unpacks it into the portable folder.";
+    intro.className = "full panel-note";
+    intro.textContent =
+      "Larasan does not ship Apache, PHP or MariaDB. This panel downloads the newest official Windows build of each one, checks the SHA256 published by the vendor, and unpacks it into the portable folder.";
     const list = document.createElement("div");
     list.className = "full setup-list";
     const status = document.createElement("p");
-    status.className = "full";
-    status.textContent = "Reading the vendor manifests...";
+    status.className = "full panel-status";
     const bar = document.createElement("progress");
     bar.className = "full";
     bar.max = 100;
@@ -1023,29 +2050,45 @@ function openSetup(): void {
     useSystem.className = "link-btn";
     useSystem.textContent = "Use the PHP already on this PC";
     useSystem.hidden = true;
-    row.append(installAll, useSystem);
+    const hide = document.createElement("button");
+    hide.className = "link-btn";
+    hide.textContent = "Close panel";
+    hide.addEventListener("click", closePanel);
+    row.append(installAll, useSystem, hide);
     box.append(intro, list, status, bar, row);
     body.appendChild(box);
 
-    let timer = 0;
-    const stopPolling = (): void => {
-      if (timer !== 0) {
-        window.clearInterval(timer);
-        timer = 0;
+    let plan: SetupPlan | null = null;
+
+    const renderUi = (): void => {
+      status.textContent = setupUi.status;
+      bar.hidden = !setupUi.barVisible;
+      bar.value = setupUi.barValue;
+      if (plan) {
+        installAll.hidden = setupUi.running || plan.missing.length === 0;
+        installAll.disabled = setupUi.running;
+      }
+      if (setupUi.running) {
+        status.textContent = `${setupUi.status} Closing this panel does not stop the download.`;
       }
     };
 
-    const renderPlan = (plan: SetupPlan): void => {
+    setupRender = renderUi;
+
+    const renderPlan = (next: SetupPlan): void => {
+      plan = next;
       list.innerHTML = "";
-      if (plan.error !== null) {
-        status.textContent = `Could not read the vendor manifests: ${plan.error}`;
+      if (next.error !== null) {
+        setupUi.status = `Could not read the vendor manifests: ${next.error}`;
+        renderUi();
         return;
       }
-      if (plan.items.length === 0) {
-        status.textContent = "No components to install.";
+      if (next.items.length === 0) {
+        setupUi.status = "No components to install.";
+        renderUi();
         return;
       }
-      for (const item of plan.items) {
+      for (const item of next.items) {
         const line = document.createElement("div");
         line.className = "setup-row";
         const name = document.createElement("span");
@@ -1053,69 +2096,37 @@ function openSetup(): void {
         name.textContent = `${item.display} ${item.version}`;
         const state = document.createElement("span");
         state.className = "setup-state";
-        const missing = plan.missing.includes(item.id);
-        state.textContent = missing ? "not installed" : "installed";
+        state.textContent = next.missing.includes(item.id) ? "not installed" : "installed";
         line.append(name, state);
         list.appendChild(line);
       }
-      installAll.hidden = plan.missing.length === 0;
-      status.textContent = plan.missing.length === 0
-        ? "Every component is installed. Press Start when you are ready."
-        : `${plan.missing.length} component(s) still missing. The download runs from the vendor's own server.`;
-      useSystem.hidden = plan.system_php === null;
-      if (plan.system_php !== null) {
-        useSystem.textContent = `Use the PHP at ${plan.system_php}`;
+      setupUi.status =
+        next.missing.length === 0
+          ? "Every component is installed. Press Start when you are ready."
+          : `${next.missing.length} component(s) still missing. The download runs from the vendor's own server.`;
+      useSystem.hidden = next.system_php === null;
+      if (next.system_php !== null) {
+        useSystem.textContent = `Use the PHP at ${next.system_php}`;
       }
-    };
-
-    const poll = (): void => {
-      void (async () => {
-        try {
-          const progress = await invoke<SetupProgress>("setup_progress");
-          if (progress.total !== null && progress.total > 0) {
-            bar.hidden = false;
-            const percent = Math.round((progress.downloaded / progress.total) * 100);
-            bar.value = percent;
-            status.textContent = `${progress.component}: ${progress.stage} ${percent}% (${megabytes(progress.downloaded)} of ${megabytes(progress.total)})`;
-          } else if (progress.downloaded > 0) {
-            bar.hidden = false;
-            status.textContent = `${progress.component}: ${progress.stage} ${megabytes(progress.downloaded)}`;
-          } else if (progress.component !== "") {
-            status.textContent = `${progress.component}: ${progress.stage}`;
-          }
-          if (progress.error !== null) {
-            stopPolling();
-            bar.hidden = true;
-            status.textContent = `Setup failed: ${progress.error}`;
-            installAll.hidden = false;
-            return;
-          }
-          if (!progress.running && progress.stage === "done") {
-            stopPolling();
-            bar.value = 100;
-            status.textContent = `Done: ${progress.finished.join(", ")}. Press Start to run the services.`;
-            await refresh();
-          }
-        } catch (error) {
-          stopPolling();
-          status.textContent = `Could not read setup progress: ${String(error)}`;
-        }
-      })();
+      renderUi();
     };
 
     installAll.addEventListener("click", () => {
       void (async () => {
-        installAll.hidden = true;
-        bar.hidden = false;
-        bar.value = 0;
-        status.textContent = "Starting the download...";
-        timer = window.setInterval(poll, 500);
+        setupUi.running = true;
+        setupUi.barVisible = true;
+        setupUi.barValue = 0;
+        setupUi.status = "Starting the download...";
+        renderUi();
+        startSetupPolling();
         try {
           await invoke("setup_start", { ids: [] });
         } catch (error) {
-          stopPolling();
-          status.textContent = `Setup failed: ${String(error)}`;
-          installAll.hidden = false;
+          setupUi.running = false;
+          setupUi.barVisible = false;
+          setupUi.status = `Setup failed: ${String(error)}`;
+          stopSetupPolling();
+          renderUi();
         }
       })();
     });
@@ -1123,29 +2134,37 @@ function openSetup(): void {
     useSystem.addEventListener("click", () => {
       void (async () => {
         try {
-          const plan = await invoke<SetupPlan>("setup_plan");
-          if (plan.system_php === null) {
+          const next = await invoke<SetupPlan>("setup_plan");
+          if (next.system_php === null) {
             return;
           }
-          await invoke("setup_use_system_php", { path: plan.system_php });
-          status.textContent = `PHP from ${plan.system_php} will be used. Apache and MariaDB still need to be installed.`;
+          await invoke("setup_use_system_php", { path: next.system_php });
+          setupUi.status = `PHP from ${next.system_php} will be used. Apache and MariaDB still need to be installed.`;
+          renderUi();
           await refresh();
         } catch (error) {
-          status.textContent = `Could not use the system PHP: ${String(error)}`;
+          setupUi.status = `Could not use the system PHP: ${String(error)}`;
+          renderUi();
         }
       })();
     });
 
+    renderUi();
+    if (setupUi.running) {
+      startSetupPolling();
+    }
     void (async () => {
       try {
-        const plan = await invoke<SetupPlan>("setup_plan");
-        renderPlan(plan);
+        renderPlan(await invoke<SetupPlan>("setup_plan"));
       } catch (error) {
-        status.textContent = `Could not read the vendor manifests: ${String(error)}`;
+        setupUi.status = `Could not read the vendor manifests: ${String(error)}`;
+        renderUi();
       }
     })();
   });
 }
+
+// ---------------------------------------------------------------- komponen
 
 type ComponentTemplate = {
   id: string;
@@ -1156,107 +2175,183 @@ type ComponentTemplate = {
   notes: string;
 };
 
+function versionError(raw: string): string | null {
+  const text = raw.trim();
+  if (text === "") {
+    return "Enter a version such as 8.3.14.";
+  }
+  if (!/^\d+(\.\d+)*$/.test(text)) {
+    return "Use digits and dots only, such as 8.3.14.";
+  }
+  return null;
+}
+
+function checksumError(raw: string, required: boolean): string | null {
+  const text = raw.trim();
+  if (text === "") {
+    return required ? "Paste the SHA256 you trust; this vendor publishes none." : null;
+  }
+  if (!/^[A-Fa-f0-9]{64}$/.test(text)) {
+    return "A SHA256 is 64 hexadecimal characters.";
+  }
+  return null;
+}
+
 function openComponents(): void {
   openPanel("Components", (body) => {
     const box = document.createElement("div");
     box.className = "grid full";
+    const note = document.createElement("p");
+    note.className = "full panel-note";
+    note.textContent =
+      "Larasan does not ship these binaries. Each row installs the version you type from the vendor's own site and checks the SHA256 you provide.";
     const status = document.createElement("p");
-    status.className = "full";
+    status.className = "full panel-status";
     status.textContent = "Reading the component catalog...";
     const list = document.createElement("div");
     list.className = "full setup-list";
-    box.append(status, list);
+    box.append(note, status, list);
     body.appendChild(box);
+
+    const renderRows = (templates: ComponentTemplate[]): void => {
+      list.innerHTML = "";
+      for (const template of templates) {
+        const view = snapshot?.components.find((item) => item.id === template.id);
+        const versions = view?.installed ?? [];
+
+        const row = document.createElement("div");
+        row.className = "setup-row setup-row-block";
+
+        const head = document.createElement("div");
+        head.className = "setup-row-head";
+        const name = document.createElement("span");
+        name.className = "setup-name";
+        name.textContent = versions.length ? `${template.display} — ${versions.join(", ")}` : template.display;
+
+        const controls = document.createElement("span");
+        controls.className = "setup-actions";
+
+        const versionInput = document.createElement("input");
+        versionInput.placeholder = "version";
+        versionInput.title = `Version of ${template.display} to install`;
+        versionInput.setAttribute("aria-label", `Version for ${template.display}`);
+
+        const checksumInput = document.createElement("input");
+        checksumInput.placeholder = "sha256";
+        checksumInput.title = template.checksum_url_template
+          ? "Leave empty to read the SHA256 from the vendor's checksum file."
+          : "This vendor publishes no checksum file, so paste the SHA256 you trust.";
+        checksumInput.setAttribute("aria-label", `SHA256 for ${template.display}`);
+
+        const install = document.createElement("button");
+        install.className = "link-btn";
+        install.textContent = "Install";
+
+        const hint = document.createElement("span");
+        hint.className = "field-error";
+        hint.setAttribute("role", "alert");
+
+        const checksumRequired = template.checksum_url_template === null;
+        // Pesan validasi baru muncul setelah baris disentuh, supaya panel tidak
+        // langsung penuh galat saat dibuka.
+        let touched = false;
+
+        const validate = (): boolean => {
+          const problems: string[] = [];
+          const versionMessage = versionError(versionInput.value);
+          if (versionMessage !== null) {
+            problems.push(versionMessage);
+          }
+          const sumMessage = checksumError(checksumInput.value, checksumRequired);
+          if (sumMessage !== null) {
+            problems.push(sumMessage);
+          }
+          hint.textContent = touched ? problems.join(" ") : "";
+          if (problems.length) {
+            install.disabled = true;
+            install.title = "Fill in the version and checksum first";
+          } else {
+            install.disabled = false;
+            install.title = `Install ${template.display} ${versionInput.value.trim()}`;
+          }
+          return problems.length === 0;
+        };
+        versionInput.addEventListener("input", () => {
+          touched = true;
+          validate();
+        });
+        checksumInput.addEventListener("input", () => {
+          touched = true;
+          validate();
+        });
+        validate();
+
+        install.addEventListener("click", () => {
+          void (async () => {
+            touched = true;
+            if (!validate()) {
+              return;
+            }
+            install.disabled = true;
+            install.textContent = "Installing...";
+            const version = versionInput.value.trim();
+            status.textContent = `Installing ${template.display} ${version}...`;
+            try {
+              await invoke("install_component", {
+                id: template.id,
+                version,
+                checksum: checksumInput.value.trim() || null,
+              });
+              // Pesan sukses bertahan: refresh() dan renderRows() tidak
+              // menyentuh baris status ini.
+              status.textContent = `${template.display} ${version} installed.`;
+              await refresh();
+              renderRows(templates);
+            } catch (error) {
+              status.textContent = `Could not install ${template.display}: ${String(error)}`;
+              install.textContent = "Install";
+              validate();
+            }
+          })();
+        });
+
+        controls.append(versionInput, checksumInput, install);
+
+        if (versions.length > 1) {
+          const active = document.createElement("select");
+          active.setAttribute("aria-label", `Active version of ${template.display}`);
+          for (const version of versions) {
+            const option = document.createElement("option");
+            option.value = version;
+            option.textContent = version;
+            active.appendChild(option);
+          }
+          active.value = view?.active ?? versions[0];
+          active.addEventListener("change", () => {
+            void (async () => {
+              try {
+                await call("switch_version", { id: template.id, version: active.value });
+                status.textContent = `${template.display} now uses ${active.value}.`;
+                await refresh();
+              } catch {
+                status.textContent = `Could not switch ${template.display} to ${active.value}.`;
+              }
+            })();
+          });
+          controls.append(active);
+        }
+
+        head.append(name, controls);
+        row.append(head, hint);
+        list.appendChild(row);
+      }
+    };
 
     void (async () => {
       try {
         const templates = await invoke<ComponentTemplate[]>("catalog_templates");
-        status.textContent =
-          "Larasan does not ship these binaries. Each row installs the version you type from the vendor's own site and checks the SHA256 you provide.";
-        for (const template of templates) {
-          const view = snapshot?.components.find((item) => item.id === template.id);
-          const versions = view?.installed ?? [];
-
-          const row = document.createElement("div");
-          row.className = "setup-row";
-
-          const name = document.createElement("span");
-          name.className = "setup-name";
-          name.textContent = versions.length
-            ? `${template.display} — ${versions.join(", ")}`
-            : template.display;
-
-          const controls = document.createElement("span");
-          controls.className = "setup-actions";
-
-          const versionInput = document.createElement("input");
-          versionInput.placeholder = "version";
-          versionInput.title = `Version of ${template.display} to install`;
-          versionInput.size = 8;
-          versionInput.setAttribute("aria-label", `Version for ${template.display}`);
-
-          const checksumInput = document.createElement("input");
-          checksumInput.placeholder = "sha256";
-          checksumInput.size = 14;
-          checksumInput.title = template.checksum_url_template
-            ? "Leave empty to read the SHA256 from the vendor's checksum file."
-            : "This vendor publishes no checksum file, so paste the SHA256 you trust.";
-          checksumInput.setAttribute("aria-label", `SHA256 for ${template.display}`);
-
-          const install = document.createElement("button");
-          install.className = "link-btn";
-          install.textContent = "Install";
-          install.addEventListener("click", () => {
-            void (async () => {
-              install.disabled = true;
-              install.textContent = "Installing...";
-              status.textContent = `Installing ${template.display} ${versionInput.value.trim()}...`;
-              try {
-                await invoke("install_component", {
-                  id: template.id,
-                  version: versionInput.value.trim(),
-                  checksum: checksumInput.value.trim() || null,
-                });
-                status.textContent = `${template.display} installed.`;
-                await refresh();
-                openComponents();
-              } catch (error) {
-                status.textContent = `Could not install ${template.display}: ${String(error)}`;
-                install.disabled = false;
-                install.textContent = "Install";
-              }
-            })();
-          });
-
-          controls.append(versionInput, checksumInput, install);
-
-          if (versions.length > 1) {
-            const active = document.createElement("select");
-            active.setAttribute("aria-label", `Active version of ${template.display}`);
-            for (const version of versions) {
-              const option = document.createElement("option");
-              option.value = version;
-              option.textContent = version;
-              active.appendChild(option);
-            }
-            active.value = view?.active ?? versions[0];
-            active.addEventListener("change", () => {
-              void (async () => {
-                try {
-                  await call("switch_version", { id: template.id, version: active.value });
-                  status.textContent = `${template.display} now uses ${active.value}.`;
-                  await refresh();
-                } catch {
-                  status.textContent = `Could not switch ${template.display} to ${active.value}.`;
-                }
-              })();
-            });
-            controls.append(active);
-          }
-
-          row.append(name, controls);
-          list.appendChild(row);
-        }
+        status.textContent = "";
+        renderRows(templates);
       } catch (error) {
         status.textContent = `Could not read the catalog: ${String(error)}`;
       }

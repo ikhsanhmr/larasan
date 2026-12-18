@@ -19,7 +19,7 @@
       </div>
 
       <div class="topbar">
-        <button id="menu-button" class="menu-button">
+        <button id="menu-button" class="menu-button" aria-haspopup="menu" aria-expanded="false">
           <span class="mark"></span>
           <span class="menu-label">Menu</span>
         </button>
@@ -35,6 +35,7 @@
       <div id="dashboard" class="dashboard">
         <div class="services" id="service-list"></div>
         <div class="port-column" id="port-list"></div>
+        <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
       </div>
 
       <div id="panel" class="panel hidden">
@@ -45,7 +46,7 @@
         <div id="panel-body" class="panel-body"></div>
       </div>
 
-      <p id="banner" class="banner" hidden></p>
+      <div id="banner" class="banner" role="status" hidden><span id="banner-text" class="banner-text"></span><button id="banner-close" class="banner-close" aria-label="Dismiss message"></button></div>
 
       <div class="bottombar">
         <button id="btn-toggle" class="bar-btn"><span class="ico">&#9632;</span><span id="toggle-label">Start</span></button>
@@ -56,7 +57,7 @@
       </div>
     </div>
 
-    <div id="menu" class="menu hidden"></div>
+    <div id="menu" class="menu hidden" role="menu" aria-label="Main menu"></div>
 
     <div id="update-popover" class="update-popover hidden" role="dialog" aria-label="Updates">
       <div class="update-head">
@@ -73,12 +74,12 @@
     </div>
 
     <dialog id="dialog">
-      <form method="dialog" id="dialog-form">
+      <form id="dialog-form" method="dialog" novalidate>
         <h2 id="dialog-title">Title</h2>
         <div id="dialog-body" class="dialog-body"></div>
         <div class="dialog-actions">
-          <button value="cancel">Cancel</button>
-          <button value="ok" class="primary">Run</button>
+          <button id="dialog-cancel" type="button" value="cancel">Cancel</button>
+          <button id="dialog-ok" type="submit" value="ok" class="primary">Run</button>
         </div>
       </form>
     </dialog>
