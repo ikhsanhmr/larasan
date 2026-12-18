@@ -28,6 +28,18 @@
 //   ports=free              choose_free_ports tidak memindahkan port apa pun
 //   portfail=1              choose_free_ports gagal
 //   autolaunch=1           settings.autostart_on_launch menyala, MariaDB tetap berhenti
+//   notesfail=1            write_site_notes menolak seperti catatan lebih dari 1 MB
+//   emptyfiles=1           list_site_files mengembalikan folder kosong
+//   phpproblem=1           laravel-app membawa php_masalah terisi
+//   phpnull=1              semua situs membawa php_masalah: null secara eksplisit
+//   pmafail=1              open_phpmyadmin menolak karena belum terpasang
+//   composerfail=1         composer_run menolak karena composer belum terpasang
+//   composerjson=1         composer_run menolak karena tidak ada composer.json
+//   composerbad=1          composer_run selesai dengan exit code 2
+//   pmadbfail=1            open_phpmyadmin menolak karena MariaDB berhenti
+//   noprocfile=1           list_site_services mengembalikan daftar kosong
+//   procfail=1             start_site_service melaporkan kegagalan
+//   stopprofilefail=1      stop_profile menolak
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -77,7 +89,9 @@
 
   // Isi manifest backup Larasan (file, engine, database, created_at).
   const BACKUPS = [
-    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 }
+    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 },
+    // Berkasnya sudah dihapus: backend tetap mendaftarkannya dengan byte_size 0.
+    { file: "mysql-blog-1699990000.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1699990000.sql", engine: "mysql", database: "blog", created_at: 1699990000, byte_size: 0 }
   ];
 
   const PARAMS = new URLSearchParams(location.search);
@@ -107,6 +121,9 @@
   const TLS = new Set();
   // Port yang sudah dipindahkan choose_free_ports pada sesi ini.
   let HTTP_PORT = null;
+  let NOTES_TEXT = "";
+  // Keadaan proses Procfile tiruan: web menyala, worker berhenti.
+  const PROC_RUNNING = { web: true, worker: false };
   let SAVED = null;
   let SNAP_CALLS = 0;
   // Jeda singkat supaya keadaan "sedang bekerja" pada tombol bisa diperiksa.
@@ -134,6 +151,16 @@
         }
         snap.sites = snap.sites.map((s) => TLS.has(s.name) ? { ...s, tls: true, url: s.url.replace(/^http:/, "https:") } : s);
         if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
+        // Backend tahap kedua mengirim php_masalah per situs. Bawaannya field
+        // itu tidak ada sama sekali, seperti backend yang belum mengirimnya.
+        if (PARAMS.get("phpnull") === "1") snap.sites = snap.sites.map((s) => ({ ...s, php_masalah: null }));
+        if (PARAMS.get("phpproblem") === "1") {
+          snap.sites = snap.sites.map((s) =>
+            s.name === "laravel-app"
+              ? { ...s, php_masalah: "PHP 8.3 untuk situs ini tidak bisa dinyalakan: port 9000 sudah dipakai program lain, jadi situs ini belum bisa dibuka." }
+              : s
+          );
+        }
         if (PARAMS.get("notes") === "1") {
           snap.notes = [
             "stopped a leftover process from a previous session: apache (pid 8812)",
@@ -189,6 +216,43 @@
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
       if (cmd === "backup_now") return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
       if (cmd === "profiles") return PROFILES;
+      if (cmd === "composer_run") {
+        if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("composerjson") === "1") throw "C:\\laragon\\www\\laravel-app has no composer.json, so there is nothing to " + args.action;
+        if (PARAMS.get("composerbad") === "1") {
+          return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app-composer.log" };
+        }
+        return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app-composer.log" };
+      }
+      if (cmd === "open_phpmyadmin") {
+        if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("pmadbfail") === "1") throw "MariaDB is not running, so phpMyAdmin cannot connect. Start MariaDB first.";
+        return "http://phpmyadmin.test";
+      }
+      if (cmd === "list_site_services") {
+        if (args.name !== "laravel-app") return [];
+        if (PARAMS.get("noprocfile") === "1") return [];
+        return [
+          { name: "web", id: args.name + ":web", command: "php -S 127.0.0.1:8081 -t public", running: PROC_RUNNING.web, log_path: "C:\\laragon\\logs\\laravel-app-web.log" },
+          { name: "worker", id: args.name + ":worker", command: "php artisan queue:work --tries=3 --timeout=90 --sleep=1 --memory=256", running: PROC_RUNNING.worker, log_path: "C:\\laragon\\logs\\laravel-app-worker.log" }
+        ];
+      }
+      if (cmd === "start_site_service") {
+        if (PARAMS.get("procfail") === "1") return { started: [], failed: [args.service + ": could not start: port 8081 is in use"], skipped: [], notes: [] };
+        if (args.service === "web") PROC_RUNNING.web = true;
+        if (args.service === "worker") PROC_RUNNING.worker = true;
+        return { started: [args.name + ":" + args.service], failed: [], skipped: [], notes: [] };
+      }
+      if (cmd === "stop_site_service") {
+        if (args.service === "web") PROC_RUNNING.web = false;
+        if (args.service === "worker") PROC_RUNNING.worker = false;
+        return { started: [], failed: [], skipped: [], notes: ["stopped " + args.name + ":" + args.service] };
+      }
+      if (cmd === "stop_profile") {
+        if (PARAMS.get("stopprofilefail") === "1") throw "profile 'Web klasik' does not exist";
+        const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
+        return { started: profile.services, failed: [], skipped: [], notes: [] };
+      }
       if (cmd === "start_profile") {
         if (PROFILEFAIL) return { started: [], failed: ["node: the service is not installed"], skipped: [], notes: ["ngrok is not installed"] };
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
@@ -212,6 +276,27 @@
         { port: 3306, free: true, state: "free" },
         { port: 9000, free: false, state: "in-use" }
       ];
+      if (cmd === "list_site_files") {
+        if (args.name !== "laravel-app") throw "there is no site named " + args.name;
+        if (PARAMS.get("emptyfiles") === "1") return [];
+        return [
+          { name: "app", is_dir: true, byte_size: 0, modified_at: 1700000000 },
+          { name: "public", is_dir: true, byte_size: 0, modified_at: 1700000500 },
+          { name: ".larasan-notes.txt", is_dir: false, byte_size: 42, modified_at: 1700000900 },
+          { name: "index.php", is_dir: false, byte_size: 1734, modified_at: 1700000400 },
+          { name: "README.md", is_dir: false, byte_size: 2097152, modified_at: 1699990000 }
+        ];
+      }
+      if (cmd === "read_site_notes") {
+        if (args.name !== "laravel-app") throw "there is no site named " + args.name;
+        return NOTES_TEXT;
+      }
+      if (cmd === "write_site_notes") {
+        if (args.name !== "laravel-app") throw "there is no site named " + args.name;
+        if (PARAMS.get("notesfail") === "1") throw "the notes are 1258291 bytes, more than the 1048576 byte limit";
+        NOTES_TEXT = String(args.text ?? "");
+        return null;
+      }
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
         return NOBACKUPS ? [] : BACKUPS;
