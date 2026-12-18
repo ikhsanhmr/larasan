@@ -3902,6 +3902,7 @@ mod tests {
         };
         for perintah in [
             "commands::open_phpmyadmin",
+            "commands::can_start_with_defaults",
             "commands::composer_run",
             "commands::list_site_services",
             "commands::start_site_service",

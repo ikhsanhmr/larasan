@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::profiles::{default_profiles, Profile};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// `#[serde(default)]` di tingkat struct: payload parsial dari webview (mis.
 /// hanya `theme`) tetap sah, dan field yang tidak dikirim memakai nilai bawaan
@@ -294,7 +294,7 @@ impl State {
 
     fn migrate(&mut self) -> Result<()> {
         if self.schema_version > SCHEMA_VERSION {
-            return Err(Error::config(format!(
+            return Err(Error::Schema(format!(
                 "the state was written by a newer Larasan (schema {} while this build knows {SCHEMA_VERSION}). Install that newer version instead of downgrading it",
                 self.schema_version
             )));
@@ -302,8 +302,10 @@ impl State {
         while self.schema_version < SCHEMA_VERSION {
             match self.schema_version {
                 0 => self.migrate_v0_to_v1(),
+                1 => self.migrate_v1_to_v2(),
+                2 => self.migrate_v2_to_v3(),
                 lain => {
-                    return Err(Error::config(format!(
+                    return Err(Error::Schema(format!(
                         "there is no migration from state schema {lain}"
                     )))
                 }
@@ -331,6 +333,27 @@ impl State {
             self.settings.tld = "test".to_string();
         }
         self.schema_version = 1;
+    }
+
+    /// Schema 2: profil bawaan diperbarui. Profil Node dan Python dihapus
+    /// karena menyebut layanan yang tidak pernah bisa dinyalakan, dan deskripsi
+    /// profil bawaan diseragamkan ke bahasa Inggris seperti sisa UI.
+    fn migrate_v1_to_v2(&mut self) {
+        self.load_notes
+            .extend(crate::profiles::segarkan_profil_bawaan(&mut self.profiles));
+        self.schema_version = 2;
+    }
+
+    /// Schema 3: nama profil bawaan diseragamkan ke bahasa Inggris. Profil
+    /// adalah peta berkunci nama, jadi kunci lama dihapus dan kunci baru diisi.
+    /// Tidak ada situs yang menyimpan nama profil, sehingga tidak ada rujukan
+    /// yang perlu diperbarui.
+    fn migrate_v2_to_v3(&mut self) {
+        self.load_notes
+            .extend(crate::profiles::segarkan_nama_profil_bawaan(
+                &mut self.profiles,
+            ));
+        self.schema_version = 3;
     }
 
     /// TLD yang tidak sah tidak boleh membuat aplikasi tidak bisa dibuka.
@@ -428,10 +451,177 @@ impl State {
 mod tests {
     use super::*;
 
+    /// State seperti yang ditulis 0.1.3 dan 0.1.4: tanpa schema_version, dan
+    /// profil bawaannya masih menyebut postgres.
+    fn state_013_014(profil_pengguna: bool) -> String {
+        let mut state = State::default();
+        state.profiles.clear();
+        for profil in crate::profiles::profil_bawaan_013_014_uji() {
+            state.profiles.insert(profil.name.clone(), profil);
+        }
+        if profil_pengguna {
+            state.profiles.insert(
+                "punya saya".to_string(),
+                crate::profiles::Profile::new(
+                    "punya saya",
+                    "Apache dan PHP saja",
+                    vec!["apache".into(), "php".into()],
+                ),
+            );
+        }
+        state.sites.insert(
+            "blog".to_string(),
+            SiteState {
+                paused: true,
+                tls: false,
+                note: "catatan saya".to_string(),
+                php_version: None,
+            },
+        );
+        let mut json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&state).expect("serde")).expect("json");
+        // Berkas 0.1.3/0.1.4 belum menulis nomor schema.
+        json.as_object_mut()
+            .expect("objek")
+            .remove("schema_version");
+        serde_json::to_string_pretty(&json).expect("json")
+    }
+
+    #[test]
+    fn galat_schema_dibedakan_dari_galat_berkas_rusak() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("state.json");
+
+        // Ditulis versi lebih baru: soal_schema true, dan berkasnya tidak
+        // disentuh oleh percobaan memuat.
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"schema_version": {}, "settings": {{}}}}"#,
+                SCHEMA_VERSION + 5
+            ),
+        )
+        .expect("tulis");
+        let sebelum = std::fs::read_to_string(&path).expect("isi");
+        let err = State::load(&path).expect_err("harus ditolak");
+        assert!(err.soal_schema(), "galat versi harus ditandai: {err}");
+        assert!(err.to_string().contains("newer Larasan"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("isi"),
+            sebelum,
+            "berkas tidak boleh diubah saat ditolak"
+        );
+
+        // Berkas rusak: bukan soal schema, jadi pemulihan masih masuk akal.
+        std::fs::write(&path, "{bukan json").expect("tulis rusak");
+        let err = State::load(&path).expect_err("harus ditolak");
+        assert!(!err.soal_schema(), "berkas rusak bukan galat schema: {err}");
+    }
+
+    #[test]
+    fn migrasi_mengenali_state_010_sampai_012() {
+        // Di 0.1.0 sampai 0.1.2 struct Profile belum punya web_server dan
+        // php_version, jadi berkasnya memuat profil tanpa kedua medan itu.
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("state.json");
+        let mut json: serde_json::Value = serde_json::from_str(&state_013_014(true)).expect("json");
+        if let Some(profiles) = json
+            .get_mut("profiles")
+            .and_then(|nilai| nilai.as_object_mut())
+        {
+            for profil in profiles.values_mut() {
+                if let Some(objek) = profil.as_object_mut() {
+                    objek.remove("web_server");
+                    objek.remove("php_version");
+                }
+            }
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&json).expect("json")).expect("tulis");
+
+        let state = State::load(&path).expect("state 0.1.0-0.1.2 harus terbaca");
+        assert_eq!(state.schema_version, SCHEMA_VERSION);
+        assert!(
+            !state.profiles.contains_key("Node") && !state.profiles.contains_key("Python"),
+            "profil era 0.1.2 harus ikut dibersihkan: {:?}",
+            state.profiles.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            !state.profiles.contains_key("Web klasik"),
+            "nama lama harus berganti walau web_server belum ada di berkas"
+        );
+        assert!(state.profiles.contains_key("Web classic"));
+        assert!(
+            !state.load_notes.is_empty(),
+            "perubahan harus dicatat untuk pengguna"
+        );
+        assert!(state.profiles.contains_key("punya saya"));
+    }
+
+    #[test]
+    fn migrasi_mengenali_state_013_dan_014() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, state_013_014(true)).expect("tulis state lama");
+
+        let state = State::load(&path).expect("state 0.1.3/0.1.4 harus terbaca");
+        assert_eq!(state.schema_version, SCHEMA_VERSION);
+        assert!(
+            !state.profiles.contains_key("Node") && !state.profiles.contains_key("Python"),
+            "profil bawaan era postgres harus ikut dibersihkan: {:?}",
+            state.profiles.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            !state.profiles.contains_key("Web klasik"),
+            "nama lama harus berganti, bukan tertinggal"
+        );
+        assert!(state.profiles.contains_key("Web classic"));
+        assert_eq!(
+            state
+                .profiles
+                .get("Web modern")
+                .map(|profil| profil.services.clone()),
+            Some(vec!["nginx".to_string(), "php".to_string()]),
+            "profil Web modern harus diperbarui, bukan dibiarkan menyebut postgres"
+        );
+        assert!(
+            state.profiles.contains_key("punya saya"),
+            "profil buatan pengguna tidak boleh hilang"
+        );
+        assert_eq!(
+            state.sites.get("blog").map(|situs| situs.paused),
+            Some(true),
+            "situs pengguna harus utuh"
+        );
+        assert_eq!(
+            state.sites.get("blog").map(|situs| situs.note.as_str()),
+            Some("catatan saya")
+        );
+        assert_eq!(
+            state
+                .load_notes
+                .iter()
+                .filter(|baris| baris.contains("your own profiles were not changed"))
+                .count(),
+            3,
+            "catatan harus menyebut satu penggantian nama dan dua penghapusan: {:?}",
+            state.load_notes
+        );
+
+        // State yang sudah dimigrasikan tidak menghasilkan catatan lagi.
+        let path2 = dir.path().join("state2.json");
+        state.save(&path2).expect("simpan");
+        let kedua = State::load(&path2).expect("muat ulang");
+        assert!(
+            kedua.load_notes.is_empty(),
+            "catatan tidak boleh muncul setiap kali dibuka: {:?}",
+            kedua.load_notes
+        );
+    }
+
     #[test]
     fn state_default_punya_profil_bawaan() {
         let state = State::default();
-        assert!(state.profiles.contains_key("Web klasik"));
+        assert!(state.profiles.contains_key("Web classic"));
         assert_eq!(state.settings.tld, "test");
     }
 
