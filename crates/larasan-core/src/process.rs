@@ -421,14 +421,19 @@ mod tests {
             .arg("exec sleep 30")
     }
 
+    /// Alamat cmd.exe yang benar-benar ada, dipakai tes di Windows.
+    ///
+    /// Penjaga produksi memeriksa `program.exists()`, jadi nama pendek seperti
+    /// "cmd" selalu ditolak. Alamatnya diambil dari ComSpec, dengan cadangan
+    /// folder sistem Windows.
+    #[cfg(windows)]
+    fn windows_shell() -> String {
+        std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string())
+    }
+
     #[cfg(windows)]
     fn sleeper(id: &str, layout: &Layout) -> ServiceSpec {
-        // Penjaga produksi memeriksa `program.exists()`, jadi program uji harus
-        // berupa berkas yang benar-benar ada. Di Windows itu cmd.exe, yang
-        // alamatnya diambil dari ComSpec dan bukan nama pendek "cmd".
-        let shell = std::env::var("ComSpec")
-            .unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string());
-        ServiceSpec::new(id, id, shell, layout.root())
+        ServiceSpec::new(id, id, windows_shell(), layout.root())
             .arg("/c")
             .arg("ping -n 30 127.0.0.1 > NUL")
     }
@@ -525,7 +530,7 @@ mod tests {
             .arg("-c")
             .arg("exit 0");
         #[cfg(windows)]
-        let spec = ServiceSpec::new("cepat", "Cepat", "cmd", layout.root())
+        let spec = ServiceSpec::new("cepat", "Cepat", windows_shell(), layout.root())
             .arg("/c")
             .arg("exit 0");
         manager.register(spec);
