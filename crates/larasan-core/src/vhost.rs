@@ -79,6 +79,37 @@ pub fn site_url_with_port(name: &str, tld: &str, tls: bool, port: u16) -> String
     }
 }
 
+/// Apakah situs ini butuh PHP.
+///
+/// Dulu hanya `index.php` di akar folder yang diperiksa, jadi situs PHP tanpa
+/// index.php (atau Laravel, yang entri utamanya `public/index.php` dan
+/// `artisan`) disajikan sebagai berkas teks. Sekarang pemindaiannya dangkal
+/// tetapi mencakup beberapa penanda yang lazim.
+pub fn site_uses_php(root: &Path) -> bool {
+    const MARKERS: [&str; 4] = ["index.php", "artisan", "composer.json", "wp-config.php"];
+    for marker in MARKERS {
+        if root.join(marker).exists() {
+            return true;
+        }
+    }
+    for sub in ["public", "web", "htdocs", "www"] {
+        if root.join(sub).join("index.php").exists() {
+            return true;
+        }
+    }
+    // Berkas .php di akar folder, sebanyak apa pun, juga cukup.
+    match std::fs::read_dir(root) {
+        Ok(entries) => entries.flatten().any(|entry| {
+            entry
+                .path()
+                .extension()
+                .map(|ext| ext.eq_ignore_ascii_case("php"))
+                .unwrap_or(false)
+        }),
+        Err(_) => false,
+    }
+}
+
 /// Memindai folder www: setiap subfolder menjadi satu situs.
 pub fn discover_sites(www: &Path) -> Result<Discovery> {
     let mut discovery = Discovery::default();
@@ -110,7 +141,7 @@ pub fn discover_sites(www: &Path) -> Result<Discovery> {
         .into_iter()
         .map(|name| {
             let root = www.join(&name);
-            let php = root.join("index.php").exists();
+            let php = site_uses_php(&root);
             Site {
                 name,
                 root,
@@ -465,6 +496,24 @@ mod tests {
         assert!(conf.contains("DocumentRoot"));
         assert!(conf.contains("proxy:fcgi://127.0.0.1:9000"));
         assert!(conf.contains("AllowOverride All"));
+    }
+
+    #[test]
+    fn situs_php_dikenali_tanpa_index_di_akar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let www = dir.path();
+        std::fs::create_dir_all(www.join("laravel/public")).expect("mkdir");
+        std::fs::write(www.join("laravel/artisan"), b"").expect("tulis");
+        std::fs::write(www.join("laravel/public/index.php"), b"").expect("tulis");
+        assert!(site_uses_php(&www.join("laravel")));
+
+        std::fs::create_dir_all(www.join("polos")).expect("mkdir");
+        std::fs::write(www.join("polos/halaman.php"), b"").expect("tulis");
+        assert!(site_uses_php(&www.join("polos")));
+
+        std::fs::create_dir_all(www.join("statis")).expect("mkdir");
+        std::fs::write(www.join("statis/index.html"), b"").expect("tulis");
+        assert!(!site_uses_php(&www.join("statis")));
     }
 
     #[test]
