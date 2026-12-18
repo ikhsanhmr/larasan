@@ -28,6 +28,8 @@
 //   ports=free              choose_free_ports tidak memindahkan port apa pun
 //   portfail=1              choose_free_ports gagal
 //   autolaunch=1           settings.autostart_on_launch menyala, MariaDB tetap berhenti
+//   notesfail=1            write_site_notes menolak seperti catatan lebih dari 1 MB
+//   emptyfiles=1           list_site_files mengembalikan folder kosong
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -77,7 +79,9 @@
 
   // Isi manifest backup Larasan (file, engine, database, created_at).
   const BACKUPS = [
-    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 }
+    { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 },
+    // Berkasnya sudah dihapus: backend tetap mendaftarkannya dengan byte_size 0.
+    { file: "mysql-blog-1699990000.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1699990000.sql", engine: "mysql", database: "blog", created_at: 1699990000, byte_size: 0 }
   ];
 
   const PARAMS = new URLSearchParams(location.search);
@@ -107,6 +111,7 @@
   const TLS = new Set();
   // Port yang sudah dipindahkan choose_free_ports pada sesi ini.
   let HTTP_PORT = null;
+  let NOTES_TEXT = "";
   let SAVED = null;
   let SNAP_CALLS = 0;
   // Jeda singkat supaya keadaan "sedang bekerja" pada tombol bisa diperiksa.
@@ -212,6 +217,27 @@
         { port: 3306, free: true, state: "free" },
         { port: 9000, free: false, state: "in-use" }
       ];
+      if (cmd === "list_site_files") {
+        if (args.name !== "laravel-app") throw "there is no site named " + args.name;
+        if (PARAMS.get("emptyfiles") === "1") return [];
+        return [
+          { name: "app", is_dir: true, byte_size: 0, modified_at: 1700000000 },
+          { name: "public", is_dir: true, byte_size: 0, modified_at: 1700000500 },
+          { name: ".larasan-notes.txt", is_dir: false, byte_size: 42, modified_at: 1700000900 },
+          { name: "index.php", is_dir: false, byte_size: 1734, modified_at: 1700000400 },
+          { name: "README.md", is_dir: false, byte_size: 2097152, modified_at: 1699990000 }
+        ];
+      }
+      if (cmd === "read_site_notes") {
+        if (args.name !== "laravel-app") throw "there is no site named " + args.name;
+        return NOTES_TEXT;
+      }
+      if (cmd === "write_site_notes") {
+        if (args.name !== "laravel-app") throw "there is no site named " + args.name;
+        if (PARAMS.get("notesfail") === "1") throw "the notes are 1258291 bytes, more than the 1048576 byte limit";
+        NOTES_TEXT = String(args.text ?? "");
+        return null;
+      }
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
         return NOBACKUPS ? [] : BACKUPS;

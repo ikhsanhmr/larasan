@@ -98,9 +98,19 @@ type BackupEntry = {
   engine: string;
   database: string;
   created_at: number;
-  // Belum dikirim backend. Kalau nanti ada, ukuran berkas langsung tampil
-  // di daftar; selama tidak ada, daftar tetap terbaca tanpa baris kosong.
+  // Ukuran berkas dari metadata. 0 berarti berkasnya tidak ada atau tidak
+  // terbaca: backend tetap menampilkan backup seperti itu, dan restore-nya
+  // dimatikan di baris itu.
   byte_size?: number | null;
+};
+
+// Satu entri di folder satu situs, apa adanya dari list_site_files. Backend
+// tidak mengirim jenis berkas lain, jadi tidak ada kolom tambahan di sini.
+type SiteFileEntry = {
+  name: string;
+  is_dir: boolean;
+  byte_size: number;
+  modified_at: number;
 };
 
 // Hasil restore_database: database yang dipulihkan dan berkas cadangan pengaman
@@ -338,6 +348,31 @@ function applyTheme(name: string): void {
 
 function megabytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+// Waktu ubah berkas situs, pendek dan tetap terbaca: 15 Nov 2023, 05:13.
+function shortTime(epochSeconds: number): string {
+  return new Date(epochSeconds * 1000).toLocaleString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+// Ukuran satu entri folder situs: byte, KB, atau MB.
+function bytesLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1048576) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return megabytes(bytes);
 }
 
 // ---------------------------------------------------------------- dashboard
@@ -1868,6 +1903,117 @@ function openSiteDetail(name: string): void {
     }
     cards.appendChild(httpsBox);
     body.appendChild(cards);
+
+    // Berkas dan catatan situs. Keduanya membaca satu folder situs lewat
+    // list_site_files / read_site_notes; tidak ada kolom yang tidak dikirim
+    // backend. Di jendela sempit keduanya menumpuk, Berkas lebih dulu.
+    const columns = document.createElement("div");
+    columns.className = "site-detail-columns";
+
+    const filesBox = document.createElement("section");
+    filesBox.className = "site-card site-detail-card";
+    const filesLabel = document.createElement("p");
+    filesLabel.className = "site-card-label";
+    filesLabel.textContent = "Berkas";
+    const filesHint = document.createElement("p");
+    filesHint.className = "site-card-hint";
+    filesHint.textContent = `One level of ${folderLabel(site)}, sorted by name.`;
+    const filesList = document.createElement("div");
+    filesList.className = "site-files";
+    filesList.textContent = "Reading the folder...";
+    filesBox.append(filesLabel, filesHint, filesList);
+
+    void (async () => {
+      try {
+        const entries = await invoke<SiteFileEntry[]>("list_site_files", { name: site.name });
+        const list = Array.isArray(entries) ? entries : [];
+        filesList.innerHTML = "";
+        if (list.length === 0) {
+          filesList.textContent = "This folder is empty.";
+          return;
+        }
+        for (const entry of list) {
+          const row = document.createElement("div");
+          row.className = entry.is_dir ? "site-file is-folder" : "site-file";
+          const nameCell = document.createElement("span");
+          nameCell.className = "site-file-name";
+          nameCell.textContent = entry.is_dir ? `${entry.name}/` : entry.name;
+          nameCell.title = entry.is_dir ? `${entry.name} is a folder` : entry.name;
+          const sizeCell = document.createElement("span");
+          sizeCell.className = "site-file-size";
+          sizeCell.textContent = entry.is_dir ? "folder" : bytesLabel(entry.byte_size);
+          const timeCell = document.createElement("span");
+          timeCell.className = "site-file-time";
+          // Waktu ubah dalam bentuk pendek supaya tidak membungkus jadi dua
+          // baris di kolom sempit; entri tanpa waktu dibiarkan kosong.
+          timeCell.textContent = entry.modified_at > 0 ? shortTime(entry.modified_at) : "";
+          row.append(nameCell, sizeCell, timeCell);
+          filesList.appendChild(row);
+        }
+      } catch (error) {
+        filesList.textContent = `Larasan could not read ${folderLabel(site)}: ${String(error)}`;
+      }
+    })();
+
+    const notesBox = document.createElement("section");
+    notesBox.className = "site-card site-detail-card";
+    const notesLabel = document.createElement("p");
+    notesLabel.className = "site-card-label";
+    notesLabel.textContent = "Catatan";
+    const notesHint = document.createElement("p");
+    notesHint.className = "site-card-hint";
+    notesHint.textContent = `Saved in .larasan-notes.txt inside ${folderLabel(site)}.`;
+    const notesInput = document.createElement("textarea");
+    notesInput.className = "site-notes";
+    notesInput.rows = 6;
+    notesInput.placeholder = "Notes for this site";
+    notesInput.setAttribute("aria-label", "Site notes");
+    const notesActions = document.createElement("div");
+    notesActions.className = "site-notes-actions";
+    const saveNotes = document.createElement("button");
+    saveNotes.className = "link-btn panel-btn primary";
+    saveNotes.textContent = "Save notes";
+    saveNotes.disabled = true;
+    const notesStatus = document.createElement("span");
+    notesStatus.className = "site-card-hint site-notes-status";
+    notesStatus.textContent = "Reading the notes...";
+    notesActions.append(saveNotes, notesStatus);
+    notesBox.append(notesLabel, notesHint, notesInput, notesActions);
+
+    // Catatan yang belum pernah ditulis berarti kosong, bukan galat.
+    void (async () => {
+      try {
+        const text = await invoke<string>("read_site_notes", { name: site.name });
+        notesInput.value = typeof text === "string" ? text : "";
+        notesStatus.textContent = "";
+      } catch (error) {
+        notesStatus.textContent = `Larasan could not read the notes: ${String(error)}`;
+      } finally {
+        saveNotes.disabled = false;
+      }
+    })();
+
+    saveNotes.addEventListener("click", () => {
+      void (async () => {
+        saveNotes.disabled = true;
+        notesStatus.textContent = "Saving...";
+        try {
+          await call("write_site_notes", { name: site.name, text: notesInput.value });
+          const now = new Date();
+          const stamp = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+          notesStatus.textContent = `Saved ${stamp}`;
+        } catch {
+          // call() menampilkan pesan backend apa adanya, termasuk penolakan
+          // karena catatan lebih dari 1 MB.
+          notesStatus.textContent = "Not saved.";
+        } finally {
+          saveNotes.disabled = false;
+        }
+      })();
+    });
+
+    columns.append(filesBox, notesBox);
+    body.appendChild(columns);
   });
 }
 
@@ -2938,6 +3084,13 @@ function engineLabel(engine: string): string {
 
 // Waktu dibuat dari manifest backup (detik Unix). Nilai yang tidak masuk akal
 // ditampilkan sebagai "unknown time", bukan tanggal 1970.
+// Backup yang berkasnya sudah tidak ada tetap terdaftar di manifest dengan
+// byte_size 0 (backend tidak lagi menyembunyikannya). Entri seperti itu tidak
+// bisa dipulihkan, jadi tombolnya dimatikan dan barisnya diberi keterangan.
+function isMissingBackup(entry: BackupEntry): boolean {
+  return !(typeof entry.byte_size === "number" && entry.byte_size > 0);
+}
+
 function backupTime(createdAt: number): string {
   if (!Number.isFinite(createdAt) || createdAt <= 0) {
     return "unknown time";
@@ -3097,9 +3250,12 @@ function openDatabase(): void {
       for (const entry of sorted) {
         const option = document.createElement("option");
         option.value = entry.file;
-        const size = typeof entry.byte_size === "number" && entry.byte_size > 0
-          ? ` · ${megabytes(entry.byte_size)}`
-          : "";
+        const missing = isMissingBackup(entry);
+        const size = missing
+          ? " · file not found"
+          : typeof entry.byte_size === "number" && entry.byte_size > 0
+            ? ` · ${megabytes(entry.byte_size)}`
+            : "";
         option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}${size}`;
         select.appendChild(option);
       }
@@ -3109,16 +3265,29 @@ function openDatabase(): void {
         sorted.find((entry) => entry.file === select.value) ?? sorted[0];
       const describe = (): void => {
         const entry = current();
-        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
+        const base = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
+        if (isMissingBackup(entry)) {
+          // Berkasnya sudah tidak ada: restore dimatikan dan barisnya
+          // mengatakan kenapa, bukan membiarkan tombol gagal saat ditekan.
+          target.textContent = `${base} · the backup file is not in data/backups any more`;
+          restore.disabled = true;
+          restore.title = `${entry.file} is not in data/backups, so there is nothing to restore from.`;
+        } else {
+          target.textContent = base;
+          restore.disabled = false;
+          restore.title = `Restore ${entry.database} from ${entry.file}`;
+        }
       };
       select.addEventListener("change", describe);
-      describe();
 
       const actions = document.createElement("span");
       actions.className = "setup-actions";
       const restore = actionButton("Restore...", () => {
         void (async () => {
           const entry = current();
+          if (isMissingBackup(entry)) {
+            return;
+          }
           const answer = await askForm(
             "Restore database",
             [
@@ -3166,6 +3335,9 @@ function openDatabase(): void {
         })();
       });
       actions.appendChild(restore);
+      // Baru setelah tombol Restore ada: describe() mematikan tombol itu saat
+      // berkas backup-nya sudah tidak ada.
+      describe();
       row.append(select, target, actions);
       list.appendChild(row);
     };

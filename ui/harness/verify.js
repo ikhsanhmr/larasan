@@ -461,9 +461,11 @@ const openPath = async (doc, labels) => {
   await openPath(document, ["Tools", "Database..."]);
   await wait(450);
   const dbSelect = document.querySelector("#panel-body select");
+  // Dua entri: satu berkasnya ada, satu berkasnya sudah dihapus (byte_size 0).
   ok("Database: daftar backup dari manifest tampil",
-    !!dbSelect && dbSelect.options.length === 1 &&
-      dbSelect.options[0]?.value === "mysql-blog-1700000100.sql",
+    !!dbSelect && dbSelect.options.length === 2 &&
+      dbSelect.options[0]?.value === "mysql-blog-1700000100.sql" &&
+      dbSelect.options[1]?.value === "mysql-blog-1699990000.sql",
     dbSelect ? [...dbSelect.options].map((option) => option.value).join(",") : "tidak ada select");
   const dbTarget = document.querySelector("#panel-body .setup-state")?.textContent ?? "";
   ok("Database: nama database tujuan ditampilkan", dbTarget === "target database: blog (MariaDB)", dbTarget);
@@ -969,7 +971,7 @@ const openPath = async (doc, labels) => {
   }
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
-  const detailCards = [...document.querySelectorAll("#panel-body .site-card-label")].map((n) => n.textContent);
+  const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
   ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tiga kartu",
     detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,PHP,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
@@ -993,8 +995,87 @@ const openPath = async (doc, labels) => {
       return !!sqlsan && sqlsan.disabled === true && sqlsan.title.includes("Start MariaDB");
     })(),
     "");
+  // Berkas: satu tingkat, urut nama, folder dibedakan, ukuran dan waktu ubah.
+  const fileRows = [...document.querySelectorAll("#panel-body .site-files .site-file")];
+  const fileNames = fileRows.map((row) => row.querySelector(".site-file-name").textContent);
+  const folderRow = fileRows.find((row) => row.classList.contains("is-folder"));
+  const bigRow = fileRows.find((row) => row.querySelector(".site-file-name").textContent === "README.md");
+  ok("Berkas: daftar satu tingkat dari list_site_files, urut seperti dikirim backend",
+    fileNames.join(",") === "app/,public/,.larasan-notes.txt,index.php,README.md",
+    fileNames.join(","));
+  ok("Berkas: folder dibedakan dari berkas dan ukurannya terbaca",
+    !!folderRow && folderRow.querySelector(".site-file-size").textContent === "folder" &&
+      !!bigRow && bigRow.querySelector(".site-file-size").textContent === "2.0 MB" &&
+      document.querySelector("#panel-body .site-files .site-file-name").getAttribute("title").includes("folder"),
+    (folderRow ? folderRow.querySelector(".site-file-size").textContent : "tidak ada folder") + " / " +
+      (bigRow ? bigRow.querySelector(".site-file-size").textContent : "tidak ada README"));
+  ok("Berkas: waktu ubah tampil dan entri tanpa waktu dibiarkan kosong",
+    !!bigRow && bigRow.querySelector(".site-file-time").textContent.length > 0,
+    bigRow ? bigRow.querySelector(".site-file-time").textContent : "");
+
+  // Catatan: dibaca saat halaman dibuka, disimpan lewat tombol, lalu bertanda.
+  const notesInput = document.querySelector("#panel-body .site-notes");
+  const notesSave = [...document.querySelectorAll("#panel-body .site-notes-actions .panel-btn")]
+    .find((b) => b.textContent === "Save notes");
+  const notesCalls = window.__CALLS__.filter((call) => call.cmd === "read_site_notes");
+  ok("Catatan: berkas yang belum ada dibaca sebagai catatan kosong, bukan galat",
+    !!notesInput && notesInput.value === "" && notesSave && notesSave.disabled === false &&
+      notesCalls.length === 1 && notesCalls[0].args.name === "laravel-app",
+    notesInput ? JSON.stringify(notesInput.value) : "tidak ada kotak catatan");
+  if (notesInput && notesSave) {
+    notesInput.value = "Deploy lewat git pull. Jangan hapus folder public.";
+    notesSave.click();
+    await wait(400);
+  }
+  const writeCall = window.__CALLS__.filter((call) => call.cmd === "write_site_notes").pop();
+  const notesStatus = document.querySelector("#panel-body .site-notes-status");
+  ok("Catatan: Save mengirim isi kotak catatan dan menandai waktu tersimpan",
+    !!writeCall && writeCall.args.name === "laravel-app" &&
+      writeCall.args.text === "Deploy lewat git pull. Jangan hapus folder public." &&
+      !!notesStatus && /^Saved \d\d:\d\d$/.test(notesStatus.textContent),
+    (writeCall ? writeCall.args.text.slice(0, 20) : "tidak ada write") + " / " +
+      (notesStatus ? notesStatus.textContent : ""));
   document.getElementById("panel-close").click();
   await wait(150);
+
+  // Catatan yang ditolak backend (lebih dari 1 MB) tampil apa adanya.
+  const notesFailFrame = await frame("notesfail=1");
+  const nfDoc = notesFailFrame.contentWindow.document;
+  await openPath(nfDoc, ["www", "Sites"]);
+  const nfName = nfDoc.querySelector("#site-list .site-name");
+  if (nfName) {
+    nfName.click();
+    await wait(500);
+  }
+  const nfInput = nfDoc.querySelector("#panel-body .site-notes");
+  const nfSave = [...nfDoc.querySelectorAll("#panel-body .site-notes-actions .panel-btn")]
+    .find((b) => b.textContent === "Save notes");
+  if (nfInput && nfSave) {
+    nfInput.value = "x".repeat(64);
+    nfSave.click();
+    await wait(500);
+  }
+  const nfBanner = nfDoc.getElementById("banner").textContent;
+  const nfStatus = nfDoc.querySelector("#panel-body .site-notes-status");
+  ok("Catatan: penolakan karena lebih dari 1 MB ditampilkan apa adanya",
+    nfBanner.includes("more than the 1048576 byte limit") &&
+      !!nfStatus && nfStatus.textContent === "Not saved.",
+    nfBanner.slice(0, 120) + " / " + (nfStatus ? nfStatus.textContent : ""));
+  notesFailFrame.remove();
+
+  // Folder kosong: dikatakan kosong, bukan daftar kosong tanpa keterangan.
+  const kosongFrame = await frame("emptyfiles=1");
+  const efDoc = kosongFrame.contentWindow.document;
+  await openPath(efDoc, ["www", "Sites"]);
+  const efName = efDoc.querySelector("#site-list .site-name");
+  if (efName) {
+    efName.click();
+    await wait(500);
+  }
+  ok("Berkas: folder kosong dikatakan kosong",
+    efDoc.querySelector("#panel-body .site-files").textContent === "This folder is empty.",
+    efDoc.querySelector("#panel-body .site-files").textContent.slice(0, 60));
+  kosongFrame.remove();
 
   // Backend yang menyalakan layanan saat aplikasi dibuka (src-tauri/src/state.rs),
   // bukan UI. UI tidak boleh memanggil start_all sendiri, kalau tidak layanan
@@ -1029,6 +1110,34 @@ const openPath = async (doc, labels) => {
     !!sqlCall && sqlCall.args.host === "127.0.0.1" && sqlCall.args.port === 3306 &&
       sqlCall.args.user === "larasan" && sqlCall.args.database === "larasan",
     JSON.stringify(sqlCall && sqlCall.args));
+  // Backup yang berkasnya sudah hilang: tetap terdaftar, tidak bisa dipulihkan.
+  const backupOptions = [...sqlDoc.querySelectorAll("#panel-body select option")].map((o) => o.textContent);
+  const missingOption = backupOptions.find((text) => text.includes("mysql-blog-1699990000.sql"));
+  ok("backup: entri yang berkasnya hilang tetap terdaftar dan diberi keterangan",
+    !!missingOption && missingOption.includes("file not found") &&
+      backupOptions.some((text) => text.includes("2.0 MB")),
+    backupOptions.join(" | "));
+  const backupSelect = sqlDoc.querySelector("#panel-body select");
+  const backupRestore = [...sqlDoc.querySelectorAll("#panel-body .setup-actions button")]
+    .find((b) => b.textContent === "Restore...");
+  if (backupSelect && missingOption) {
+    backupSelect.value = "mysql-blog-1699990000.sql";
+    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(250);
+  }
+  const missingState = sqlDoc.querySelector("#panel-body .setup-state").textContent;
+  ok("backup: memilih entri yang hilang mematikan Restore dan menjelaskan sebabnya",
+    !!backupRestore && backupRestore.disabled === true &&
+      missingState.includes("not in data/backups"),
+    (backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol") + " / " + missingState);
+  if (backupSelect) {
+    backupSelect.value = "mysql-blog-1700000100.sql";
+    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(250);
+  }
+  ok("backup: entri yang berkasnya ada tetap bisa dipulihkan",
+    !!backupRestore && backupRestore.disabled === false,
+    backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol");
   sqlFrame.remove();
 
   document.getElementById("out").textContent = JSON.stringify(results);

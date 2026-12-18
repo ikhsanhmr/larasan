@@ -916,6 +916,50 @@ select:focus-visible,
 .site-card-value { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .site-card-hint { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 .site-card .panel-btn { justify-self: start; margin-top: 6px; }
+/* Berkas dan catatan: dua kartu berdampingan di jendela lebar, menumpuk
+   (Berkas dulu) di jendela sempit. */
+.site-detail-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+  align-items: start;
+}
+.site-detail-card { gap: 5px; }
+.site-files { display: grid; gap: 0; max-height: 260px; overflow-y: auto; margin-top: 2px; }
+.site-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 66px 148px;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.site-file:first-child { border-top: 0; }
+.site-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.site-file.is-folder .site-file-name { font-weight: 600; }
+.site-file-size, .site-file-time {
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: right;
+  white-space: nowrap;
+}
+.site-notes {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 96px;
+  resize: vertical;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--input-bg);
+  color: var(--fg);
+}
+.site-notes-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.site-notes-status { margin: 0; }
 @media (max-width: 980px) {
   .site-detail-head { gap: 6px 10px; padding: 10px 12px 12px; }
   .site-detail-name { font-size: 17px; }
@@ -923,6 +967,12 @@ select:focus-visible,
   .site-cards { gap: 8px; }
   .site-card { padding: 8px 10px; }
   .site-card-hint { font-size: 11px; }
+  /* Jendela sempit: Berkas dan Catatan menumpuk, dan kolom waktu ubah hilang
+     supaya nama berkas tetap terbaca. */
+  .site-detail-columns { grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+  .site-file { grid-template-columns: minmax(0, 1fr) 62px; }
+  .site-file-time { display: none; }
+  .site-notes { min-height: 76px; }
 }
 
 /* ---------- bagian Preferences ---------- */
