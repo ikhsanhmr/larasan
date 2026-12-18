@@ -60,8 +60,43 @@ pub fn is_elevated() -> bool {
 /// Penilaian memakai SDDL dari `icacls /save`, bukan nama grup: `icacls` biasa
 /// mencetak nama yang sudah dilokalkan ("BUILTIN\Pengguna" di Windows
 /// berbahasa Indonesia), sedangkan SDDL selalu memakai SID dan alias baku.
+///
+/// Hasilnya tiga kemungkinan:
+/// - `Ok(Some(true))`: ada ACE yang memberi hak tulis kepada pengguna lain.
+/// - `Ok(Some(false))`: DACL terbaca dan tidak memberi hak tulis kepada mereka.
+/// - `Ok(None)`: DACL tidak bisa dibaca (path hilang, atau berkas simpanan
+///   `icacls` tidak muncul sesudah ditulis). Keadaan ini tidak boleh langsung
+///   dianggap "tidak aman": folder yang baru dibuat di path pendek 8.3 bisa
+///   membuat `icacls /save` menulis berkas yang tidak terbaca tepat sesudahnya,
+///   dan menolak start karenanya berarti aplikasi tidak bisa dipakai sama
+///   sekali. Pemanggil mencatatnya, bukan menolaknya.
 #[cfg(windows)]
-pub fn users_can_write(path: &Path) -> Result<bool> {
+pub fn users_can_write(path: &Path) -> Result<Option<bool>> {
+    // Folder yang tidak ada tidak bisa diperiksa, dan tidak ada yang dilindungi.
+    if !path.exists() {
+        return Ok(None);
+    }
+    if let Some(teks) = baca_sddl(path)? {
+        return Ok(Some(sddl_allows_other_users(&teks)));
+    }
+    // Percobaan kedua lewat path kanonik: path pendek (`RUNNER~1`) atau folder
+    // yang baru dibuat bisa membuat berkas simpanan tidak terbaca.
+    if let Ok(kanonik) = std::fs::canonicalize(path) {
+        if kanonik != path {
+            if let Some(teks) = baca_sddl(&kanonik)? {
+                return Ok(Some(sddl_allows_other_users(&teks)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Menjalankan `icacls /save` dan membaca hasilnya.
+///
+/// `Ok(None)` berarti berkas simpanan tidak ada sesudah icacls berhasil:
+/// DACL-nya tidak terbaca, dan itu bukan bukti folder longgar.
+#[cfg(windows)]
+fn baca_sddl(path: &Path) -> Result<Option<String>> {
     let icacls = system32("icacls.exe");
     let sddl_file = std::env::temp_dir().join(format!(
         "larasan-acl-{}-{}.txt",
@@ -100,20 +135,23 @@ pub fn users_can_write(path: &Path) -> Result<bool> {
             stderr
         )));
     }
-    let bytes = bytes.map_err(|err| {
-        Error::process(format!(
+    match bytes {
+        Ok(bytes) => Ok(Some(decode_icacls_save(&bytes))),
+        // Berkas simpanan tidak ada: bukan "folder longgar", hanya tidak
+        // terbaca. Galat baca lain (izin, disk) tetap dilaporkan.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(Error::process(format!(
             "the permissions of {} were saved but could not be read back: {err}",
             path.display()
-        ))
-    })?;
-    Ok(sddl_allows_other_users(&decode_icacls_save(&bytes)))
+        ))),
+    }
 }
 
 /// Versi Unix: model izinnya berbeda dan pemilik folder diperiksa di tempat
 /// lain, jadi penjaga ini tidak berlaku.
 #[cfg(not(windows))]
-pub fn users_can_write(_path: &Path) -> Result<bool> {
-    Ok(false)
+pub fn users_can_write(_path: &Path) -> Result<Option<bool>> {
+    Ok(Some(false))
 }
 
 /// Apakah ada junction, symlink, atau reparse point lain di jalur ini.
@@ -665,6 +703,46 @@ mod tests_sddl {
         assert!(sddl_allows_other_users(&decode_icacls_save(&utf16le(
             teks, true
         ))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn acl_tiga_keadaan_dibedakan() {
+        use std::process::Command;
+
+        let folder = crate::testutil::tempdir_aman();
+        // 1. Sempit: hanya Administrator dan SYSTEM.
+        assert_eq!(
+            users_can_write(folder.path()).expect("periksa"),
+            Some(false),
+            "folder uji seharusnya sempit"
+        );
+
+        // 2. Longgar: Authenticated Users boleh menulis.
+        let icacls = std::path::PathBuf::from(
+            std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()),
+        )
+        .join("System32")
+        .join("icacls.exe");
+        let keluaran = Command::new(&icacls)
+            .arg(folder.path())
+            .arg("/grant")
+            .arg("*S-1-5-11:(OI)(CI)M")
+            .output()
+            .expect("icacls");
+        assert!(keluaran.status.success());
+        assert_eq!(
+            users_can_write(folder.path()).expect("periksa"),
+            Some(true),
+            "folder longgar harus terbaca sebagai longgar"
+        );
+
+        // 3. Path yang tidak ada: tidak terbaca, bukan "longgar".
+        assert_eq!(
+            users_can_write(&folder.path().join("tidak-ada")).expect("periksa"),
+            None,
+            "path hilang bukan bukti folder longgar"
+        );
     }
 
     #[test]

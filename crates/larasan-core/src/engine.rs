@@ -504,13 +504,20 @@ impl Larasan {
     /// Larasan sendiri. Kalau tidak ada dalam 200 langkah, sistem diminta
     /// memilihkan lewat bind ke port 0.
     fn cari_port_bebas(mulai: u16, hindari: &[u16]) -> Option<u16> {
+        Self::pilih_port(mulai, hindari, crate::ports::is_free)
+    }
+
+    /// Inti pemilihan port, dengan "bebas" sebagai parameter supaya aturannya
+    /// bisa dites tanpa bergantung pada port mana yang kebetulan dipakai
+    /// proses lain di mesin yang menjalankan tes.
+    fn pilih_port(mulai: u16, hindari: &[u16], bebas: impl Fn(u16) -> bool) -> Option<u16> {
         let awal = mulai.max(1);
         let batas = mulai.saturating_add(200);
         for kandidat in awal..=batas {
             if hindari.contains(&kandidat) {
                 continue;
             }
-            if crate::ports::is_free(kandidat) {
+            if bebas(kandidat) {
                 return Some(kandidat);
             }
         }
@@ -2849,19 +2856,35 @@ mod tests {
     }
 
     #[test]
+    fn pemilihan_port_melewati_port_sibuk_dan_port_larasan() {
+        // Aturannya diuji tanpa socket sungguhan: 8999 sibuk, 9000 dipakai
+        // Larasan sendiri, 9001 bebas, jadi yang dipilih 9001.
+        let bebas = |port: u16| port == 9001;
+        assert_eq!(Larasan::pilih_port(8999, &[9000], bebas), Some(9001));
+        // Port pertama sudah bebas: tidak ada yang dipindahkan.
+        assert_eq!(Larasan::pilih_port(9001, &[], |_| true), Some(9001));
+        // Semua kandidat sibuk: jatuh ke pilihan sistem, bukan None.
+        assert!(Larasan::pilih_port(8000, &[], |_| false).is_some());
+    }
+
+    #[test]
     fn port_yang_dipakai_dipindahkan_dan_port_kosong_dibiarkan() {
         let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         // Port yang benar-benar dipegang proses lain.
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let sibuk = listener.local_addr().expect("alamat").port();
-        // Port kosong untuk MySQL.
-        let kosong = {
-            let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("probe");
-            let port = probe.local_addr().expect("alamat").port();
-            drop(probe);
-            port
-        };
+        // Port kosong untuk MySQL. Port yang baru dilepas bisa saja langsung
+        // dipakai proses lain (Windows memakai rentang port dinamis), jadi
+        // dicari sampai benar-benar bebas saat dipakai.
+        let kosong = (0..10)
+            .find_map(|_| {
+                let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+                let port = probe.local_addr().ok()?.port();
+                drop(probe);
+                crate::ports::is_free(port).then_some(port)
+            })
+            .expect("port kosong");
         let mut settings = engine.settings();
         settings.http_port = sibuk;
         settings.mysql_port = kosong;
@@ -3089,11 +3112,18 @@ fn periksa_folder_aman_dengan(
     }
     for path in &diperiksa {
         match platform::users_can_write(path) {
-            Ok(true) => masalah.push(format!(
+            Ok(Some(true)) => masalah.push(format!(
                 "other Windows users can write to {}",
                 path.display()
             )),
-            Ok(false) => {}
+            Ok(Some(false)) => {}
+            // Tidak terbaca bukan bukti folder longgar: dicatat, bukan
+            // ditolak. Menolak di sini membuat aplikasi tidak bisa dibuka sama
+            // sekali hanya karena berkas simpanan icacls tidak muncul.
+            Ok(None) => notes.push(format!(
+                "the permissions of {} could not be read back, so they were not checked",
+                path.display()
+            )),
             Err(err) => masalah.push(format!(
                 "the permissions of {} could not be checked ({err})",
                 path.display()
@@ -3528,7 +3558,8 @@ mod tests_baru {
         // Windows, yang salah helper-nya, bukan penjaganya.
         let folder = crate::testutil::tempdir_aman();
         assert!(
-            !crate::platform::users_can_write(folder.path()).expect("periksa ACL folder uji"),
+            crate::platform::users_can_write(folder.path()).expect("periksa ACL folder uji")
+                == Some(false),
             "folder uji {} masih bisa ditulisi pengguna lain",
             folder.path().display()
         );

@@ -167,8 +167,14 @@ pub(crate) mod testutil {
     /// Apakah penjaga folder aman masih akan menolak folder ini.
     #[cfg(windows)]
     fn masih_longgar(path: &Path) -> bool {
-        // Tidak bisa diperiksa: anggap gagal, jangan diam-diam lolos.
-        crate::platform::users_can_write(path).unwrap_or(true)
+        // Tidak bisa diperiksa sama sekali (icacls gagal dijalankan): anggap
+        // gagal, jangan diam-diam lolos. `Ok(None)` berarti DACL tidak terbaca
+        // dan penjaga juga tidak menolaknya, jadi folder uji dianggap lolos.
+        match crate::platform::users_can_write(path) {
+            Ok(Some(longgar)) => longgar,
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
     /// Menyisakan Administrator dan SYSTEM saja yang bisa menulis.
