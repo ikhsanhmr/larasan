@@ -323,7 +323,11 @@ pub fn hosts_entries(sites: &[Site], settings: &Settings) -> Vec<(String, String
 }
 
 /// Menulis semua virtual host ke `etc/vhosts/`.
-pub fn write_vhosts(sites: &[Site], settings: &Settings, layout: &Layout) -> Result<Vec<PathBuf>> {
+pub fn write_vhosts(
+    sites: &[Site],
+    settings: &Settings,
+    layout: &Layout,
+) -> Result<(Vec<PathBuf>, bool)> {
     let dir = layout.vhost_dir();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
 
@@ -340,18 +344,18 @@ pub fn write_vhosts(sites: &[Site], settings: &Settings, layout: &Layout) -> Res
     }
 
     let mut written = Vec::new();
+    let mut changed = false;
     for site in sites {
         let apache_path = dir.join(format!("apache-{}.conf", site.name));
-        std::fs::write(&apache_path, apache_vhost(site, settings, layout))
-            .map_err(|e| Error::io(&apache_path, e))?;
+        changed |= write_if_changed(&apache_path, &apache_vhost(site, settings, layout))?;
         written.push(apache_path);
 
         let nginx_path = dir.join(format!("nginx-{}.conf", site.name));
-        std::fs::write(&nginx_path, nginx_server(site, settings, layout))
-            .map_err(|e| Error::io(&nginx_path, e))?;
+        changed |= write_if_changed(&nginx_path, &nginx_server(site, settings, layout))?;
         written.push(nginx_path);
     }
-    Ok(written)
+    // Situs yang dihapus juga berarti konfigurasi berubah.
+    Ok((written, changed))
 }
 
 /// Menyesuaikan httpd.conf bawaan paket Apache agar memakai folder portable
@@ -644,4 +648,17 @@ mod tests {
         let last_close = patched.rfind('}').expect("kurung tutup");
         assert!(include_pos < last_close);
     }
+}
+
+/// Menulis berkas hanya kalau isinya berubah. Dipakai untuk vhost: hasil
+/// "berubah" menentukan apakah web server perlu dimuat ulang, dan memuat ulang
+/// Apache berarti menghentikan lalu menyalakannya lagi.
+fn write_if_changed(path: &std::path::Path, content: &str) -> Result<bool> {
+    if let Ok(existing) = std::fs::read_to_string(path) {
+        if existing == content {
+            return Ok(false);
+        }
+    }
+    std::fs::write(path, content).map_err(|e| Error::io(path, e))?;
+    Ok(true)
 }

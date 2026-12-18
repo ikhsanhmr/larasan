@@ -649,13 +649,21 @@ impl Larasan {
             sites.push(site);
         }
 
-        let written = vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
+        let (written, vhosts_changed) =
+            vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
         let entries = vhost::hosts_entries(&sites, &self.state.settings);
         let hosts_changed = hosts::sync_file(&self.hosts_path, &entries)?;
         // B-07: Apache dan Nginx hanya membaca konfigurasi saat start, jadi
         // vhost baru tidak berlaku sampai server dimuat ulang. Tanpa langkah
         // ini UI melaporkan "paused." padahal situsnya masih terbuka.
-        let (reloaded, reload_skipped) = self.reload_web_server()?;
+        // N-16: web server hanya dimuat ulang kalau ada vhost yang benar-benar
+        // berubah. Memuat ulang Apache berarti stop+start, jadi melakukannya
+        // untuk aksi yang tidak menyentuh server (ganti tema) memutus situs.
+        let (reloaded, reload_skipped) = if vhosts_changed {
+            self.reload_web_server()?
+        } else {
+            (None, Some("unchanged".to_string()))
+        };
 
         Ok(SyncReport {
             sites: sites
