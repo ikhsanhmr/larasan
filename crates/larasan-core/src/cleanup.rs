@@ -1,15 +1,22 @@
 //! Pembersihan sisa PostgreSQL.
 //!
-//! Larasan tidak lagi mengelola PostgreSQL. Folder `data/postgres` dan berkas
-//! `data/secrets/postgres-*.txt` dari versi lama dibersihkan **sekali** saat
-//! aplikasi dibuka, dan bisa dibersihkan lagi kapan saja lewat Preferences.
+//! Larasan tidak lagi mengelola PostgreSQL. Folder `data/postgres`, folder
+//! biner `bin/postgres`, dan berkas `data/secrets/postgres-*.txt` dari versi
+//! lama dibersihkan **sekali** saat aplikasi dibuka, dan bisa dibersihkan lagi
+//! kapan saja lewat Preferences.
+//!
+//! Cadangan `data/backups/postgres-*.sql` **tidak** ikut dihapus: itu data
+//! pengguna. Berkasnya hanya ditampilkan di Preferences (`cadangan_postgres`)
+//! supaya pengguna bisa menghapusnya sendiri satu per satu
+//! (`hapus_cadangan_postgres`), dan tidak pernah ditawarkan untuk Restore.
 //!
 //! Aturan keamanannya sengaja ketat, karena ini satu-satunya tempat Larasan
 //! menghapus data pengguna tanpa ditanya lagi:
 //!
-//! - hanya `data/postgres` dan berkas `data/secrets/postgres-*.txt` yang
-//!   disentuh. Nama yang hanya mirip (`postgres-backup`, folder bernama sama
-//!   di tempat lain) tidak pernah ikut dihapus;
+//! - hanya `data/postgres`, `bin/postgres`, dan berkas
+//!   `data/secrets/postgres-*.txt` yang disentuh. Nama yang hanya mirip
+//!   (`postgres-backup`, folder bernama sama di tempat lain) tidak pernah ikut
+//!   dihapus;
 //! - setiap path dihitung dari folder data Larasan, dan pembersihan berhenti
 //!   tanpa menghapus apa pun kalau path itu keluar dari folder tersebut;
 //! - symlink dan junction tidak pernah diikuti: tautannya dihapus sebagai
@@ -41,6 +48,10 @@ const DATA_NAME: &str = "postgres";
 /// Awalan dan akhiran nama berkas rahasia PostgreSQL di `data/secrets`.
 const SECRET_PREFIX: &str = "postgres-";
 const SECRET_SUFFIX: &str = ".txt";
+
+/// Awalan dan akhiran nama cadangan PostgreSQL lama di `data/backups`.
+const CADANGAN_PREFIX: &str = "postgres-";
+const CADANGAN_SUFFIX: &str = ".sql";
 
 /// Hasil satu kali pembersihan. Semua teks di sini siap ditampilkan ke
 /// pengguna dan ditulis ke log, jadi pengguna bisa memastikan sendiri bahwa
@@ -74,7 +85,7 @@ fn di_dalam(akar: &Path, calon: &Path) -> Result<()> {
             Component::CurDir => {}
             Component::ParentDir => {
                 return Err(Error::config(format!(
-                    "{} memakai .., jadi tidak dihitung dari folder data Larasan",
+                    "{} contains .., so it is not counted from the Larasan data folder",
                     calon.display()
                 )))
             }
@@ -83,18 +94,28 @@ fn di_dalam(akar: &Path, calon: &Path) -> Result<()> {
     }
     if normal == akar {
         return Err(Error::config(format!(
-            "{} adalah folder data Larasan sendiri, bukan sisa PostgreSQL",
+            "{} is the Larasan data folder itself, not a PostgreSQL leftover",
             calon.display()
         )));
     }
     if !normal.starts_with(akar) {
         return Err(Error::config(format!(
-            "{} berada di luar folder data Larasan ({})",
+            "{} is outside the Larasan data folder ({})",
             calon.display(),
             akar.display()
         )));
     }
     Ok(())
+}
+
+/// "1 file" / "2 files", supaya catatan yang dibaca pengguna tidak berbunyi
+/// "1 files".
+fn satuan(jumlah: u64, tunggal: &str, jamak: &str) -> String {
+    if jumlah == 1 {
+        format!("1 {tunggal}")
+    } else {
+        format!("{jumlah} {jamak}")
+    }
 }
 
 /// Pembersihan manual: selalu dijalankan, dipakai tombol Preferences.
@@ -106,39 +127,12 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
     let data = layout.data();
     let secrets = layout.secrets();
 
-    // 1. Folder data PostgreSQL.
-    let folder = data.join(DATA_NAME);
-    match di_dalam(&data, &folder) {
-        Err(err) => report.notes.push(err.to_string()),
-        Ok(()) => {
-            if platform::is_reparse_point(&folder) {
-                // Tautan: yang dihapus tautannya, bukan isi yang ditunjuknya.
-                match hapus_tautan(&folder) {
-                    Ok(()) => {
-                        report.removed = true;
-                        report.files += 1;
-                        catat_path(&mut report, layout, &folder);
-                        report.notes.push(format!(
-                            "{} adalah tautan, jadi hanya tautannya yang dihapus dan isi yang ditunjuknya tidak disentuh",
-                            folder.display()
-                        ));
-                    }
-                    Err(err) => report.notes.push(err.to_string()),
-                }
-            } else if folder.is_dir() {
-                hapus_isi(&folder, &mut report, layout);
-                match std::fs::remove_dir(&folder) {
-                    Ok(()) => {
-                        report.removed = true;
-                        catat_path(&mut report, layout, &folder);
-                    }
-                    Err(err) => report.notes.push(format!(
-                        "folder {} tidak bisa dihapus: {err}",
-                        folder.display()
-                    )),
-                }
-            }
-        }
+    // 1. Folder PostgreSQL: datadir dan folder biner. Folder biner ikut
+    //    dihapus karena komponennya sudah tidak ada di katalog, jadi tidak
+    //    muncul lagi di panel Components dan pengguna tidak punya cara lain
+    //    menghapusnya.
+    for akar in [data.clone(), layout.bin()] {
+        hapus_folder_postgres(layout, &akar, &mut report);
     }
 
     // 2. Berkas rahasia PostgreSQL. Hanya berkas dengan nama yang persis
@@ -160,7 +154,7 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                         report.files += 1;
                         catat_path(&mut report, layout, &path);
                         report.notes.push(format!(
-                            "{} adalah tautan, jadi hanya tautannya yang dihapus dan isi yang ditunjuknya tidak disentuh",
+                            "{} is a link, so only the link was removed and what it points to was left untouched",
                             path.display()
                         ));
                     }
@@ -173,13 +167,13 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                 Err(err) => {
                     report
                         .notes
-                        .push(format!("{} tidak bisa dibaca: {err}", path.display()));
+                        .push(format!("{} could not be read: {err}", path.display()));
                     continue;
                 }
             };
             if !meta.is_file() {
                 report.notes.push(format!(
-                    "{} bukan berkas biasa, jadi dibiarkan",
+                    "{} is not a regular file, so it was left alone",
                     path.display()
                 ));
                 continue;
@@ -193,7 +187,7 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
                 }
                 Err(err) => report
                     .notes
-                    .push(format!("{} tidak bisa dihapus: {err}", path.display())),
+                    .push(format!("{} could not be deleted: {err}", path.display())),
             }
         }
     }
@@ -202,26 +196,79 @@ pub fn bersihkan(layout: &Layout) -> CleanupReport {
     // proses lain tidak bisa dihapus, dan pengguna harus tahu itu, bukan
     // membaca "berhasil" yang tidak benar.
     let ringkas = format!(
-        "sisa PostgreSQL dihapus: {} berkas, {} byte",
-        report.files, report.bytes
+        "PostgreSQL leftovers removed: {}, {}",
+        satuan(report.files as u64, "file", "files"),
+        satuan(report.bytes, "byte", "bytes")
     );
     report.message = if report.removed {
         if report.notes.is_empty() {
             ringkas
         } else {
-            format!("{ringkas}; sebagian tidak bisa dihapus, lihat catatan")
+            format!("{ringkas}; some items could not be deleted, see the notes")
         }
     } else if report.notes.is_empty() {
-        "Tidak ada sisa PostgreSQL: data/postgres dan data/secrets/postgres-*.txt tidak ditemukan."
+        "No PostgreSQL leftovers: data/postgres, bin/postgres, and data/secrets/postgres-*.txt were not found."
             .to_string()
     } else {
-        "Sisa PostgreSQL tidak bisa dihapus; lihat catatan di bawah.".to_string()
+        "PostgreSQL leftovers could not be deleted; see the notes below.".to_string()
     };
     catat(layout, &report.message);
     for note in &report.notes {
         catat(layout, note);
     }
     report
+}
+
+/// Menghapus `<akar>/postgres` beserta isinya, dengan penjaga `di_dalam`.
+///
+/// Dipakai untuk `data/postgres` (datadir) dan `bin/postgres` (biner). Kalau
+/// pathnya ternyata tautan, hanya tautannya yang dihapus.
+fn hapus_folder_postgres(layout: &Layout, akar: &Path, report: &mut CleanupReport) {
+    let folder = akar.join(DATA_NAME);
+    if let Err(err) = di_dalam(akar, &folder) {
+        report.notes.push(err.to_string());
+        return;
+    }
+    if platform::is_reparse_point(&folder) {
+        // Tautan: yang dihapus tautannya, bukan isi yang ditunjuknya.
+        match hapus_tautan(&folder) {
+            Ok(()) => {
+                report.removed = true;
+                report.files += 1;
+                catat_path(report, layout, &folder);
+                report.notes.push(format!(
+                    "{} is a link, so only the link was removed and what it points to was left untouched",
+                    folder.display()
+                ));
+            }
+            Err(err) => report.notes.push(err.to_string()),
+        }
+        return;
+    }
+    if !folder.is_dir() {
+        return;
+    }
+    let (berkas_sebelum, byte_sebelum) = (report.files, report.bytes);
+    hapus_isi(&folder, report, layout);
+    match std::fs::remove_dir(&folder) {
+        Ok(()) => {
+            report.removed = true;
+            catat_path(report, layout, &folder);
+            // Rincian per folder: pengguna bisa melihat dari mana byte yang
+            // dibebaskan berasal, terutama karena biner PostgreSQL jauh lebih
+            // besar daripada datadir yang kosong.
+            report.notes.push(format!(
+                "{}: {}, {}",
+                folder.display(),
+                satuan((report.files - berkas_sebelum) as u64, "file", "files"),
+                satuan(report.bytes - byte_sebelum, "byte", "bytes")
+            ));
+        }
+        Err(err) => report.notes.push(format!(
+            "folder {} could not be deleted: {err}",
+            folder.display()
+        )),
+    }
 }
 
 /// Pembersihan otomatis saat aplikasi dibuka.
@@ -269,7 +316,7 @@ pub fn bersihkan_sekali(layout: &Layout) -> Option<CleanupReport> {
         catat(
             layout,
             &format!(
-                "pembersihan sisa PostgreSQL otomatis berhenti setelah {percobaan} percobaan karena sisa masih ada: {}. Berkasnya mungkin masih dipegang proses lain. Pembersihan manual lewat Preferences tetap bisa dijalankan.",
+                "automatic PostgreSQL leftover cleanup stopped after {percobaan} attempts because leftovers are still there: {}. The files may still be held by another process. The manual cleanup in Preferences still works.",
                 ringkas_sisa(layout)
             ),
         );
@@ -284,8 +331,10 @@ pub fn bersihkan_sekali(layout: &Layout) -> Option<CleanupReport> {
 /// kegagalan dan folder yang masih ada adalah sisa. Hanya kenyataan folder yang
 /// boleh menentukan penanda.
 fn sisa_masih_ada(layout: &Layout) -> bool {
-    if std::fs::symlink_metadata(layout.data().join(DATA_NAME)).is_ok() {
-        return true;
+    for akar in [layout.data(), layout.bin()] {
+        if std::fs::symlink_metadata(akar.join(DATA_NAME)).is_ok() {
+            return true;
+        }
     }
     if let Ok(entries) = std::fs::read_dir(layout.secrets()) {
         for entry in entries.flatten() {
@@ -300,9 +349,11 @@ fn sisa_masih_ada(layout: &Layout) -> bool {
 /// Sisa yang masih terlihat, untuk satu baris log.
 fn ringkas_sisa(layout: &Layout) -> String {
     let mut bagian: Vec<String> = Vec::new();
-    let folder = layout.data().join(DATA_NAME);
-    if std::fs::symlink_metadata(&folder).is_ok() {
-        bagian.push(format!("{} masih ada", folder.display()));
+    for akar in [layout.data(), layout.bin()] {
+        let folder = akar.join(DATA_NAME);
+        if std::fs::symlink_metadata(&folder).is_ok() {
+            bagian.push(format!("{} still exists", folder.display()));
+        }
     }
     if let Ok(entries) = std::fs::read_dir(layout.secrets()) {
         let nama: Vec<String> = entries
@@ -312,11 +363,11 @@ fn ringkas_sisa(layout: &Layout) -> String {
             .map(|path| path.display().to_string())
             .collect();
         if !nama.is_empty() {
-            bagian.push(format!("{} masih ada", nama.join(", ")));
+            bagian.push(format!("{} still exists", nama.join(", ")));
         }
     }
     if bagian.is_empty() {
-        "sisa tidak bisa dibaca".to_string()
+        "the leftovers could not be read".to_string()
     } else {
         bagian.join("; ")
     }
@@ -347,6 +398,121 @@ fn tulis_percobaan(path: &Path, jumlah: u32, layout: &Layout) {
     }
 }
 
+/// Satu cadangan PostgreSQL lama di `data/backups`.
+///
+/// Berkasnya data pengguna, jadi tidak pernah dihapus otomatis. Panel
+/// Preferences menampilkannya supaya pengguna bisa membebaskan ruang sendiri.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PostgresBackup {
+    /// Nama berkas saja, dipakai UI sebagai identitas saat menghapus.
+    pub file: String,
+    pub bytes: u64,
+    /// Waktu ubah berkas dalam detik Unix, 0 kalau tidak terbaca.
+    pub modified: u64,
+}
+
+/// Cadangan `postgres-*.sql` yang masih ada di `data/backups`, terbaru dulu.
+pub fn cadangan_postgres(layout: &Layout) -> Vec<PostgresBackup> {
+    let dir = layout.backups();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return Vec::new(),
+    };
+    let mut hasil: Vec<PostgresBackup> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !nama_cadangan_postgres(&path) || platform::is_reparse_point(&path) {
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Some(file) = path.file_name().and_then(|nama| nama.to_str()) else {
+            continue;
+        };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|waktu| waktu.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|delta| delta.as_secs())
+            .unwrap_or(0);
+        hasil.push(PostgresBackup {
+            file: file.to_string(),
+            bytes: meta.len(),
+            modified,
+        });
+    }
+    hasil.sort_by(|kiri, kanan| {
+        kanan
+            .modified
+            .cmp(&kiri.modified)
+            .then_with(|| kiri.file.cmp(&kanan.file))
+    });
+    hasil
+}
+
+/// Menghapus satu cadangan PostgreSQL lama yang dipilih pengguna.
+///
+/// Hanya berkas `postgres-*.sql` di dalam `data/backups` yang bisa dihapus:
+/// nama yang memuat pemisah path ditolak, dan tautan tidak pernah diikuti.
+pub fn hapus_cadangan_postgres(layout: &Layout, nama: &str) -> Result<()> {
+    let dir = layout.backups();
+    let calon = dir.join(nama);
+    // Nama dari UI tidak boleh membawa path: tanpa ini "../../state.json"
+    // akan keluar dari folder cadangan.
+    if nama.is_empty()
+        || Path::new(nama)
+            .file_name()
+            .and_then(|bagian| bagian.to_str())
+            != Some(nama)
+    {
+        return Err(Error::config(format!("'{nama}' is not a backup file name")));
+    }
+    if !nama_cadangan_postgres(&calon) {
+        return Err(Error::config(format!(
+            "'{nama}' is not a PostgreSQL backup made by Larasan"
+        )));
+    }
+    di_dalam(&dir, &calon)?;
+    let meta = std::fs::symlink_metadata(&calon).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            Error::config(format!("backup {nama} no longer exists"))
+        } else {
+            Error::io(&calon, err)
+        }
+    })?;
+    if platform::is_reparse_point(&calon) || !meta.is_file() {
+        return Err(Error::config(format!(
+            "{nama} is not a regular file, so it was not deleted"
+        )));
+    }
+    std::fs::remove_file(&calon).map_err(|err| Error::io(&calon, err))?;
+    catat(
+        layout,
+        &format!(
+            "old PostgreSQL backup deleted: {nama} ({})",
+            satuan(meta.len(), "byte", "bytes")
+        ),
+    );
+    Ok(())
+}
+
+/// Apakah berkas ini cadangan `postgres-*.sql` di `data/backups`.
+///
+/// Nama yang hanya mirip (`postgres-backup`, `postgres.sql`) tidak termasuk.
+fn nama_cadangan_postgres(path: &Path) -> bool {
+    let Some(nama) = path.file_name().and_then(|nama| nama.to_str()) else {
+        return false;
+    };
+    nama.len() > CADANGAN_PREFIX.len() + CADANGAN_SUFFIX.len()
+        && nama.starts_with(CADANGAN_PREFIX)
+        && nama.ends_with(CADANGAN_SUFFIX)
+}
+
 /// Apakah berkas ini `postgres-*.txt` di `data/secrets`.
 ///
 /// Nama yang hanya mirip (`postgres-backup`, `postgres.txt`,
@@ -368,7 +534,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
         Err(err) => {
             report
                 .notes
-                .push(format!("{} tidak bisa dibaca: {err}", dir.display()));
+                .push(format!("{} could not be read: {err}", dir.display()));
             return;
         }
     };
@@ -377,7 +543,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
             Ok(entry) => entry,
             Err(err) => {
                 report.notes.push(format!(
-                    "satu entri di {} tidak bisa dibaca: {err}",
+                    "one entry in {} could not be read: {err}",
                     dir.display()
                 ));
                 continue;
@@ -391,7 +557,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
                     report.files += 1;
                     catat_path(report, layout, &path);
                     report.notes.push(format!(
-                        "{} adalah tautan, jadi hanya tautannya yang dihapus dan isi yang ditunjuknya tidak disentuh",
+                        "{} is a link, so only the link was removed and what it points to was left untouched",
                         path.display()
                     ));
                 }
@@ -404,7 +570,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
             Err(err) => {
                 report
                     .notes
-                    .push(format!("{} tidak bisa dibaca: {err}", path.display()));
+                    .push(format!("{} could not be read: {err}", path.display()));
                 continue;
             }
         };
@@ -414,7 +580,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
                 Ok(()) => catat_path(report, layout, &path),
                 Err(err) => report
                     .notes
-                    .push(format!("{} tidak bisa dihapus: {err}", path.display())),
+                    .push(format!("{} could not be deleted: {err}", path.display())),
             }
             continue;
         }
@@ -433,7 +599,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
 impl CleanupReport {
     fn push_gagal(&mut self, path: &Path, err: std::io::Error) {
         self.notes
-            .push(format!("{} tidak bisa dihapus: {err}", path.display()));
+            .push(format!("{} could not be deleted: {err}", path.display()));
     }
 }
 
@@ -447,7 +613,7 @@ fn hapus_tautan(path: &Path) -> Result<()> {
         Err(err) => match std::fs::remove_dir(path) {
             Ok(()) => Ok(()),
             Err(kedua) => Err(Error::config(format!(
-                "tautan {} tidak bisa dihapus ({err}; {kedua})",
+                "link {} could not be deleted ({err}; {kedua})",
                 path.display()
             ))),
         },
@@ -530,7 +696,7 @@ mod tests {
         assert!(
             report
                 .message
-                .starts_with("sisa PostgreSQL dihapus: 4 berkas,"),
+                .starts_with("PostgreSQL leftovers removed: 4 files,"),
             "pesan harus menyebut jumlah berkas: {}",
             report.message
         );
@@ -543,7 +709,7 @@ mod tests {
         // Tindakan itu masuk log aplikasi, supaya pengguna bisa memastikan.
         let log = std::fs::read_to_string(layout.logs().join("larasan.log")).expect("log");
         assert!(
-            log.contains("sisa PostgreSQL dihapus: 4 berkas,"),
+            log.contains("PostgreSQL leftovers removed: 4 files,"),
             "log aplikasi harus memuat baris pembersihan: {log}"
         );
     }
@@ -629,7 +795,7 @@ mod tests {
             "tautannya sendiri yang dihapus"
         );
         assert!(
-            report.notes.iter().any(|note| note.contains("tautan")),
+            report.notes.iter().any(|note| note.contains("is a link")),
             "tautan harus dilaporkan: {:?}",
             report.notes
         );
@@ -689,7 +855,7 @@ mod tests {
             "junction-nya sendiri yang dihapus"
         );
         assert!(
-            report.notes.iter().any(|note| note.contains("tautan")),
+            report.notes.iter().any(|note| note.contains("is a link")),
             "junction harus dilaporkan: {:?}",
             report.notes
         );
@@ -722,7 +888,7 @@ mod tests {
             "kegagalan harus dicatat: {report:?}"
         );
         assert!(
-            report.message.contains("sebagian tidak bisa dihapus"),
+            report.message.contains("some items could not be deleted"),
             "pesan tidak boleh mengaku bersih: {}",
             report.message
         );
@@ -738,7 +904,7 @@ mod tests {
         let report = bersihkan(&layout);
         assert!(!report.removed);
         assert!(
-            report.message.contains("Tidak ada sisa PostgreSQL"),
+            report.message.contains("No PostgreSQL leftovers"),
             "pesan harus tetap jelas: {}",
             report.message
         );
@@ -755,7 +921,7 @@ mod tests {
         assert!(!report.removed);
         assert_eq!(report.files, 0);
         assert!(
-            report.message.contains("Tidak ada sisa PostgreSQL"),
+            report.message.contains("No PostgreSQL leftovers"),
             "pesan harus jelas saat tidak ada sisa: {}",
             report.message
         );
@@ -845,14 +1011,14 @@ mod tests {
         let log = std::fs::read_to_string(layout.logs().join("larasan.log")).expect("log");
         let baris_berhenti = log
             .lines()
-            .filter(|baris| baris.contains("berhenti setelah 3 percobaan"))
+            .filter(|baris| baris.contains("stopped after 3 attempts"))
             .count();
         assert_eq!(
             baris_berhenti, 1,
             "alasan berhenti harus ditulis satu kali, bukan tiap pembukaan: {log}"
         );
         assert!(
-            log.contains("masih ada"),
+            log.contains("still exists"),
             "baris berhenti harus menyebut sisa yang tertinggal: {log}"
         );
 
@@ -882,5 +1048,129 @@ mod tests {
         let manual = bersihkan(&layout);
         assert!(manual.removed, "pembersihan manual harus tetap bekerja");
         assert!(!layout.data().join("postgres").exists());
+    }
+
+    #[test]
+    fn folder_biner_postgres_ikut_dihapus() {
+        let (_dir, layout) = layout_uji();
+        let pg = layout.component_version_dir("postgres", "16.4");
+        std::fs::create_dir_all(pg.join("bin")).expect("bin pg");
+        std::fs::write(pg.join("bin").join("postgres.exe"), vec![0u8; 4096]).expect("exe");
+        std::fs::write(pg.join("bin").join("psql.exe"), vec![0u8; 1024]).expect("psql");
+        // Komponen lain tidak boleh tersentuh.
+        let maria = layout.component_version_dir("mariadb", "11.4.14");
+        std::fs::create_dir_all(maria.join("bin")).expect("bin maria");
+        std::fs::write(maria.join("bin").join("mariadbd.exe"), "biner").expect("maria");
+
+        let report = bersihkan(&layout);
+        assert!(report.removed, "folder biner harus dihapus: {report:?}");
+        assert!(
+            !layout.bin().join("postgres").exists(),
+            "bin/postgres beserta seluruh direktori versinya harus hilang"
+        );
+        assert!(
+            maria.join("bin").join("mariadbd.exe").is_file(),
+            "komponen lain tidak boleh ikut dihapus"
+        );
+        assert!(
+            report.bytes >= 5120,
+            "byte yang dibebaskan harus mencakup biner: {report:?}"
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("bin/postgres") && note.contains("5120 byte")),
+            "rincian per folder harus menyebut byte biner: {:?}",
+            report.notes
+        );
+    }
+
+    #[test]
+    fn cadangan_postgres_tidak_dihapus_pembersihan() {
+        let (_dir, layout) = layout_uji();
+        let cadangan = layout.backups().join("postgres-toko-1700000100.sql");
+        std::fs::write(&cadangan, "PGDMP").expect("cadangan");
+        std::fs::create_dir_all(layout.data().join("postgres")).expect("data pg");
+
+        bersihkan(&layout);
+        assert!(
+            cadangan.is_file(),
+            "cadangan PostgreSQL adalah data pengguna, bukan sisa yang dihapus otomatis"
+        );
+    }
+
+    #[test]
+    fn cadangan_postgres_didaftar_terbaru_dulu() {
+        let (_dir, layout) = layout_uji();
+        std::fs::write(layout.backups().join("postgres-toko-1700000000.sql"), "a").expect("a");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(layout.backups().join("postgres-app-1700000200.sql"), "bb").expect("b");
+        std::fs::write(layout.backups().join("mysql-blog-1700000300.sql"), "c").expect("mysql");
+        std::fs::write(layout.backups().join("postgres-backup.txt"), "d").expect("bukan sql");
+
+        let daftar = cadangan_postgres(&layout);
+        assert_eq!(
+            daftar.len(),
+            2,
+            "hanya postgres-*.sql yang masuk daftar: {daftar:?}"
+        );
+        assert_eq!(daftar[0].file, "postgres-app-1700000200.sql");
+        assert_eq!(daftar[0].bytes, 2);
+        assert_eq!(daftar[1].file, "postgres-toko-1700000000.sql");
+        assert!(daftar[0].modified >= daftar[1].modified, "terbaru dulu");
+    }
+
+    #[test]
+    fn cadangan_postgres_dihapus_satu_per_satu() {
+        let (_dir, layout) = layout_uji();
+        let satu = layout.backups().join("postgres-toko-1700000000.sql");
+        let dua = layout.backups().join("postgres-app-1700000200.sql");
+        std::fs::write(&satu, "PGDMP").expect("satu");
+        std::fs::write(&dua, "PGDMP").expect("dua");
+
+        hapus_cadangan_postgres(&layout, "postgres-toko-1700000000.sql").expect("hapus");
+        assert!(!satu.exists(), "berkas yang dipilih harus hilang");
+        assert!(dua.is_file(), "berkas lain tidak boleh ikut hilang");
+        assert_eq!(
+            cadangan_postgres(&layout).len(),
+            1,
+            "daftar mengikuti berkas yang tersisa"
+        );
+
+        let log = std::fs::read_to_string(layout.logs().join("larasan.log")).expect("log");
+        assert!(
+            log.contains("old PostgreSQL backup deleted: postgres-toko-1700000000.sql"),
+            "penghapusan harus tercatat: {log}"
+        );
+    }
+
+    #[test]
+    fn hapus_cadangan_menolak_nama_di_luar_folder_cadangan() {
+        let (_dir, layout) = layout_uji();
+        let cadangan = layout.backups().join("postgres-toko-1700000000.sql");
+        std::fs::write(&cadangan, "PGDMP").expect("cadangan");
+        let state = layout.state_file();
+        std::fs::write(&state, "{}").expect("state");
+
+        for nama in [
+            "../state.json",
+            "..\\state.json",
+            "/etc/passwd",
+            "postgres-toko-1700000000.sql/../state.json",
+            "mysql-blog-1700000000.sql",
+            "postgres-backup.txt",
+            "",
+        ] {
+            assert!(
+                hapus_cadangan_postgres(&layout, nama).is_err(),
+                "nama {nama:?} harus ditolak"
+            );
+        }
+        assert!(cadangan.is_file(), "berkas sah tidak boleh tersentuh");
+        assert!(
+            state.is_file(),
+            "berkas di luar folder cadangan tidak boleh tersentuh"
+        );
     }
 }

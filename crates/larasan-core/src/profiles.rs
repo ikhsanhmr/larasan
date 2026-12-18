@@ -102,6 +102,37 @@ pub fn validate_profile(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
+/// Komponen katalog yang menjalankan sebuah id layanan.
+///
+/// Profil menyebut id layanan ("mysql"), sedangkan katalog menyebut id
+/// komponen ("mariadb"). Pemetaan ini yang membuat pertanyaan "layanan ini
+/// masih punya komponen?" bisa dijawab dari katalog, bukan dari daftar tetap
+/// di dalam profil.
+fn komponen_layanan(id: &str) -> Option<&'static str> {
+    match id {
+        "apache" => Some("apache"),
+        "nginx" => Some("nginx"),
+        "php" => Some("php"),
+        "mysql" => Some("mariadb"),
+        "node" => Some("node"),
+        "python" => Some("python"),
+        "ngrok" => Some("ngrok"),
+        _ => None,
+    }
+}
+
+/// Apakah layanan ini masih punya komponen di katalog Larasan.
+///
+/// Dipakai saat state dimuat: layanan yang komponennya sudah tidak ada (mis.
+/// "postgres" setelah PostgreSQL dihapus) dibuang dari profil tersimpan, supaya
+/// panel Profiles tidak lagi menampilkan sesuatu yang tidak bisa dijalankan.
+pub fn layanan_punya_komponen(id: &str) -> bool {
+    match komponen_layanan(id) {
+        Some(komponen) => crate::catalog::find_template(komponen).is_some(),
+        None => false,
+    }
+}
+
 /// Apa yang harus diterapkan engine saat profil dijalankan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfilePlan {

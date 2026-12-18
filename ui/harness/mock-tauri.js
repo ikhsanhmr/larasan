@@ -20,6 +20,9 @@
 //   restorefail=1           restore_database gagal karena cadangan pengaman gagal
 //   cleanfail=1             clean_postgres_remnants gagal
 //   cleannone=1             clean_postgres_remnants tidak menemukan sisa
+//   nopgbackup=1            tidak ada cadangan postgres-*.sql
+//   pgbackupfail=1          postgres_backups gagal
+//   pgdeletefail=1          delete_postgres_backup gagal
 //   profilefail=1           start_profile melaporkan service yang gagal
 //   norun=1                 semua service berhenti (tombol pilih port hidup)
 //   startfail=1             start_service gagal (baris service menjelaskan diri)
@@ -111,6 +114,13 @@
   let SNAP_CALLS = 0;
   // Jeda singkat supaya keadaan "sedang bekerja" pada tombol bisa diperiksa.
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Cadangan PostgreSQL lama di data/backups. Bisa dihapus lewat
+  // delete_postgres_backup, jadi daftarnya hidup selama sesi.
+  let PG_BACKUPS = [
+    { file: "postgres-toko-1700000300.sql", bytes: 2048, modified: 1700000300 },
+    { file: "postgres-app-1699990000.sql", bytes: 512, modified: 1699990000 }
+  ];
 
   window.__CALLS__ = [];
   window.__TAURI_INTERNALS__ = {
@@ -246,14 +256,24 @@
           return {
             removed: false, files: 0, bytes: 0, paths: [],
             notes: [],
-            message: "Tidak ada sisa PostgreSQL: data/postgres dan data/secrets/postgres-*.txt tidak ditemukan."
+            message: "No PostgreSQL leftovers: data/postgres, bin/postgres, and data/secrets/postgres-*.txt were not found."
           };
         }
         return {
           removed: true, files: 3, bytes: 5120, paths: ["data/postgres", "data/secrets/postgres-password.txt"],
           notes: [],
-          message: "sisa PostgreSQL dihapus: 3 berkas, 5120 byte"
+          message: "PostgreSQL leftovers removed: 3 files, 5120 bytes"
         };
+      }
+      if (cmd === "postgres_backups") {
+        if (PARAMS.get("pgbackupfail") === "1") throw "could not read C:\\larasan\\data\\backups: access is denied";
+        if (PARAMS.get("nopgbackup") === "1") return [];
+        return PG_BACKUPS;
+      }
+      if (cmd === "delete_postgres_backup") {
+        if (PARAMS.get("pgdeletefail") === "1") throw "could not delete C:\\larasan\\data\\backups\\" + args.name + ": access is denied";
+        PG_BACKUPS = PG_BACKUPS.filter((item) => item.file !== args.name);
+        return null;
       }
       if (cmd === "save_settings") {
         if (SAVEAPPLY) SAVED = JSON.parse(JSON.stringify(args.settings));

@@ -144,6 +144,8 @@ pub fn run() -> Result<(), String> {
             commands::hosts_preview,
             commands::save_settings,
             commands::clean_postgres_remnants,
+            commands::postgres_backups,
+            commands::delete_postgres_backup,
             commands::autostart,
             commands::set_autostart,
             commands::open_sqlsan,

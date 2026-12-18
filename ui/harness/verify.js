@@ -259,8 +259,8 @@ const openPath = async (doc, labels) => {
   // Sisa PostgreSQL: tombol manual di Preferences memakai perintah yang sama
   // dengan pembersihan otomatis saat aplikasi dibuka.
   const sisa = [...document.querySelectorAll("#panel-body .link-btn")]
-    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
-  ok("Preferences: tombol Bersihkan sisa PostgreSQL ada", !!sisa);
+    .find((button) => button.textContent === "Remove PostgreSQL leftovers");
+  ok("Preferences: tombol Remove PostgreSQL leftovers ada", !!sisa);
   if (sisa) {
     sisa.click();
     await wait(450);
@@ -268,10 +268,63 @@ const openPath = async (doc, labels) => {
     const sisaStatus = [...document.querySelectorAll("#panel-body .setup-state")]
       .map((node) => node.textContent).join(" | ");
     ok("Preferences: pembersihan memanggil clean_postgres_remnants dan hasilnya tampil",
-      !!sisaCall && sisaStatus.includes("sisa PostgreSQL dihapus"), sisaStatus);
+      !!sisaCall && sisaStatus.includes("PostgreSQL leftovers removed"), sisaStatus);
     const sisaBanner = document.getElementById("banner").textContent;
     ok("Preferences: banner menyebut sisa PostgreSQL dihapus",
-      sisaBanner.includes("sisa PostgreSQL dihapus"), sisaBanner);
+      sisaBanner.includes("PostgreSQL leftovers removed"), sisaBanner);
+  }
+
+  // Cadangan postgres-*.sql: terlihat, berukuran, bertanggal, dan bisa
+  // dihapus satu per satu tanpa menawarkan Restore.
+  const pgRows = [...document.querySelectorAll("#panel-body .setup-row")]
+    .filter((row) => row.textContent.includes("postgres-"));
+  ok("Preferences: cadangan postgres-*.sql tampil dengan ukuran dan tanggal",
+    pgRows.length === 2 &&
+      pgRows[0].textContent.includes("postgres-toko-1700000300.sql") &&
+      /\d+(\.\d+)? (byte|KB|MB)/.test(pgRows[0].textContent),
+    pgRows.map((row) => row.textContent).join(" | "));
+  const pgTotal = [...document.querySelectorAll("#panel-body .panel-note")]
+    .map((node) => node.textContent)
+    .find((text) => text.includes(" total."));
+  ok("Preferences: total ukuran cadangan disebut",
+    !!pgTotal && pgTotal.includes("2 files, 2.5 KB total."), pgTotal);
+  const pgRestore = [...document.querySelectorAll("#panel-body .link-btn")]
+    .some((button) => button.textContent === "Restore...");
+  ok("Preferences: cadangan PostgreSQL tidak menawarkan Restore", !pgRestore);
+
+  const hapusPg = pgRows[0]
+    ? [...pgRows[0].querySelectorAll(".link-btn")].find((button) => button.textContent === "Delete")
+    : null;
+  ok("Preferences: tombol Hapus ada per berkas cadangan", !!hapusPg);
+  if (hapusPg) {
+    hapusPg.click();
+    await wait(250);
+    const pgDialog = document.getElementById("dialog-body").textContent;
+    ok("Preferences: hapus cadangan minta nama berkas diketik",
+      pgDialog.includes("postgres-toko-1700000300.sql"), pgDialog.slice(0, 160));
+    const pgInput = document.getElementById("dialog-body").querySelector("input");
+    pgInput.value = "salah";
+    pgInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(60);
+    document.getElementById("dialog-ok").click();
+    await wait(200);
+    const belum = window.__CALLS__.some((c) => c.cmd === "delete_postgres_backup");
+    ok("Preferences: nama yang salah menahan penghapusan cadangan", !belum);
+    pgInput.value = "postgres-toko-1700000300.sql";
+    pgInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(60);
+    document.getElementById("dialog-ok").click();
+    await wait(500);
+    const pgDelete = window.__CALLS__.filter((c) => c.cmd === "delete_postgres_backup").pop();
+    ok("Preferences: delete_postgres_backup menerima nama berkas",
+      !!pgDelete && pgDelete.args.name === "postgres-toko-1700000300.sql",
+      JSON.stringify(pgDelete && pgDelete.args));
+    const sisaBaris = [...document.querySelectorAll("#panel-body .setup-row")]
+      .filter((row) => row.textContent.includes("postgres-"));
+    const pgBanner = document.getElementById("banner").textContent;
+    ok("Preferences: berkas yang dihapus hilang dari daftar dan ukurannya disebut",
+      sisaBaris.length === 1 && pgBanner.includes("freed"),
+      sisaBaris.length + " baris | " + pgBanner);
   }
   document.getElementById("panel-close").click();
   await wait(150);
@@ -540,7 +593,7 @@ const openPath = async (doc, labels) => {
   noneDoc.getElementById("btn-preferences").click();
   await wait(320);
   const noneButton = [...noneDoc.querySelectorAll("#panel-body .link-btn")]
-    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+    .find((button) => button.textContent === "Remove PostgreSQL leftovers");
   if (noneButton) {
     noneButton.click();
     await wait(450);
@@ -548,7 +601,7 @@ const openPath = async (doc, labels) => {
   const noneStatus = [...noneDoc.querySelectorAll("#panel-body .setup-state")]
     .map((node) => node.textContent).join(" | ");
   ok("Preferences: tanpa sisa, pesannya jelas",
-    noneStatus.includes("Tidak ada sisa PostgreSQL"), noneStatus);
+    noneStatus.includes("No PostgreSQL leftovers"), noneStatus);
   noneFrame.remove();
 
   const failFrame = await frame("cleanfail=1");
@@ -556,7 +609,7 @@ const openPath = async (doc, labels) => {
   failDoc.getElementById("btn-preferences").click();
   await wait(320);
   const failButton = [...failDoc.querySelectorAll("#panel-body .link-btn")]
-    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+    .find((button) => button.textContent === "Remove PostgreSQL leftovers");
   if (failButton) {
     failButton.click();
     await wait(450);
@@ -565,6 +618,26 @@ const openPath = async (doc, labels) => {
   ok("Preferences: pembersihan yang gagal ditampilkan apa adanya",
     failText.includes("access is denied"), failText);
   failFrame.remove();
+
+  const noPgFrame = await frame("nopgbackup=1");
+  const noPgDoc = noPgFrame.contentWindow.document;
+  noPgDoc.getElementById("btn-preferences").click();
+  await wait(420);
+  const noPgText = [...noPgDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((node) => node.textContent).join(" | ");
+  ok("Preferences: tanpa cadangan PostgreSQL, pesannya jelas",
+    noPgText.includes("No postgres-*.sql backups in data/backups"), noPgText.slice(0, 160));
+  noPgFrame.remove();
+
+  const pgFailFrame = await frame("pgbackupfail=1");
+  const pgFailDoc = pgFailFrame.contentWindow.document;
+  pgFailDoc.getElementById("btn-preferences").click();
+  await wait(420);
+  const pgFailText = [...pgFailDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((node) => node.textContent).join(" | ");
+  ok("Preferences: daftar cadangan yang gagal dibaca tidak mengarang isi",
+    pgFailText.includes("Could not read the list of PostgreSQL backups"), pgFailText.slice(0, 160));
+  pgFailFrame.remove();
 
   // ---- B-38: menu profil
   document.body.click();
