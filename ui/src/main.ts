@@ -169,6 +169,9 @@ type RestoreReport = {
   engine: string;
   dump: string;
   safety_backup: string | null;
+  // Ukuran berkas cadangan pengaman yang benar-benar ada; null kalau backend
+  // tidak bisa memastikan berkasnya.
+  safety_bytes: number | null;
 };
 
 // Profil multi-stack dari engine. UI hanya membacanya; definisi profil ada di
@@ -2902,12 +2905,22 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
   // ditulis di banner sebelum perintah dijalankan: pengguna harus bisa melihat
   // bahwa Larasan masih bekerja, bukan diam tanpa penanda. Ringkasan akhirnya
   // memakai apa yang dilaporkan backend: folder hasil dan catatannya.
-  banner(
-    kind === "laravel"
-      ? `Working... creating ${values.name}. Laravel is downloaded through Composer, so this needs an internet connection.`
-      : `Working... creating ${values.name}.`,
-    "info",
-  );
+  // Selama perintah berjalan, banner menyebut sudah berapa detik. Laravel
+  // diunduh lewat Composer, jadi tanpa angka ini pengguna tidak bisa
+  // membedakan "masih mengunduh" dari "macet". Angka ini hanya waktu berjalan,
+  // bukan daftar langkah yang tidak dilaporkan backend.
+  const awal = Date.now();
+  const tulisBerjalan = (): void => {
+    const detik = Math.floor((Date.now() - awal) / 1000);
+    banner(
+      kind === "laravel"
+        ? `Working... creating ${values.name} (${detik} s). Laravel is downloaded through Composer, so this needs an internet connection.`
+        : `Working... creating ${values.name} (${detik} s).`,
+      "info",
+    );
+  };
+  tulisBerjalan();
+  const jamBerjalan = window.setInterval(tulisBerjalan, 1000);
   try {
     const plan = await call<{ name: string; dir: string; notes?: string[] }>("quick_app", {
       kind,
@@ -2919,10 +2932,15 @@ async function openQuickApp(kind: string, title: string): Promise<void> {
       "success",
       plan.dir,
     );
-  } catch {
-    // call() sudah menampilkan galatnya di banner; kalimat ini menyebut bahwa
-    // proyeknya tidak selesai, supaya kegagalan tidak terbaca sebagai sukses.
-    banner(`The project ${values.name} was not created; see the reason above.`, "error");
+  } catch (error) {
+    // Satu banner yang memuat alasannya. Sebelumnya kalimat di sini menimpa
+    // banner galat dari call() dan menunjuk pesan yang sudah terhapus.
+    banner(
+      `The project ${values.name} was not created: ${String(error)}`,
+      "error",
+    );
+  } finally {
+    window.clearInterval(jamBerjalan);
   }
   await refresh();
 }
@@ -3798,9 +3816,14 @@ function openDatabase(): void {
             });
             // Hasil dilaporkan apa adanya, termasuk saat engine tidak menulis
             // cadangan pengaman.
-            const safety = report.safety_backup
-              ? `The previous contents are saved in ${report.safety_backup}.`
-              : "Larasan did not write a safety backup.";
+            // Kalimat ini hanya boleh menunjuk berkas yang backend benar-benar
+            // tulis dan ukur. Path tanpa ukuran belum membuktikan apa pun.
+            const adaUkuran =
+              typeof report.safety_bytes === "number" && report.safety_bytes > 0;
+            const safety =
+              report.safety_backup && adaUkuran
+                ? `The previous contents are saved in ${report.safety_backup} (${formatBytes(report.safety_bytes ?? 0)}).`
+                : "Larasan could not confirm a safety backup, so check the database before relying on it.";
             banner(
               `Restored ${report.database} from ${fileName(report.dump)}. ${safety}`,
               "success",

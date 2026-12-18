@@ -23,6 +23,7 @@
 //   hostsempty=1            blok hosts kosong
 //   banyak=1                daftar backup berisi berkas kecil dan kosong juga
 //   restorefail=1           restore_database gagal karena cadangan pengaman gagal
+//   restorenosafety=1       restore_database berhasil tanpa cadangan pengaman yang bisa dipastikan
 //   cleanfail=1             clean_postgres_remnants gagal
 //   cleannone=1             clean_postgres_remnants tidak menemukan sisa
 //   profilefail=1           start_profile melaporkan service yang gagal
@@ -51,7 +52,7 @@
 //   defaultsmissing=1      perintah can_start_with_defaults tidak ada di backend
 //   openpathfail=1         open_path menolak (folder tidak bisa dibuka)
 //   backupfail=1           backup_now gagal seperti mysqldump yang tidak bisa menyambung
-//   quicklambat=1          quick_app ditahan 600 ms (menguji keadaan Working...)
+//   quicklambat=<ms>       quick_app ditahan selama itu (menguji keadaan Working... dan detiknya)
 //   quickfail=1            quick_app gagal seperti composer create-project yang gagal
 //   noready=1              database bawaan belum dibuat (ready: false)
 //   defaultsrefuse=1       start_with_defaults ditolak karena state dari versi lebih baru
@@ -257,7 +258,8 @@
       if (cmd === "quick_app") {
         // Perintah ini bisa lama di backend (Laravel memakai Composer), jadi
         // harness perlu bisa menahannya untuk memeriksa keadaan "Working...".
-        if (PARAMS.get("quicklambat") === "1") await delay(600);
+        const tahan = Number(PARAMS.get("quicklambat") || "0");
+        if (tahan > 0) await delay(tahan);
         if (PARAMS.get("quickfail") === "1") throw "composer create-project failed (exit 1). The full output is in C:\\larasan\\logs\\laravel.log";
         return {
           name: args.name,
@@ -390,11 +392,16 @@
       }
       if (cmd === "restore_database") {
         if (RESTOREFAIL) throw "the restore was not started because the current contents of blog could not be saved first: could not write C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql: access is denied";
+        if (PARAMS.get("restorenosafety") === "1") {
+          // Backend yang tidak bisa memastikan berkas cadangan pengamannya.
+          return { database: args.database, engine: args.engine, dump: args.dump, safety_backup: null, safety_bytes: null };
+        }
         return {
           database: args.database,
           engine: args.engine,
           dump: args.dump,
-          safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql"
+          safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql",
+          safety_bytes: 2048,
         };
       }
       if (cmd === "ngrok_has_token") {
