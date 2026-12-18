@@ -736,8 +736,10 @@ mod tests {
         layout.ensure().expect("layout");
         let sites = vec![site_uji("blog")];
 
-        let mut settings = Settings::default();
-        settings.http_port = 80;
+        let mut settings = Settings {
+            http_port: 80,
+            ..Default::default()
+        };
         let (_, pertama) = write_vhosts(&sites, &settings, &layout).expect("awal");
         assert!(pertama);
 
