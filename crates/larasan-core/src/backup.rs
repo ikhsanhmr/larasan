@@ -44,9 +44,30 @@ impl DumpKind {
 pub struct BackupCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Variabel lingkungan tambahan (mis. PGPASSWORD untuk pg_dump).
+    pub env: Vec<(String, String)>,
     pub dest: PathBuf,
     pub database: String,
     pub kind: DumpKind,
+}
+
+/// N-19: initdb sekarang mewajibkan scram-sha-256 untuk koneksi host, jadi
+/// pg_dump, pg_restore, dan psql harus menerima kata sandi yang disimpan
+/// Larasan. Tanpa ini backup PostgreSQL selalu gagal dengan "password
+/// authentication failed for user postgres".
+pub fn postgres_env(layout: &Layout) -> Vec<(String, String)> {
+    let path = layout.secrets().join("postgres-password.txt");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let password = text.trim().to_string();
+            if password.is_empty() {
+                Vec::new()
+            } else {
+                vec![("PGPASSWORD".to_string(), password)]
+            }
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Berkas sementara di sebelah nama akhir. Dump tidak pernah ditulis langsung
@@ -139,6 +160,7 @@ pub fn mysql_dump(
             format!("--result-file={}", partial.to_string_lossy()),
             database.to_string(),
         ],
+        env: Vec::new(),
         dest,
         database: database.to_string(),
         kind: DumpKind::MySql,
@@ -157,6 +179,7 @@ pub fn pg_dump(
     let dest = backup_file(layout, database, "postgres");
     let partial = partial_path(&dest);
     BackupCommand {
+        env: postgres_env(layout),
         program,
         args: vec![
             "--host=127.0.0.1".to_string(),
@@ -188,6 +211,9 @@ pub fn run(command: &BackupCommand) -> Result<PathBuf> {
     remove_if_exists(&partial)?;
 
     let mut process = Command::new(&command.program);
+    for (key, value) in &command.env {
+        process.env(key, value);
+    }
     process
         .args(&command.args)
         .stdin(Stdio::null())
@@ -472,6 +498,8 @@ pub struct RestorePlan {
 pub struct RestoreCommand {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Variabel lingkungan tambahan (mis. PGPASSWORD untuk pg_restore).
+    pub env: Vec<(String, String)>,
     pub database: String,
     pub dump: PathBuf,
     pub kind: DumpKind,
@@ -581,6 +609,7 @@ pub fn plan_restore(
 
 pub fn mysql_restore(mysql_root: &Path, settings: &Settings, plan: &RestorePlan) -> RestoreCommand {
     RestoreCommand {
+        env: Vec::new(),
         program: mysql_root.join("bin").join(platform::exe_name("mysql")),
         args: vec![
             "--host=127.0.0.1".to_string(),
@@ -595,8 +624,14 @@ pub fn mysql_restore(mysql_root: &Path, settings: &Settings, plan: &RestorePlan)
     }
 }
 
-pub fn pg_restore(postgres_root: &Path, settings: &Settings, plan: &RestorePlan) -> RestoreCommand {
+pub fn pg_restore(
+    layout: &Layout,
+    postgres_root: &Path,
+    settings: &Settings,
+    plan: &RestorePlan,
+) -> RestoreCommand {
     RestoreCommand {
+        env: postgres_env(layout),
         program: postgres_root
             .join("bin")
             .join(platform::exe_name("pg_restore")),
@@ -627,6 +662,9 @@ pub fn run_restore(command: &RestoreCommand) -> Result<()> {
         )));
     }
     let mut process = Command::new(&command.program);
+    for (key, value) in &command.env {
+        process.env(key, value);
+    }
     process
         .args(&command.args)
         .stdout(Stdio::piped())
@@ -728,6 +766,7 @@ mod tests {
     fn dump_dengan_program_hilang_error_jelas() {
         let dir = tempfile::tempdir().expect("tempdir");
         let command = BackupCommand {
+            env: Vec::new(),
             program: dir.path().join("missing.exe"),
             args: vec![],
             dest: dir.path().join("hasil.sql"),
@@ -745,6 +784,7 @@ mod tests {
         let dest = dir.path().join("hasil.sql");
         let partial = partial_path(&dest);
         let command = BackupCommand {
+            env: Vec::new(),
             program: PathBuf::from("/bin/sh"),
             args: vec![
                 "-c".to_string(),
@@ -765,6 +805,7 @@ mod tests {
         let dest = dir.path().join("kosong.sql");
         let partial = partial_path(&dest);
         let command = BackupCommand {
+            env: Vec::new(),
             program: PathBuf::from("/bin/sh"),
             args: vec!["-c".to_string(), format!(": > {}", partial.display())],
             dest: dest.clone(),
@@ -1042,7 +1083,8 @@ mod tests {
         );
         assert_eq!(mysql.args.last().map(String::as_str), Some("toko"));
 
-        let pg = pg_restore(dir.path(), &Settings::default(), &plan);
+        let layout = crate::paths::Layout::new(dir.path());
+        let pg = pg_restore(&layout, dir.path(), &Settings::default(), &plan);
         assert!(pg.args.iter().any(|arg| arg == "--dbname=toko"));
         assert!(pg.args.iter().any(|arg| arg == "--clean"));
         assert!(pg.args.iter().any(|arg| arg == "--if-exists"));
@@ -1062,6 +1104,7 @@ mod tests {
         );
         let keluar = dir.path().join("masuk.sql");
         let command = RestoreCommand {
+            env: Vec::new(),
             program: PathBuf::from("/bin/sh"),
             args: vec!["-c".to_string(), format!("cat > {}", keluar.display())],
             database: "blog".to_string(),
@@ -1091,6 +1134,7 @@ mod tests {
         let plan = plan_restore(&layout, "mysql", "blog", &dump, true).expect("rencana");
 
         let gagal = RestoreCommand {
+            env: Vec::new(),
             program: PathBuf::from("/bin/sh"),
             args: vec!["-c".to_string(), "exit 3".to_string()],
             database: "blog".to_string(),
@@ -1103,6 +1147,7 @@ mod tests {
         assert_eq!(penanda.engine, "mysql");
 
         let sukses = RestoreCommand {
+            env: Vec::new(),
             program: PathBuf::from("/bin/sh"),
             args: vec!["-c".to_string(), "exit 0".to_string()],
             database: "blog".to_string(),
@@ -1111,5 +1156,28 @@ mod tests {
         };
         restore(&layout, &plan, &sukses).expect("restore");
         assert!(pending_restore(&layout).is_none());
+    }
+
+    #[test]
+    fn pg_dump_membawa_kata_sandi_dari_berkas_rahasia() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = crate::paths::Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        std::fs::write(
+            layout.secrets().join("postgres-password.txt"),
+            "rahasia123\n",
+        )
+        .expect("tulis");
+        let command = pg_dump(&layout, &Settings::default(), dir.path(), "toko");
+        assert_eq!(
+            command.env,
+            vec![("PGPASSWORD".to_string(), "rahasia123".to_string())],
+            "pg_dump harus menerima PGPASSWORD dari berkas rahasia"
+        );
+
+        // Tanpa berkas rahasia, tidak ada environment yang dipaksakan.
+        std::fs::remove_file(layout.secrets().join("postgres-password.txt")).expect("hapus");
+        let kosong = pg_dump(&layout, &Settings::default(), dir.path(), "toko");
+        assert!(kosong.env.is_empty());
     }
 }

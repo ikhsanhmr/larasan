@@ -1361,7 +1361,7 @@ impl Larasan {
                 let root = self
                     .active_dir("postgres")
                     .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
-                backup::pg_restore(&root, &self.state.settings, &plan)
+                backup::pg_restore(&self.layout, &root, &self.state.settings, &plan)
             }
         };
         match backup::restore(&self.layout, &plan, &command) {
