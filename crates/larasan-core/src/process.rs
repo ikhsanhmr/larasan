@@ -225,14 +225,23 @@ impl ServiceManager {
             .ok_or_else(|| Error::UnknownService(id.to_string()))?;
 
         for port in &spec.ports {
-            if !ports::is_free(*port) {
-                let owner = ports::port_owner(*port)
-                    .map(|pid| pid.to_string())
-                    .unwrap_or_else(|| "unknown".to_string());
-                return Err(Error::PortInUse {
-                    port: *port,
-                    pid: owner,
-                });
+            match ports::state(*port) {
+                ports::PortState::Free => {}
+                ports::PortState::NeedsPrivilege => {
+                    return Err(Error::process(format!(
+                        "{} needs Administrator rights to listen on port {port}. Start Larasan as Administrator, or change the port in Preferences",
+                        spec.display
+                    )));
+                }
+                ports::PortState::InUse => {
+                    let owner = ports::port_owner(*port)
+                        .map(|pid| pid.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    return Err(Error::PortInUse {
+                        port: *port,
+                        pid: owner,
+                    });
+                }
             }
         }
 

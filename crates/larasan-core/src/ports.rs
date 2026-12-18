@@ -4,9 +4,30 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Keadaan sebuah port, dibedakan supaya pesan galatnya benar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortState {
+    Free,
+    InUse,
+    /// Bind ditolak karena hak akses (port < 1024 tanpa Administrator/root).
+    NeedsPrivilege,
+}
+
+/// Memeriksa port. Kegagalan bind karena izin bukan "port sibuk".
+pub fn state(port: u16) -> PortState {
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => {
+            drop(listener);
+            PortState::Free
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => PortState::NeedsPrivilege,
+        Err(_) => PortState::InUse,
+    }
+}
+
 /// True kalau port bisa di-bind di 127.0.0.1 (artinya belum dipakai).
 pub fn is_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+    state(port) == PortState::Free
 }
 
 /// True kalau ada yang menerima koneksi di port tersebut.
@@ -94,6 +115,17 @@ pub fn parse_owner(text: &str, port: u16) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn port_yang_dipakai_dikenali_sebagai_in_use() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        assert_eq!(state(port), PortState::InUse);
+        drop(listener);
+        assert_eq!(state(port), PortState::Free);
+    }
+
     use super::*;
 
     #[test]
