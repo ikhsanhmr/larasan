@@ -140,6 +140,7 @@ Catatan: berkas yang belum ada dibaca sebagai catatan kosong, bukan galat
 Catatan: Save mengirim isi kotak catatan dan menandai waktu tersimpan
 composer: dua tombol di kartu PHP, bukan aksi utama
 composer: install mengirim aksi install dan menyebut berkas lognya
+composer: hasil yang berhasil menyebut skrip proyek dilewati
 composer: jalan ke log membuka folder logs
 proses: situs tanpa Procfile tidak menampilkan bagian Processes
 composer: penolakan backend tampil apa adanya dan statusnya jujur
@@ -153,6 +154,10 @@ Berkas: folder kosong dikatakan kosong
 Startup: layanan tidak dinyalakan dua kali dari UI saat autostart_on_launch menyala
 lebar: isi halaman berbatas, tidak melar mengikuti jendela
 lebar: panel memakai batas lebar yang sama dengan halaman
+tata letak 860x560: halaman tidak melebar melewati jendela
+tata letak 860x560: daftar situs tidak terpotong
+tata letak 860x560: tombol kanan atas masih di dalam jendela
+tata letak 860x560: layar galat dan baris alasannya muat di jendela
 Database: tombol Open in SQLsan hidup saat MariaDB menyala
 Database: Open in SQLsan mengirim host, port, user dan database
 backup: entri yang berkasnya hilang tetap terdaftar dan diberi keterangan
@@ -175,5 +180,10 @@ layar galat: izin pemulihan ditanyakan ke backend, bukan ditebak dari teks galat
 layar galat: tombol pemulihan memanggil start_with_defaults
 layar galat: backend yang menolak pemulihan tidak menampilkan tombolnya
 layar galat: perintah yang tidak ada di build lama tidak menampilkan tombol atau galat
+layar galat: Try again yang gagal lagi menampilkan alasannya
+layar galat: percobaan kedua benar-benar dijalankan dan layarnya berubah
+layar galat: tombol Try again bisa dipakai lagi setelah gagal
+layar galat: pemulihan yang ditolak backend menampilkan alasannya
+layar galat: pemulihan menyebut berkas state lama yang dipindahkan
 composer: folder log yang tidak bisa dibuka menampilkan alasannya
 penutup: seluruh pemeriksaan dijalankan sampai akhir

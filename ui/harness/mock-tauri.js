@@ -44,6 +44,7 @@
 //   defaults=1             can_start_with_defaults mengizinkan pemulihan
 //   defaultsmissing=1      perintah can_start_with_defaults tidak ada di backend
 //   openpathfail=1         open_path menolak (folder tidak bisa dibuka)
+//   defaultsrefuse=1       start_with_defaults ditolak karena state dari versi lebih baru
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -232,9 +233,9 @@
         if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Quick Add first.";
         if (PARAMS.get("composerjson") === "1") throw "C:\\laragon\\www\\laravel-app has no composer.json, so there is nothing to " + args.action;
         if (PARAMS.get("composerbad") === "1") {
-          return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app-composer.log" };
+          return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app.log" };
         }
-        return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app-composer.log" };
+        return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app.log" };
       }
       if (cmd === "open_phpmyadmin") {
         if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Quick Add first.";
@@ -363,7 +364,12 @@
         return PARAMS.get("defaults") === "1";
       }
       if (cmd === "start_with_defaults") {
-        return JSON.parse(JSON.stringify(SNAPSHOT));
+        if (PARAMS.get("defaultsrefuse") === "1") {
+          throw "this state file was written by a newer Larasan, so it cannot be opened by this version. Install the newer Larasan instead of starting with default settings.";
+        }
+        const snap = JSON.parse(JSON.stringify(SNAPSHOT));
+        snap.notes = ["the unreadable state file was renamed to C:\\larasan\\data\\state.unreadable-20231219-021500.json"];
+        return snap;
       }
       if (cmd === "open_path") {
         if (PARAMS.get("openpathfail") === "1") throw "could not open C:\\larasan\\logs: access is denied";

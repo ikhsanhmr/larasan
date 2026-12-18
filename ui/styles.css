@@ -583,6 +583,18 @@ html, body {
   cursor: pointer;
 }
 .dash-error button.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); }
+/* Alasan percobaan pemulihan yang gagal lagi: satu baris di bawah tombol.
+   Warnanya memakai pasangan warn-fg/warn-bg yang sudah diuji kontrasnya, supaya
+   baris ini terbaca di ketiga tema. */
+.dash-error .dash-error-reason {
+  margin: 10px 0 0;
+  padding: 7px 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12.5px;
+}
 .dash-error details { margin-top: 10px; font-size: 12px; color: var(--muted); }
 .dash-error details pre {
   margin: 6px 0 0; padding: 8px; overflow: auto; max-height: 120px;

@@ -1161,8 +1161,14 @@ const openPath = async (doc, labels) => {
   ok("composer: install mengirim aksi install dan menyebut berkas lognya",
     !!composerCall && composerCall.args.name === "laravel-app" && composerCall.args.action === "install" &&
       !!composerStatus && composerStatus.textContent.includes("Composer install finished") &&
-      composerStatus.textContent.includes("laravel-app-composer.log") && !!logsButton,
+      composerStatus.textContent.includes("laravel-app.log") && !!logsButton,
     composerStatus ? composerStatus.textContent.slice(0, 90) : "tidak ada status");
+  ok("composer: hasil yang berhasil menyebut skrip proyek dilewati",
+    !!composerStatus &&
+      composerStatus.textContent.includes("post-install-cmd") &&
+      composerStatus.textContent.includes("post-update-cmd") &&
+      composerStatus.textContent.includes("the first line of the log"),
+    composerStatus ? composerStatus.textContent.slice(0, 150) : "tidak ada status");
   const openPathBefore = window.__CALLS__.filter((call) => call.cmd === "open_path").length;
   if (logsButton) {
     logsButton.click();
@@ -1229,7 +1235,7 @@ const openPath = async (doc, labels) => {
   const cbBanner = cbDoc.getElementById("banner");
   ok("composer: keluaran gagal menyebut kode keluar dan berkas lognya",
     cbStatus.includes("Composer update failed (exit code 2)") &&
-      cbStatus.includes("laravel-app-composer.log") &&
+      cbStatus.includes("laravel-app.log") &&
       cbBanner.className.includes("banner--error"),
     cbStatus.slice(0, 100));
   composerBadFrame.remove();
@@ -1334,6 +1340,63 @@ const openPath = async (doc, labels) => {
   const dashMax = getComputedStyle(document.getElementById("dashboard")).maxWidth;
   ok("lebar: panel memakai batas lebar yang sama dengan halaman",
     panelMax === dashMax && panelMax === "1240px", panelMax + " / " + dashMax);
+
+  // ---- Tata letak di ukuran jendela minimum aplikasi (860x560) ----
+  // tauri.conf.json membatasi jendela sampai 860x560, jadi UI harus muat di
+  // ukuran itu. Seluruh rangkaian pemeriksaan dijalankan pada 1024x700; di sini
+  // hanya tata letak yang diperiksa, karena menjalankan semuanya dua kali
+  // menggandakan waktu harness tanpa menambah bukti tentang tata letak.
+  const kecilFrame = document.createElement("iframe");
+  kecilFrame.width = "860";
+  kecilFrame.height = "560";
+  kecilFrame.src = location.pathname;
+  document.body.appendChild(kecilFrame);
+  await new Promise((resolve) => { kecilFrame.onload = resolve; });
+  await wait(950);
+  const kDoc = kecilFrame.contentWindow.document;
+  const lebarHalaman = kDoc.documentElement.scrollWidth;
+  ok("tata letak 860x560: halaman tidak melebar melewati jendela",
+    lebarHalaman <= 860, lebarHalaman + " px");
+  const daftarSitusKecil = kDoc.getElementById("site-list");
+  ok("tata letak 860x560: daftar situs tidak terpotong",
+    !!daftarSitusKecil && daftarSitusKecil.scrollWidth <= daftarSitusKecil.clientWidth + 1,
+    daftarSitusKecil
+      ? daftarSitusKecil.scrollWidth + " vs " + daftarSitusKecil.clientWidth
+      : "tidak ada daftar");
+  const tombolKanan = kDoc.getElementById("btn-preferences");
+  const kotakTombol = tombolKanan ? tombolKanan.getBoundingClientRect() : null;
+  ok("tata letak 860x560: tombol kanan atas masih di dalam jendela",
+    !!kotakTombol && kotakTombol.width > 0 && kotakTombol.right <= 860,
+    kotakTombol ? Math.round(kotakTombol.right) + " px" : "tidak ada tombol");
+  kecilFrame.remove();
+
+  // Layar galat juga harus muat di jendela minimum, termasuk tiga tombol dan
+  // baris alasan yang muncul setelah percobaan kedua gagal.
+  const kecilGalat = document.createElement("iframe");
+  kecilGalat.width = "860";
+  kecilGalat.height = "560";
+  kecilGalat.src = location.pathname + "?fail=1&defaults=1";
+  document.body.appendChild(kecilGalat);
+  await new Promise((resolve) => { kecilGalat.onload = resolve; });
+  await wait(950);
+  const kgDoc = kecilGalat.contentWindow.document;
+  const kgTombol = [...kgDoc.querySelectorAll("#dashboard-error .dash-error-actions button")]
+    .find((node) => node.textContent === "Try again");
+  if (kgTombol) {
+    kgTombol.click();
+    await wait(800);
+  }
+  const kgKotak = kgDoc.getElementById("dashboard-error").getBoundingClientRect();
+  const kgAlasan = kgDoc.querySelector("#dashboard-error .dash-error-reason");
+  ok("tata letak 860x560: layar galat dan baris alasannya muat di jendela",
+    kgKotak.right <= 860 &&
+      kgDoc.documentElement.scrollWidth <= 860 &&
+      !!kgAlasan && !kgAlasan.hidden &&
+      kgAlasan.getBoundingClientRect().right <= kgKotak.right,
+    "kotak kanan " + Math.round(kgKotak.right) + ", halaman " +
+      kgDoc.documentElement.scrollWidth + ", alasan " +
+      (kgAlasan && !kgAlasan.hidden ? Math.round(kgAlasan.getBoundingClientRect().right) : "tidak ada"));
+  kecilGalat.remove();
 
   // SQLsan dari panel Database saat MariaDB menyala.
   const sqlFrame = await frame("mysql=1");
@@ -1531,6 +1594,76 @@ const openPath = async (doc, labels) => {
     !ncButtons.includes("Start with default settings") && ncBanner.hidden && ncBanner.textContent.trim() === "",
     ncButtons.join(",") + " / banner: " + (ncBanner.hidden ? "tersembunyi" : ncBanner.textContent.slice(0, 60)));
   noCmdFrame.remove();
+
+  // Percobaan pemulihan yang gagal lagi harus terlihat. Sebelum ini layar
+  // galat yang gagal lagi tampil sama persis seperti sebelumnya: banner tetap
+  // tersembunyi, tombol tidak berubah, dan pengguna tidak bisa membedakan
+  // "tombolku tidak bekerja" dari "masih gagal".
+  const retryFrame = await frame("fail=1&defaults=1");
+  const rDoc = retryFrame.contentWindow.document;
+  await wait(600);
+  const retryButton = [...rDoc.querySelectorAll("#dashboard-error button")]
+    .find((node) => node.textContent === "Try again");
+  const teksSebelum = rDoc.getElementById("dashboard-error").textContent;
+  if (retryButton) {
+    retryButton.click();
+    await wait(800);
+  }
+  const alasanRetry = rDoc.querySelector("#dashboard-error .dash-error-reason");
+  const teksSesudah = rDoc.getElementById("dashboard-error").textContent;
+  const snapshotCalls = retryFrame.contentWindow.__CALLS__
+    .filter((call) => call.cmd === "snapshot").length;
+  ok("layar galat: Try again yang gagal lagi menampilkan alasannya",
+    !!alasanRetry && !alasanRetry.hidden &&
+      /^Trying again failed at \d\d:\d\d:\d\d: /.test(alasanRetry.textContent) &&
+      alasanRetry.textContent.includes("state.json is unreadable"),
+    alasanRetry ? alasanRetry.textContent.slice(0, 100) : "tidak ada baris alasan");
+  ok("layar galat: percobaan kedua benar-benar dijalankan dan layarnya berubah",
+    snapshotCalls === 2 && teksSebelum !== teksSesudah,
+    "snapshot " + snapshotCalls + " kali, teks layar " +
+      (teksSebelum === teksSesudah ? "sama" : "berubah"));
+  ok("layar galat: tombol Try again bisa dipakai lagi setelah gagal",
+    [...rDoc.querySelectorAll("#dashboard-error button")]
+      .some((node) => node.textContent === "Try again" && !node.disabled),
+    [...rDoc.querySelectorAll("#dashboard-error button")].map((node) => node.textContent).join(","));
+  retryFrame.remove();
+
+  // Pemulihan yang ditolak backend: alasannya tampil di bawah tombol, bukan
+  // hanya di dalam Technical details yang tertutup.
+  const refuseFrame = await frame("fail=1&defaults=1&defaultsrefuse=1");
+  const rjDoc = refuseFrame.contentWindow.document;
+  await wait(600);
+  const refuseButton = [...rjDoc.querySelectorAll("#dashboard-error button")]
+    .find((node) => node.textContent === "Start with default settings");
+  if (refuseButton) {
+    refuseButton.click();
+    await wait(800);
+  }
+  const alasanRefuse = rjDoc.querySelector("#dashboard-error .dash-error-reason");
+  ok("layar galat: pemulihan yang ditolak backend menampilkan alasannya",
+    !!alasanRefuse && !alasanRefuse.hidden &&
+      /^Starting with default settings failed at \d\d:\d\d:\d\d: /.test(alasanRefuse.textContent) &&
+      alasanRefuse.textContent.includes("written by a newer Larasan"),
+    alasanRefuse ? alasanRefuse.textContent.slice(0, 110) : "tidak ada baris alasan");
+  refuseFrame.remove();
+
+  // Pemulihan yang berhasil menyebut berkas state lama yang dipindahkan: itu
+  // satu-satunya penjelasan yang diterima pengguna setelah memilih pemulihan.
+  const recoverFrame = await frame("fail=1&defaults=1");
+  const rcDoc = recoverFrame.contentWindow.document;
+  await wait(600);
+  const recoverButton = [...rcDoc.querySelectorAll("#dashboard-error button")]
+    .find((node) => node.textContent === "Start with default settings");
+  if (recoverButton) {
+    recoverButton.click();
+    await wait(900);
+  }
+  const recoverBanner = rcDoc.getElementById("banner").textContent;
+  ok("layar galat: pemulihan menyebut berkas state lama yang dipindahkan",
+    recoverBanner.includes("the unreadable state file was renamed to") &&
+      recoverBanner.includes("state.unreadable-20231219-021500.json"),
+    recoverBanner.slice(0, 120));
+  recoverFrame.remove();
 
   // Gagal membuka folder log: alasannya tetap sampai ke pengguna lewat banner.
   const openFailFrame = await frame("openpathfail=1");

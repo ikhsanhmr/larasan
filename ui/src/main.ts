@@ -1973,8 +1973,12 @@ function openSiteDetail(name: string): void {
           });
           const where = `Output: ${report.log_path}`;
           if (report.success) {
-            composerStatus.textContent = `Composer ${report.action} finished. ${where}`;
-            banner(`Composer ${report.action} finished for ${site.name}. ${where}`, "success", report.log_path);
+            // Composer dijalankan dengan --no-scripts, jadi skrip proyek tidak
+            // ikut berjalan. Tanpa kalimat ini pengguna mengira semuanya sudah
+            // dijalankan, padahal sebagian dilewati.
+            const skrip = "Project scripts (post-install-cmd, post-update-cmd) were skipped; the first line of the log says why.";
+            composerStatus.textContent = `Composer ${report.action} finished. ${skrip} ${where}`;
+            banner(`Composer ${report.action} finished for ${site.name}. ${skrip} ${where}`, "success", report.log_path);
           } else {
             const code = report.exit_code === null ? "" : ` (exit code ${report.exit_code})`;
             composerStatus.textContent = `Composer ${report.action} failed${code}. ${where}`;
@@ -3928,6 +3932,13 @@ function setActionsEnabled(enabled: boolean): void {
   }
 }
 
+// Alasan yang harus terlihat setelah tombol pemulihan ditekan. Diisi sebelum
+// percobaan dijalankan, lalu dipakai renderFatalError untuk menulis satu baris
+// di bawah tombol. Tanpa ini, percobaan yang gagal lagi menghasilkan layar yang
+// sama persis seperti sebelumnya: pengguna tidak bisa membedakan "tombolku
+// tidak bekerja" dari "masih gagal", padahal perintahnya benar-benar jalan.
+let fatalRetry: "retry" | "defaults" | null = null;
+
 // Keadaan galat: jendela tidak boleh kosong dengan pesan teknis mentah dan
 // tombol yang tetap bisa ditekan.
 function renderFatalError(message: string): void {
@@ -3951,8 +3962,12 @@ function renderFatalError(message: string): void {
   retry.textContent = "Try again";
   retry.addEventListener("click", () => {
     retry.disabled = true;
+    retry.textContent = "Retrying...";
+    fatalRetry = "retry";
     void refresh().finally(() => {
+      fatalRetry = null;
       retry.disabled = false;
+      retry.textContent = "Try again";
     });
   });
   const open = document.createElement("button");
@@ -3961,6 +3976,13 @@ function renderFatalError(message: string): void {
     void call("open_path", { kind: "data" }).catch(() => undefined);
   });
   actions.append(retry, open);
+  // Satu baris untuk alasan kegagalan percobaan sebelumnya. Disembunyikan
+  // selama tidak ada yang perlu dikatakan, jadi layar galat yang baru muncul
+  // tetap bersih.
+  const reason = document.createElement("p");
+  reason.className = "dash-error-reason";
+  reason.setAttribute("role", "status");
+  reason.hidden = true;
   // Berkas state yang rusak tidak boleh mengunci aplikasi: tawarkan membuka
   // dengan pengaturan bawaan, yang mengganti nama berkas lama lebih dulu.
   //
@@ -3984,11 +4006,19 @@ function renderFatalError(message: string): void {
     defaults.textContent = "Start with default settings";
     defaults.addEventListener("click", () => {
       defaults.disabled = true;
+      defaults.textContent = "Starting...";
       call<Snapshot>("start_with_defaults")
         .then((next) => renderSnapshot(next))
-        .catch((error: unknown) => renderFatalError(String(error)))
+        .catch((error: unknown) => {
+          // call() sudah menaruh alasannya di banner, tetapi renderFatalError
+          // membersihkan banner itu; tanpa baris alasan di bawah tombol,
+          // penolakan backend hilang dari layar.
+          fatalRetry = "defaults";
+          renderFatalError(String(error));
+        })
         .finally(() => {
           defaults.disabled = false;
+          defaults.textContent = "Start with default settings";
         });
     });
     actions.append(defaults);
@@ -3999,10 +4029,17 @@ function renderFatalError(message: string): void {
   const pre = document.createElement("pre");
   pre.textContent = message;
   details.append(summary, pre);
-  box.append(title, text, actions, details);
+  box.append(title, text, actions, reason, details);
 
   setActionsEnabled(false);
   clearBanner();
+  if (fatalRetry !== null) {
+    const aksi = fatalRetry === "retry" ? "Trying again" : "Starting with default settings";
+    const jam = new Date().toLocaleTimeString("en-GB", { hour12: false });
+    reason.hidden = false;
+    reason.textContent = `${aksi} failed at ${jam}: ${message}`;
+    fatalRetry = null;
+  }
   syncBannerSpace();
 }
 
