@@ -1056,6 +1056,48 @@ const openPath = async (doc, labels) => {
   ok("situs baru: dialog tertutup setelah selesai", document.getElementById("dialog").open === false);
 
   // Panduan pertama kali: www kosong.
+  // Penanda merek dan jendela: ikon aplikasi harus benar-benar termuat di
+  // layar sambutan, judul jendela harus bisa dipakai menggeser, dan tepi
+  // jendela harus memanggil start_resize_dragging.
+  const merekFrame = await frame("nosites=1");
+  const merekDoc = merekFrame.contentWindow.document;
+  const merekLogo = merekDoc.querySelector(".first-logo");
+  ok("layar sambutan menampilkan ikon aplikasi",
+    !!merekLogo &&
+      (merekLogo.getAttribute("src") || "").endsWith("icon.png") &&
+      merekLogo.naturalWidth > 0,
+    merekLogo ? merekLogo.getAttribute("src") + " " + merekLogo.naturalWidth + "px" : "tidak ada .first-logo");
+  const merekMenu = merekDoc.querySelector(".mark");
+  const latarMenu = merekMenu ? merekDoc.defaultView.getComputedStyle(merekMenu).backgroundImage : "";
+  ok("penanda merek memakai berkas ikon resmi",
+    latarMenu.indexOf("icon.png") >= 0 && latarMenu.indexOf("data:image/svg") < 0,
+    latarMenu.slice(0, 90));
+  const chipJudul = merekDoc.querySelector(".title-icon");
+  const latarChip = chipJudul ? merekDoc.defaultView.getComputedStyle(chipJudul).backgroundImage : "";
+  ok("chip judul jendela memakai ikon yang sama, bukan kotak warna",
+    latarChip.indexOf("icon.png") >= 0,
+    latarChip.slice(0, 90));
+  const judulGeser = merekDoc.getElementById("window-title");
+  const barGeser = merekDoc.querySelector(".titlebar");
+  ok("judul jendela adalah daerah geser",
+    !!barGeser && barGeser.hasAttribute("data-tauri-drag-region") &&
+      !!judulGeser && judulGeser.hasAttribute("data-tauri-drag-region"),
+    barGeser && judulGeser
+      ? "bar=" + barGeser.hasAttribute("data-tauri-drag-region") + " judul=" + judulGeser.hasAttribute("data-tauri-drag-region")
+      : "elemen tidak ada");
+  const tepiTimur = merekDoc.querySelector(".resize-edge.e");
+  if (tepiTimur) {
+    tepiTimur.dispatchEvent(new merekFrame.contentWindow.PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    await wait(150);
+  }
+  const geserCall = (merekFrame.contentWindow.__CALLS__ || [])
+    .filter((c) => c && c.cmd === "plugin:window|start_resize_dragging")
+    .pop();
+  ok("tepi jendela memanggil start_resize_dragging",
+    !!geserCall && geserCall.args && geserCall.args.value === "East",
+    geserCall ? "value=" + (geserCall.args && geserCall.args.value) : "tidak ada panggilan");
+  merekFrame.remove();
+
   const s2EmptyFrame = await frame("nosites=1");
   const s2EmptyDoc = s2EmptyFrame.contentWindow.document;
   const s2First = [...s2EmptyDoc.querySelectorAll(".first-step")];

@@ -409,12 +409,73 @@ pub fn write_vhosts(
 /// `Include conf/extra/proxy-html.conf` — dihitung dari ServerRoot, jadi
 /// mengarahkannya ke folder aplikasi membuat Apache berhenti sebelum membuka
 /// port: modul dan berkas include tidak ditemukan.
+/// Apakah berkas modul yang disebut `LoadModule` benar-benar ada.
+///
+/// Path di httpd.conf dihitung dari ServerRoot. Kalau folder `modules` sama
+/// sekali tidak ada, pertanyaan ini tidak bisa dijawab dari sini: yang
+/// dilaporkan pemanggil adalah paket Apache yang tidak lengkap, bukan modul
+/// satu per satu.
+fn modul_ada(path: &str, server_root: &Path) -> bool {
+    let berkas = Path::new(path);
+    if berkas.is_absolute() {
+        return berkas.exists();
+    }
+    let folder = server_root.join("modules");
+    if !folder.is_dir() {
+        return true;
+    }
+    server_root.join(berkas).exists()
+}
+
+/// Satu baris `LoadModule` yang berkasnya tidak ada tidak boleh tetap aktif:
+/// Apache berhenti sebelum membuka port dan pengguna hanya melihat satu modul
+/// per percobaan start. Baris itu dinonaktifkan dengan alasan yang terbaca di
+/// berkasnya sendiri.
+fn baris_loadmodule(line: &str, server_root: &Path) -> String {
+    let trimmed = line.trim();
+    let Some(rest) = trimmed.strip_prefix("LoadModule ") else {
+        return line.to_string();
+    };
+    let mut bagian = rest.split_whitespace();
+    let (Some(nama), Some(path)) = (bagian.next(), bagian.next()) else {
+        return line.to_string();
+    };
+    if modul_ada(path, server_root) {
+        return line.to_string();
+    }
+    format!(
+        "#LoadModule {nama} {path}   # not loaded: the file is not in this Apache folder, so Apache would stop before it opens a port"
+    )
+}
+
+/// Daftar modul yang diminta sebuah httpd.conf tetapi berkasnya tidak ada di
+/// folder Apache itu. Dipakai untuk memutuskan konfigurasi perlu ditulis ulang
+/// dan untuk melaporkan isi paket yang tidak lengkap.
+pub fn modul_yang_hilang(text: &str, server_root: &Path) -> Vec<String> {
+    let mut hilang: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("LoadModule ") else {
+            continue;
+        };
+        let mut bagian = rest.split_whitespace();
+        let (Some(nama), Some(path)) = (bagian.next(), bagian.next()) else {
+            continue;
+        };
+        if !modul_ada(path, server_root) {
+            hilang.push(format!("{nama} ({path})"));
+        }
+    }
+    hilang
+}
+
 pub fn patch_httpd_conf(
     text: &str,
     settings: &Settings,
     layout: &Layout,
     server_root: &Path,
 ) -> String {
+    let folder_modul = server_root.to_path_buf();
     let server_root = layout.config_path(server_root);
     let www = layout.config_path(&layout.www());
     let vhosts = layout.config_path(&layout.vhost_dir().join("apache-*.conf"));
@@ -464,27 +525,32 @@ pub fn patch_httpd_conf(
         if trimmed.starts_with("Include") && trimmed.contains("apache-*.conf") {
             has_include = true;
         }
+        // Baris komentar di httpd.conf Apache Lounge ditulis "# LoadModule ..."
+        // (spasi sesudah tanda pagar). Pola lama menulis "#LoadModule" tanpa
+        // spasi, jadi tidak pernah cocok: mod_rewrite, mod_proxy,
+        // mod_proxy_fcgi, mod_ssl, dan mod_socache_shmcb tidak pernah
+        // dinyalakan, dan direktif vhost yang membutuhkannya gagal.
         let uncomment = [
-            "#LoadModule rewrite_module",
-            "#LoadModule proxy_module",
-            "#LoadModule proxy_fcgi_module",
-            "#LoadModule headers_module",
+            "LoadModule rewrite_module",
+            "LoadModule proxy_module",
+            "LoadModule proxy_fcgi_module",
+            "LoadModule headers_module",
             // B-11: mod_ssl dibutuhkan setiap blok <VirtualHost *:443>.
-            "#LoadModule ssl_module",
-            "#LoadModule socache_shmcb_module",
+            "LoadModule ssl_module",
+            "LoadModule socache_shmcb_module",
         ];
         let mut handled = false;
-        for pattern in uncomment {
-            if trimmed.starts_with(pattern) {
-                lines.push(trimmed.replacen('#', "", 1));
+        if let Some(sisa) = trimmed.strip_prefix('#') {
+            let aktif = sisa.trim_start();
+            if uncomment.iter().any(|pattern| aktif.starts_with(pattern)) {
+                lines.push(baris_loadmodule(aktif, &folder_modul));
                 handled = true;
-                break;
             }
         }
         if handled {
             continue;
         }
-        lines.push(line.to_string());
+        lines.push(baris_loadmodule(line, &folder_modul));
     }
 
     if !listen_written {
@@ -773,6 +839,36 @@ mod tests {
         assert!(patched.contains("LoadModule rewrite_module modules/mod_rewrite.so"));
         assert!(patched.contains("IncludeOptional"));
         assert!(patched.contains("apache-*.conf"));
+    }
+
+    // httpd.conf Apache Lounge menulis komentar sebagai "# LoadModule ..."
+    // (dengan spasi). Pola lama "#LoadModule" tidak pernah cocok, sehingga
+    // mod_rewrite dan mod_ssl tidak pernah menyala di pemasangan sungguhan.
+    #[test]
+    fn modul_bawaan_apache_lounge_dinyalakan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let sample = "ServerRoot \"C:/Apache24\"\nListen 80\n# LoadModule rewrite_module modules/mod_rewrite.so\n# LoadModule ssl_module modules/mod_ssl.so\n# LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so\n";
+        let patched = patch_httpd_conf(
+            sample,
+            &settings,
+            &layout,
+            Path::new("C:/larasan/bin/apache/2.4.72"),
+        );
+        assert!(
+            patched.contains("\nLoadModule rewrite_module modules/mod_rewrite.so"),
+            "mod_rewrite harus aktif, isinya: {patched}"
+        );
+        assert!(
+            patched.contains("\nLoadModule ssl_module modules/mod_ssl.so"),
+            "mod_ssl harus aktif, isinya: {patched}"
+        );
+        assert!(
+            patched.contains("\nLoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so"),
+            "mod_proxy_fcgi harus aktif, isinya: {patched}"
+        );
+        assert!(!patched.contains("# LoadModule rewrite_module"));
     }
 
     #[test]

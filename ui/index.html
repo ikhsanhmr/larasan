@@ -4,13 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Larasan</title>
+    <link rel="icon" href="icon-32.png" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="app">
       <div class="titlebar" data-tauri-drag-region>
-        <span class="title-icon"></span>
-        <span id="window-title" class="title-text">Larasan</span>
+        <span class="title-icon" data-tauri-drag-region></span>
+        <span id="window-title" class="title-text" data-tauri-drag-region>Larasan</span>
         <span class="win-buttons">
           <button id="win-min" class="win-btn" title="Minimize" aria-label="Minimize">&#8211;</button>
           <button id="win-max" class="win-btn" title="Maximize" aria-label="Maximize">&#9633;</button>
@@ -82,6 +83,15 @@
       </div>
 
       <div id="banner" class="banner" role="status" hidden><span id="banner-text" class="banner-text"></span><button id="banner-close" class="banner-close" aria-label="Dismiss message"></button></div>
+
+      <div class="resize-edge n" data-resize="North"></div>
+      <div class="resize-edge s" data-resize="South"></div>
+      <div class="resize-edge e" data-resize="East"></div>
+      <div class="resize-edge w" data-resize="West"></div>
+      <div class="resize-edge ne" data-resize="NorthEast"></div>
+      <div class="resize-edge nw" data-resize="NorthWest"></div>
+      <div class="resize-edge se" data-resize="SouthEast"></div>
+      <div class="resize-edge sw" data-resize="SouthWest"></div>
 
     </div>
 

@@ -813,6 +813,13 @@ impl Larasan {
     }
 
     pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        // Konfigurasi web server diperiksa tepat sebelum start. Conf dari
+        // folder Apache lama, atau modul yang tidak ada di paketnya, membuat
+        // httpd berhenti sebelum membuka port dengan pesan yang tidak menyebut
+        // penyebabnya. Lebih baik gagal di sini dengan alasan yang jelas.
+        if id == "apache" || id == "nginx" {
+            self.prepare_component_config(id)?;
+        }
         // B-23: datadir MariaDB harus diinisialisasi lebih dulu. Tanpa ini
         // mysqld berhenti dengan "Table 'mysql.plugin' doesn't exist", jadi
         // pada instalasi baru service database tidak pernah menyala.
@@ -2146,18 +2153,45 @@ impl Larasan {
         let dir = self.layout.etc().join("apache");
         std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         let target = dir.join("httpd.conf");
-        if target.exists() {
-            return Ok(target);
-        }
-        let source = self
-            .component_exe("apache", "conf/httpd.conf")
-            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
-        let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         // ServerRoot harus folder versi Apache: path relatif di httpd.conf
         // (modules/, conf/extra/, htdocs/) dihitung dari situ.
         let server_root = self
             .active_dir("apache")
             .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
+        // Paket Apache yang tidak lengkap dilaporkan sebagai itu, bukan
+        // diteruskan ke httpd sebagai "module could not be found" di baris
+        // pertama yang memuat modul.
+        if !server_root.join("bin").join("httpd.exe").exists() {
+            return Err(Error::config(format!(
+                "the Apache folder {} has no bin/httpd.exe, so Apache cannot start. Install Apache again or choose another version",
+                server_root.display()
+            )));
+        }
+        if !server_root.join("modules").is_dir() {
+            return Err(Error::config(format!(
+                "the Apache folder {} has no modules folder, so Apache would stop before it opens a port. Install Apache again",
+                server_root.display()
+            )));
+        }
+        let penanda = format!("ServerRoot \"{}\"", self.layout.config_path(&server_root));
+        if let Ok(isi) = std::fs::read_to_string(&target) {
+            // Berkas yang sudah ada dipakai ulang hanya kalau ia menunjuk
+            // folder Apache yang sekarang DAN setiap modul yang dimuatnya ada.
+            // Tanpa pemeriksaan ini, conf dari versi Apache lama (folder yang
+            // sudah dihapus) tetap dipakai: httpd berhenti dengan "Cannot load
+            // modules/mod_access_compat.so ... module could not be found".
+            let modul_hilang = vhost::modul_yang_hilang(&isi, &server_root);
+            if isi.contains(&penanda)
+                && modul_hilang.is_empty()
+                && !modul_wajib_belum_aktif(&isi, &server_root)
+            {
+                return Ok(target);
+            }
+        }
+        let source = self
+            .component_exe("apache", "conf/httpd.conf")
+            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
+        let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         let patched =
             vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout, &server_root);
         crate::paths::write_atomic(&target, patched.as_bytes())?;
@@ -2839,6 +2873,9 @@ mod tests {
         let version_dir = engine.layout().component_version_dir("apache", "2.4.72");
         std::fs::create_dir_all(version_dir.join("bin")).expect("bin");
         std::fs::create_dir_all(version_dir.join("conf")).expect("conf");
+        // Paket Apache tanpa folder modules ditolak sebelum httpd dijalankan,
+        // jadi folder versi tiruan harus punya folder itu seperti paket asli.
+        std::fs::create_dir_all(version_dir.join("modules")).expect("modules");
         std::fs::write(version_dir.join("bin").join("httpd.exe"), "stub").expect("exe");
         std::fs::write(
             version_dir.join("conf").join("httpd.conf"),
@@ -2872,6 +2909,177 @@ mod tests {
         assert_eq!(
             saved.settings.http_port, 8080,
             "state harus menyimpan port baru"
+        );
+    }
+
+    /// Menyiapkan folder versi Apache tiruan: bin/httpd.exe, conf/httpd.conf,
+    /// dan folder modules berisi modul yang disebut.
+    fn siapkan_apache(
+        engine: &Larasan,
+        versi: &str,
+        conf: &str,
+        modul: &[&str],
+    ) -> std::path::PathBuf {
+        let dir = engine.layout().component_version_dir("apache", versi);
+        std::fs::create_dir_all(dir.join("bin")).expect("bin");
+        std::fs::create_dir_all(dir.join("conf")).expect("conf");
+        std::fs::create_dir_all(dir.join("modules")).expect("modules");
+        std::fs::write(dir.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(dir.join("conf").join("httpd.conf"), conf).expect("conf");
+        for nama in modul {
+            std::fs::write(dir.join("modules").join(nama), "stub").expect("modul");
+        }
+        dir
+    }
+
+    // Bug yang dilaporkan pengguna: httpd berhenti dengan "Cannot load
+    // modules/mod_access_compat.so into server: The specified module could not
+    // be found" karena etc/apache/httpd.conf masih menunjuk folder versi
+    // Apache lama. Konfigurasi harus ditulis ulang untuk folder versi aktif.
+    #[test]
+    fn httpd_conf_dibuat_ulang_saat_folder_apache_berganti() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let conf = "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule access_compat_module modules/mod_access_compat.so\n";
+        siapkan_apache(&engine, "2.4.72-261209", conf, &["mod_access_compat.so"]);
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        engine.ensure_apache_conf().expect("conf lama");
+        let target = engine.layout().etc().join("apache").join("httpd.conf");
+        let lama = std::fs::read_to_string(&target).expect("httpd.conf");
+        assert!(
+            lama.contains("2.4.72-261209"),
+            "conf harus menunjuk folder versi pertama, isinya: {lama}"
+        );
+
+        siapkan_apache(&engine, "2.4.73-261231", conf, &["mod_access_compat.so"]);
+        engine.state_mut().set_active("apache", "2.4.73-261231");
+        engine.ensure_apache_conf().expect("conf baru");
+        let baru = std::fs::read_to_string(&target).expect("httpd.conf");
+        assert!(
+            baru.contains("2.4.73-261231"),
+            "conf harus menunjuk folder versi aktif yang baru, isinya: {baru}"
+        );
+        assert!(
+            !baru.contains("2.4.72-261209"),
+            "conf tidak boleh menyisakan folder versi lama, isinya: {baru}"
+        );
+    }
+
+    // Modul yang tidak ada di paket tidak boleh membuat Apache berhenti di
+    // baris pertama: ia dinonaktifkan dengan alasan di berkasnya.
+    #[test]
+    fn modul_apache_yang_tidak_ada_tidak_dipasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let conf = "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule authz_core_module modules/mod_authz_core.so\nLoadModule access_compat_module modules/mod_access_compat.so\n";
+        siapkan_apache(&engine, "2.4.72-261209", conf, &["mod_authz_core.so"]);
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        engine.ensure_apache_conf().expect("conf");
+        let isi = std::fs::read_to_string(engine.layout().etc().join("apache").join("httpd.conf"))
+            .expect("httpd.conf");
+        assert!(
+            isi.contains("\nLoadModule authz_core_module modules/mod_authz_core.so"),
+            "modul yang ada harus tetap dimuat, isinya: {isi}"
+        );
+        assert!(
+            isi.contains("#LoadModule access_compat_module modules/mod_access_compat.so"),
+            "modul yang tidak ada harus dinonaktifkan, isinya: {isi}"
+        );
+        assert!(
+            isi.contains("not loaded"),
+            "alasan modul tidak dimuat harus terbaca, isinya: {isi}"
+        );
+    }
+
+    // Konfigurasi lama yang tidak memuat modul wajib (karena pola komentar
+    // lama) harus dibuat ulang, bukan dipakai terus.
+    #[test]
+    fn httpd_conf_lama_tanpa_modul_wajib_dibuat_ulang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let conf = "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule access_compat_module modules/mod_access_compat.so\n# LoadModule rewrite_module modules/mod_rewrite.so\n# LoadModule ssl_module modules/mod_ssl.so\n";
+        let versi = siapkan_apache(
+            &engine,
+            "2.4.72-261209",
+            conf,
+            &["mod_access_compat.so", "mod_rewrite.so", "mod_ssl.so"],
+        );
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        // Conf lama yang menunjuk folder yang benar tetapi modul wajibnya
+        // masih dikomentari, seperti hasil Larasan versi sebelumnya.
+        let target = engine.layout().etc().join("apache").join("httpd.conf");
+        std::fs::create_dir_all(target.parent().expect("folder")).expect("folder");
+        let lama = conf.replace(
+            "ServerRoot \"C:/Apache24\"",
+            &format!("ServerRoot \"{}\"", engine.layout().config_path(&versi)),
+        );
+        std::fs::write(&target, &lama).expect("conf lama");
+
+        engine.ensure_apache_conf().expect("conf baru");
+        let baru = std::fs::read_to_string(&target).expect("httpd.conf");
+        assert!(
+            baru.contains("\nLoadModule rewrite_module modules/mod_rewrite.so"),
+            "mod_rewrite harus dinyalakan, isinya: {baru}"
+        );
+        assert!(
+            baru.contains("\nLoadModule ssl_module modules/mod_ssl.so"),
+            "mod_ssl harus dinyalakan, isinya: {baru}"
+        );
+    }
+
+    #[test]
+    fn paket_apache_tanpa_folder_modules_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\n",
+        )
+        .expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let err = engine.ensure_apache_conf().expect_err("harus gagal");
+        let pesan = format!("{err}");
+        assert!(
+            pesan.contains("modules"),
+            "pesan harus menyebut folder modules, isinya: {pesan}"
         );
     }
 
@@ -4954,6 +5162,33 @@ fn nama_folder_dependensi(path: &Path) -> bool {
 /// tidak memuat penanda port saat ini (mis. dibuat sebelum port diubah, atau
 /// hilang setelah upgrade komponen) harus dibuat ulang; berkas yang sudah
 /// benar dibiarkan apa adanya.
+/// Modul yang dibutuhkan vhost dan SSL buatan Larasan: rewrite untuk aturan
+/// .htaccess, proxy dan proxy_fcgi untuk PHP-FPM, headers, ssl, dan
+/// socache_shmcb untuk sesi TLS.
+const MODUL_WAJIB: [(&str, &str); 6] = [
+    ("rewrite_module", "mod_rewrite.so"),
+    ("proxy_module", "mod_proxy.so"),
+    ("proxy_fcgi_module", "mod_proxy_fcgi.so"),
+    ("headers_module", "mod_headers.so"),
+    ("ssl_module", "mod_ssl.so"),
+    ("socache_shmcb_module", "mod_socache_shmcb.so"),
+];
+
+/// Apakah ada modul wajib yang berkasnya ada tetapi belum dimuat httpd.conf
+/// ini. Konfigurasi dari versi Larasan lama menulis komentar "# LoadModule"
+/// sehingga modul-modul ini tidak pernah menyala; berkas konfigurasi seperti
+/// itu harus dibuat ulang, bukan dipakai terus.
+fn modul_wajib_belum_aktif(text: &str, server_root: &std::path::Path) -> bool {
+    MODUL_WAJIB.iter().any(|(nama, berkas)| {
+        server_root.join("modules").join(berkas).exists()
+            && !text.lines().any(|baris| {
+                baris
+                    .trim_start()
+                    .starts_with(&format!("LoadModule {nama} "))
+            })
+    })
+}
+
 fn conf_needs_rewrite(path: &std::path::Path, marker: &str) -> bool {
     match std::fs::read_to_string(path) {
         Ok(text) => !text.contains(marker),

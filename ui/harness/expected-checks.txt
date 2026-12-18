@@ -124,6 +124,11 @@ situs baru: folder, vhost, hosts lalu peramban dijalankan berurutan
 situs baru: setiap langkah selesai atau dilewati dengan alasannya
 situs baru: hasil akhirnya disebut di banner
 situs baru: dialog tertutup setelah selesai
+layar sambutan menampilkan ikon aplikasi
+penanda merek memakai berkas ikon resmi
+chip judul jendela memakai ikon yang sama, bukan kotak warna
+judul jendela adalah daerah geser
+tepi jendela memanggil start_resize_dragging
 pertama kali: tiga langkah panduan, bukan daftar kosong
 pertama kali: langkahnya web server, PHP, lalu situs pertama
 Database: tombol Back up now membuat backup database yang dipakai

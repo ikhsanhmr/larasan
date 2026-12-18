@@ -481,6 +481,11 @@
         snap.notes = ["the unreadable state file was renamed to C:\\larasan\\data\\state.unreadable-20231219-021500.json"];
         return snap;
       }
+      // Perintah jendela dari Tauri (plugin:window). Di peramban tiruan tidak
+      // ada jendela sungguhan, tetapi panggilannya harus tercatat supaya bisa
+      // diperiksa.
+      if (cmd === "plugin:window|start_resize_dragging") return null;
+      if (cmd === "plugin:window|start_dragging") return null;
       if (cmd === "open_path") {
         if (PARAMS.get("openpathfail") === "1") throw "could not open C:\\larasan\\logs: access is denied";
         return null;
