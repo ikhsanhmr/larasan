@@ -240,7 +240,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
     let mut out = String::new();
     out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
     out.push_str("server {\n");
-    out.push_str(&format!("    listen {};\n", settings.http_port));
+    out.push_str(&format!("    listen 127.0.0.1:{};\n", settings.http_port));
     out.push_str(&format!(
         "    server_name {} www.{};\n",
         site.hostname(&settings.tld),
@@ -278,7 +278,10 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         let cert = layout.config_path(&layout.cert_dir().join(format!("{}.pem", site.name)));
         let key = layout.config_path(&layout.cert_dir().join(format!("{}-key.pem", site.name)));
         out.push_str("\nserver {\n");
-        out.push_str(&format!("    listen {} ssl;\n", settings.https_port));
+        out.push_str(&format!(
+            "    listen 127.0.0.1:{} ssl;\n",
+            settings.https_port
+        ));
         out.push_str(&format!(
             "    server_name {};\n",
             site.hostname(&settings.tld)
@@ -367,7 +370,7 @@ pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
         let trimmed = line.trim();
         if trimmed.starts_with("Listen ") || trimmed.starts_with("Listen\t") {
             if !listen_written {
-                lines.push(format!("Listen {}", settings.http_port));
+                lines.push(format!("Listen 127.0.0.1:{}", settings.http_port));
                 listen_written = true;
             }
             continue;
@@ -408,7 +411,7 @@ pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
     }
 
     if !listen_written {
-        lines.insert(0, format!("Listen {}", settings.http_port));
+        lines.insert(0, format!("Listen 127.0.0.1:{}", settings.http_port));
     }
     if !has_include {
         lines.push(format!("IncludeOptional \"{vhosts}\""));
@@ -432,7 +435,7 @@ pub fn patch_nginx_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("listen ") && !listen_written {
-            lines.push(format!("        listen {};", settings.http_port));
+            lines.push(format!("        listen 127.0.0.1:{};", settings.http_port));
             listen_written = true;
             continue;
         }
@@ -620,8 +623,8 @@ mod tests {
         let sample = "ServerRoot \"C:/Apache24\"\nListen 80\n#LoadModule rewrite_module modules/mod_rewrite.so\nDocumentRoot \"C:/Apache24/htdocs\"\n";
         let patched = patch_httpd_conf(sample, &settings, &layout);
 
-        assert!(patched.contains("Listen 80"));
-        assert!(!patched.contains("Listen 80\nListen"));
+        assert!(patched.contains("Listen 127.0.0.1:80"));
+        assert!(!patched.contains("Listen 127.0.0.1:80\nListen"));
         assert!(patched.contains("LoadModule rewrite_module modules/mod_rewrite.so"));
         assert!(patched.contains("IncludeOptional"));
         assert!(patched.contains("apache-*.conf"));

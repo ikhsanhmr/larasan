@@ -94,6 +94,8 @@ pub struct SyncReport {
     pub skipped_folders: Vec<String>,
     /// Web server yang dimuat ulang setelah vhost ditulis, kalau ada.
     pub reloaded: Option<String>,
+    /// Alasan reload tidak dilakukan: "not-running" atau "not-installed".
+    pub reload_skipped: Option<String>,
 }
 
 pub struct Larasan {
@@ -400,10 +402,15 @@ impl Larasan {
             return Ok(());
         };
         let data = self.layout.data().join("mysql");
-        // Tabel sistem MariaDB selalu punya folder `mysql` di dalam datadir.
-        if data.join("mysql").is_dir() {
+        // N-09: penanda ditulis sendiri setelah init berhasil. Memakai folder
+        // `mysql` di dalam datadir sebagai penanda berbahaya: folder itu
+        // terbentuk di tengah proses, jadi init yang gagal akan dianggap
+        // selesai selamanya.
+        let marker = data.join(".larasan-init-ok");
+        if marker.is_file() {
             return Ok(());
         }
+        let fresh = !data.exists();
         std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
 
         let installer = base.join("bin").join("mysql_install_db.exe");
@@ -440,6 +447,11 @@ impl Larasan {
             ))
         })?;
         if !output.status.success() {
+            // Datadir yang baru dibuat dibuang supaya percobaan berikutnya
+            // benar-benar mengulang inisialisasi dari awal.
+            if fresh {
+                let _ = std::fs::remove_dir_all(&data);
+            }
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
             return Err(Error::process(format!(
@@ -453,6 +465,7 @@ impl Larasan {
                 }
             )));
         }
+        std::fs::write(&marker, "ok\n").map_err(|e| Error::io(&marker, e))?;
         Ok(())
     }
 
@@ -461,15 +474,37 @@ impl Larasan {
             return Ok(());
         };
         let data = self.layout.data().join("postgres");
-        if data.join("PG_VERSION").is_file() {
+        let marker = data.join(".larasan-init-ok");
+        if marker.is_file() && data.join("PG_VERSION").is_file() {
             return Ok(());
         }
+        let fresh = !data.exists();
         std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
 
         let initdb = base.join("bin").join("initdb.exe");
         if !initdb.exists() {
             return Ok(());
         }
+        // L2: jangan pakai --auth=trust untuk koneksi host. Kata sandi superuser
+        // dibuat acak, disimpan di data/secrets dengan izin ketat, dan dipakai
+        // initdb lewat --pwfile. Koneksi lokal (unix socket) tetap trust.
+        let secret = self.layout.secrets().join("postgres-password.txt");
+        std::fs::create_dir_all(self.layout.secrets())
+            .map_err(|e| Error::io(self.layout.secrets(), e))?;
+        let password = match std::fs::read_to_string(&secret) {
+            Ok(existing) if !existing.trim().is_empty() => existing.trim().to_string(),
+            _ => {
+                let generated = generate_password();
+                std::fs::write(&secret, format!("{generated}\n"))
+                    .map_err(|e| Error::io(&secret, e))?;
+                restrict_permissions(&secret);
+                generated
+            }
+        };
+        let pwfile = self.layout.tmp().join("postgres-pw.txt");
+        std::fs::create_dir_all(self.layout.tmp()).map_err(|e| Error::io(self.layout.tmp(), e))?;
+        std::fs::write(&pwfile, format!("{password}\n")).map_err(|e| Error::io(&pwfile, e))?;
+
         let mut command = std::process::Command::new(&initdb);
         command
             .arg("-D")
@@ -478,13 +513,19 @@ impl Larasan {
             .arg("postgres")
             .arg("-E")
             .arg("UTF8")
-            .arg("--auth=trust");
+            .arg(format!("--pwfile={}", pwfile.display()))
+            .arg("--auth-local=trust")
+            .arg("--auth-host=scram-sha-256");
         command.current_dir(&base);
         platform::hide_console(&mut command);
         let output = command
             .output()
             .map_err(|e| Error::process(format!("PostgreSQL could not be initialised: {e}")))?;
+        let _ = std::fs::remove_file(&pwfile);
         if !output.status.success() {
+            if fresh {
+                let _ = std::fs::remove_dir_all(&data);
+            }
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Error::process(format!(
                 "PostgreSQL data directory could not be initialised (exit {}): {}",
@@ -492,6 +533,16 @@ impl Larasan {
                 stderr.trim()
             )));
         }
+        // Hanya menerima koneksi dari mesin ini, apa pun isi postgresql.conf
+        // bawaan paket.
+        let conf = data.join("postgresql.conf");
+        if let Ok(mut text) = std::fs::read_to_string(&conf) {
+            if !text.contains("listen_addresses = '127.0.0.1'") {
+                text.push_str("\n# ditambahkan Larasan\nlisten_addresses = '127.0.0.1'\n");
+                std::fs::write(&conf, text).map_err(|e| Error::io(&conf, e))?;
+            }
+        }
+        std::fs::write(&marker, "ok\n").map_err(|e| Error::io(&marker, e))?;
         Ok(())
     }
 
@@ -561,6 +612,10 @@ impl Larasan {
             ..Default::default()
         };
         for service in plan.services {
+            if let Err(err) = self.ensure_database_initialised(&service) {
+                report.failed.push(format!("{service}: {err}"));
+                continue;
+            }
             if self.manager.spec(&service).is_none() {
                 report.skipped.push(format!("{service} (not installed)"));
                 continue;
@@ -594,7 +649,7 @@ impl Larasan {
         // B-07: Apache dan Nginx hanya membaca konfigurasi saat start, jadi
         // vhost baru tidak berlaku sampai server dimuat ulang. Tanpa langkah
         // ini UI melaporkan "paused." padahal situsnya masih terbuka.
-        let reloaded = self.reload_web_server()?;
+        let (reloaded, reload_skipped) = self.reload_web_server()?;
 
         Ok(SyncReport {
             sites: sites
@@ -605,75 +660,94 @@ impl Larasan {
             files_written: written.len(),
             skipped_folders: discovery.skipped,
             reloaded,
+            reload_skipped,
         })
     }
 
+    /// Mencari berkas mkcert apa pun namanya di folder komponen, memilih yang
+    /// paling baru kalau ada beberapa.
+    fn mkcert_exe(&self) -> Option<PathBuf> {
+        let dir = self.active_dir("mkcert")?;
+        let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .ok()?
+            .filter_map(|entry| entry.ok().map(|item| item.path()))
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .file_name()
+                        .map(|name| {
+                            let name = name.to_string_lossy().to_ascii_lowercase();
+                            name.starts_with("mkcert") && name.ends_with(".exe")
+                        })
+                        .unwrap_or(false)
+            })
+            .collect();
+        found.sort();
+        found.pop()
+    }
+
     /// Memuat ulang web server yang sedang berjalan supaya vhost baru
-    /// berlaku. Apache memakai `-k graceful`, Nginx memakai `-s reload`.
-    /// Kegagalan dilaporkan, bukan disembunyikan: situs yang dilaporkan
-    /// "paused" padahal masih terbuka adalah kebohongan yang paling
-    /// membingungkan pengguna.
-    fn reload_web_server(&mut self) -> Result<Option<String>> {
-        let (id, exe, args) = if self.state.settings.web_server == "nginx" {
-            let conf = self.layout.etc().join("nginx").join("nginx.conf");
-            match self.component_exe("nginx", "nginx.exe") {
-                Some(exe) => (
-                    "nginx",
-                    exe,
-                    vec![
-                        "-c".to_string(),
-                        conf.to_string_lossy().to_string(),
-                        "-p".to_string(),
-                        self.layout.root().to_string_lossy().to_string(),
-                        "-s".to_string(),
-                        "reload".to_string(),
-                    ],
-                ),
-                None => return Ok(None),
-            }
+    /// berlaku.
+    ///
+    /// N-13: Apache di Larasan berjalan sebagai proses biasa, bukan service
+    /// Windows, dan `httpd -k graceful` hanya bekerja untuk service. Jadi
+    /// Apache dihentikan lalu dimulai lagi lewat ServiceManager yang sudah
+    /// teruji. Nginx memakai `-s reload` karena membaca pid file di prefix
+    /// yang sama.
+    fn reload_web_server(&mut self) -> Result<(Option<String>, Option<String>)> {
+        let nginx = self.state.settings.web_server == "nginx";
+        let id = if nginx { "nginx" } else { "apache" };
+
+        let installed = if nginx {
+            self.component_exe("nginx", "nginx.exe").is_some()
         } else {
-            let conf = self.layout.etc().join("apache").join("httpd.conf");
-            match self.component_exe("apache", "bin/httpd.exe") {
-                Some(exe) => (
-                    "apache",
-                    exe,
-                    vec![
-                        "-f".to_string(),
-                        conf.to_string_lossy().to_string(),
-                        "-k".to_string(),
-                        "graceful".to_string(),
-                    ],
-                ),
-                None => return Ok(None),
-            }
+            self.component_exe("apache", "bin/httpd.exe").is_some()
         };
-
+        if !installed {
+            return Ok((None, Some("not-installed".to_string())));
+        }
         if !self.manager.is_running(id) {
-            return Ok(None);
+            return Ok((None, Some("not-running".to_string())));
         }
 
-        let mut command = std::process::Command::new(&exe);
-        command.args(&args).current_dir(self.layout.root());
-        platform::hide_console(&mut command);
-        let output = command.output().map_err(|e| {
-            Error::process(format!(
-                "the vhost files were written, but {id} could not be reloaded: {e}"
-            ))
-        })?;
-        if output.status.success() {
-            Ok(Some(id.to_string()))
-        } else {
-            let detail = String::from_utf8_lossy(&output.stderr);
-            let detail = detail.trim();
-            Err(Error::process(format!(
-                "the vhost files were written, but {id} refused to reload{}",
-                if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {detail}")
-                }
-            )))
+        if nginx {
+            let exe = self
+                .component_exe("nginx", "nginx.exe")
+                .ok_or_else(|| Error::process("nginx is not installed".to_string()))?;
+            let conf = self.layout.etc().join("nginx").join("nginx.conf");
+            let mut command = std::process::Command::new(&exe);
+            command
+                .arg("-c")
+                .arg(&conf)
+                .arg("-p")
+                .arg(self.layout.root())
+                .arg("-s")
+                .arg("reload")
+                .current_dir(self.layout.root());
+            platform::hide_console(&mut command);
+            let output = command.output().map_err(|e| {
+                Error::process(format!(
+                    "the vhost files were written, but nginx could not be reloaded: {e}"
+                ))
+            })?;
+            if !output.status.success() {
+                let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(Error::process(format!(
+                    "the vhost files were written, but nginx refused to reload{}",
+                    if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {detail}")
+                    }
+                )));
+            }
+            return Ok((Some("nginx".to_string()), None));
         }
+
+        // Apache: stop lalu start, karena -k hanya untuk instalasi service.
+        self.manager.stop(id)?;
+        self.manager.start(id)?;
+        Ok((Some("apache".to_string()), None))
     }
 
     pub fn sites(&self) -> Result<Vec<SiteView>> {
@@ -1280,8 +1354,11 @@ impl Larasan {
     }
 
     pub fn make_cert(&mut self, name: &str) -> Result<()> {
+        // N-11: katalog mengunduh mkcert dengan nama aslinya
+        // (mkcert-v1.4.4-windows-amd64.exe), jadi berkas dicari dengan pola,
+        // bukan nama tetap mkcert.exe.
         let mkcert = self
-            .component_exe("mkcert", platform::exe_name("mkcert").as_str())
+            .mkcert_exe()
             .ok_or_else(|| Error::process("mkcert is not installed".to_string()))?;
         let plan = ssl::plan(&self.layout, &mkcert, &self.state.settings.tld, name)?;
         for command in &plan.commands {
@@ -1820,5 +1897,54 @@ mod tests_quick {
         assert!(validate_tld("-awal").is_err());
         assert!(validate_tld("akhir-").is_err());
         assert!(validate_tld("tanda!").is_err());
+    }
+}
+
+/// Kata sandi acak untuk superuser PostgreSQL. Sumber acaknya adalah
+/// `RandomState` dari pustaka standar, yang di-seed sistem operasi, ditambah
+/// waktu dan PID.
+fn generate_password() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut out = String::new();
+    for round in 0..4u64 {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(round);
+        hasher.write_u32(std::process::id());
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos() as u64)
+            .unwrap_or(0);
+        hasher.write_u64(stamp);
+        out.push_str(&format!("{:016x}", hasher.finish()));
+    }
+    out
+}
+
+/// Membatasi izin berkas rahasia ke pemilik saja (di Windows memakai icacls).
+fn restrict_permissions(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("icacls");
+        command
+            .arg(path)
+            .arg("/inheritance:r")
+            .arg("/grant:r")
+            .arg(format!(
+                "{}:F",
+                std::env::var("USERNAME").unwrap_or_else(|_| "Administrators".to_string())
+            ));
+        platform::hide_console(&mut command);
+        let _ = command.output();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let mut permissions = metadata.permissions();
+            permissions.set_mode(0o600);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
     }
 }

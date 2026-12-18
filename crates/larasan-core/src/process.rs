@@ -240,7 +240,10 @@ impl ServiceManager {
             // Socket yang baru ditutup (TIME_WAIT setelah Restart) sempat
             // membuat bind gagal walau tidak ada proses yang memakainya.
             // Beri waktu sebentar sebelum menyimpulkan port benar-benar sibuk.
-            if ports::state(*port) != ports::PortState::Free {
+            // N-14: hanya InUse yang ditunggu. NeedsPrivilege tidak berubah
+            // karena menunggu, dan menunggu 5 detik per port membuat Start All
+            // tanpa Administrator diam 25 detik tanpa penjelasan.
+            if ports::state(*port) == ports::PortState::InUse {
                 ports::wait_until_free(*port, Duration::from_secs(5));
             }
             match ports::state(*port) {
