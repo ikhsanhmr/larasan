@@ -137,6 +137,9 @@ pub fn mysql_dump(
             "--single-transaction".to_string(),
             "--routines".to_string(),
             format!("--result-file={}", partial.to_string_lossy()),
+            // Pemisah opsi: nama database yang dimulai tanda hubung tidak
+            // boleh dibaca mysqldump sebagai opsi.
+            "--".to_string(),
             database.to_string(),
         ],
         env: mysql_env(layout),
@@ -550,6 +553,9 @@ pub fn mysql_restore(
             format!("--port={}", settings.mysql_port),
             "--user=root".to_string(),
             "--default-character-set=utf8mb4".to_string(),
+            // Pemisah opsi, sama seperti mysqldump: nama database yang dimulai
+            // tanda hubung bukan opsi.
+            "--".to_string(),
             plan.database.clone(),
         ],
         database: plan.database.clone(),
@@ -741,6 +747,70 @@ mod tests {
             .expect("nama")
             .to_string_lossy()
             .ends_with(".sql"));
+    }
+
+    #[test]
+    fn nama_database_tidak_bisa_menjadi_opsi_mysqldump() {
+        // P3: nama database yang dimulai tanda hubung tidak boleh dibaca
+        // mysqldump sebagai opsi.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let command = mysql_dump(&layout, &Settings::default(), dir.path(), "--help");
+        let pemisah = command
+            .args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or_else(|| {
+                panic!("perintah dump harus punya pemisah opsi: {:?}", command.args)
+            });
+        assert_eq!(
+            command.args.get(pemisah + 1).map(String::as_str),
+            Some("--help"),
+            "nama database harus sesudah pemisah: {:?}",
+            command.args
+        );
+        assert_eq!(
+            pemisah + 2,
+            command.args.len(),
+            "nama database harus argumen terakhir: {:?}",
+            command.args
+        );
+    }
+
+    #[test]
+    fn perintah_restore_juga_memisahkan_nama_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let plan = RestorePlan {
+            database: "--help".to_string(),
+            engine: "mysql".to_string(),
+            dump: dir.path().join("mysql-uji-1700000000.sql"),
+        };
+        let mysql = mysql_restore(&layout, dir.path(), &Settings::default(), &plan);
+        let pemisah = mysql
+            .args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or_else(|| {
+                panic!(
+                    "perintah restore harus punya pemisah opsi: {:?}",
+                    mysql.args
+                )
+            });
+        assert_eq!(
+            mysql.args.get(pemisah + 1).map(String::as_str),
+            Some("--help"),
+            "nama database harus sesudah pemisah: {:?}",
+            mysql.args
+        );
+        assert_eq!(
+            pemisah + 2,
+            mysql.args.len(),
+            "nama database harus argumen terakhir: {:?}",
+            mysql.args
+        );
     }
 
     #[cfg(unix)]

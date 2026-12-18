@@ -95,6 +95,11 @@ pub struct State {
     /// field ini terbaca sebagai schema 0, lalu dimigrasikan.
     #[serde(default = "legacy_schema_version")]
     pub schema_version: u32,
+    /// Port FastCGI per versi PHP. Disimpan supaya port satu versi tidak
+    /// berubah setiap aplikasi dibuka, dan supaya beberapa versi bisa hidup
+    /// berdampingan tanpa saling merebut port.
+    #[serde(default)]
+    pub php_fpm_ports: std::collections::BTreeMap<String, u16>,
     #[serde(default)]
     pub settings: Settings,
     #[serde(default)]
@@ -129,6 +134,7 @@ impl Default for State {
         }
         Self {
             schema_version: SCHEMA_VERSION,
+            php_fpm_ports: BTreeMap::new(),
             settings: Settings::default(),
             components: BTreeMap::new(),
             sites: BTreeMap::new(),
@@ -385,6 +391,16 @@ impl State {
             entry.versions.push(version.to_string());
         }
         entry.active = Some(version.to_string());
+    }
+
+    /// Port FastCGI untuk satu versi PHP, kalau sudah pernah dialokasikan.
+    pub fn php_fpm_port(&self, version: &str) -> Option<u16> {
+        self.php_fpm_ports.get(version).copied()
+    }
+
+    /// Mencatat port FastCGI satu versi PHP.
+    pub fn set_php_fpm_port(&mut self, version: &str, port: u16) {
+        self.php_fpm_ports.insert(version.to_string(), port);
     }
 
     pub fn site_state(&self, name: &str) -> SiteState {
