@@ -662,7 +662,7 @@ impl Larasan {
         if let Ok(mut text) = std::fs::read_to_string(&conf) {
             if !text.contains("listen_addresses = '127.0.0.1'") {
                 text.push_str("\n# ditambahkan Larasan\nlisten_addresses = '127.0.0.1'\n");
-                std::fs::write(&conf, text).map_err(|e| Error::io(&conf, e))?;
+                crate::paths::write_atomic(&conf, text.as_bytes())?;
             }
         }
         std::fs::write(&marker, "ok\n").map_err(|e| Error::io(&marker, e))?;
@@ -1368,7 +1368,7 @@ impl Larasan {
             .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         let patched = vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout);
-        std::fs::write(&target, patched).map_err(|e| Error::io(&target, e))?;
+        crate::paths::write_atomic(&target, patched.as_bytes())?;
         Ok(target)
     }
 
@@ -1389,7 +1389,7 @@ impl Larasan {
             .ok_or_else(|| Error::process("Nginx is not installed".to_string()))?;
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         let patched = vhost::patch_nginx_conf(&text, &self.state.settings, &self.layout);
-        std::fs::write(&target, patched).map_err(|e| Error::io(&target, e))?;
+        crate::paths::write_atomic(&target, patched.as_bytes())?;
         Ok(target)
     }
 
@@ -1607,7 +1607,7 @@ impl Larasan {
             data = self.layout.config_path(&data),
             port = self.state.settings.mysql_port
         );
-        std::fs::write(&target, content).map_err(|e| Error::io(&target, e))?;
+        crate::paths::write_atomic(&target, content.as_bytes())?;
         Ok(target)
     }
 
@@ -1939,30 +1939,21 @@ impl Larasan {
         Ok(hosts::render_block(&entries))
     }
 
-    pub fn port_report(&self) -> Vec<(u16, bool)> {
+    /// N-05: keadaan port dikembalikan apa adanya, bukan hanya "bebas atau
+    /// tidak". Port yang butuh Administrator berbeda dari port yang dipakai
+    /// program lain, dan pesan yang benar butuh perbedaan itu.
+    pub fn port_report(&self) -> Vec<(u16, crate::ports::PortState)> {
         let settings = &self.state.settings;
-        vec![
-            (
-                settings.http_port,
-                crate::ports::is_free(settings.http_port),
-            ),
-            (
-                settings.https_port,
-                crate::ports::is_free(settings.https_port),
-            ),
-            (
-                settings.mysql_port,
-                crate::ports::is_free(settings.mysql_port),
-            ),
-            (
-                settings.postgres_port,
-                crate::ports::is_free(settings.postgres_port),
-            ),
-            (
-                settings.php_fastcgi_port,
-                crate::ports::is_free(settings.php_fastcgi_port),
-            ),
+        [
+            settings.http_port,
+            settings.https_port,
+            settings.mysql_port,
+            settings.postgres_port,
+            settings.php_fastcgi_port,
         ]
+        .into_iter()
+        .map(|port| (port, crate::ports::state(port)))
+        .collect()
     }
 }
 
@@ -2984,6 +2975,20 @@ mod tests_baru {
                 .iter()
                 .any(|baris| baris.contains("vendor") && baris.contains("junction or symlink")),
             "folder dependensi yang berupa junction harus tertangkap: {masalah:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_uji_lolos_penjaga_acl() {
+        // Membuktikan helper tesnya benar: folder dari tempdir_aman sudah
+        // sempit ACL-nya, jadi penjaga tidak menolaknya. Kalau tes ini gagal di
+        // Windows, yang salah helper-nya, bukan penjaganya.
+        let folder = crate::testutil::tempdir_aman();
+        assert!(
+            !crate::platform::users_can_write(folder.path()).expect("periksa ACL folder uji"),
+            "folder uji {} masih bisa ditulisi pengguna lain",
+            folder.path().display()
         );
     }
 

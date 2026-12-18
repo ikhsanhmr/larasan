@@ -76,24 +76,70 @@ pub(crate) mod testutil {
     fn folder_dasar() -> &'static Path {
         static DASAR: OnceLock<PathBuf> = OnceLock::new();
         DASAR.get_or_init(|| {
-            let dasar = std::env::temp_dir().join(format!(
-                "larasan-uji-dasar-{}-{}",
+            let unik = format!(
+                "{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|delta| delta.as_nanos())
                     .unwrap_or(0)
-            ));
-            std::fs::create_dir_all(&dasar).expect("folder dasar tes");
+            );
             // Kalau prosesnya tidak elevated, penjaga tidak berjalan dan ACL
             // ketat justru bisa membuat tes tidak bisa menulis. Jadi ACL hanya
             // disempitkan saat tes memang berjalan dengan hak Administrator.
-            #[cfg(windows)]
-            if crate::platform::is_elevated() {
-                sempitkan_acl(&dasar);
+            #[cfg(not(windows))]
+            {
+                let dasar = std::env::temp_dir().join(format!("larasan-uji-dasar-{unik}"));
+                std::fs::create_dir_all(&dasar).expect("folder dasar tes");
+                dasar
             }
-            dasar
+            #[cfg(windows)]
+            {
+                if !crate::platform::is_elevated() {
+                    let dasar = std::env::temp_dir().join(format!("larasan-uji-dasar-{unik}"));
+                    std::fs::create_dir_all(&dasar).expect("folder dasar tes");
+                    return dasar;
+                }
+                // Folder temp bawaan mewarisi izin longgar dari %TEMP% induk.
+                // `/inheritance:r` memutus warisan itu, lalu hasilnya
+                // diverifikasi: kalau masih ada ACE warisan yang memberi tulis
+                // kepada pengguna lain, folder ini tidak dipakai.
+                let calon = std::env::temp_dir().join(format!("larasan-uji-dasar-{unik}"));
+                std::fs::create_dir_all(&calon).expect("folder dasar tes");
+                sempitkan_acl(&calon);
+                if !masih_longgar(&calon) {
+                    return calon;
+                }
+                let _ = std::fs::remove_dir_all(&calon);
+
+                // Cadangan: folder di akar drive tidak mewarisi izin %TEMP%.
+                let akar = std::env::temp_dir()
+                    .ancestors()
+                    .last()
+                    .map(|path| path.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("C:\\"));
+                let cadangan = akar.join(format!("larasan-uji-dasar-{unik}"));
+                std::fs::create_dir_all(&cadangan).expect("folder dasar tes di akar drive");
+                sempitkan_acl(&cadangan);
+                if masih_longgar(&cadangan) {
+                    panic!(
+                        "folder uji {} masih bisa ditulisi pengguna lain sesudah /inheritance:r, jadi penjaga folder aman akan menolaknya. Ini masalah helper tes, bukan penjaganya.",
+                        cadangan.display()
+                    );
+                }
+                cadangan
+            }
         })
+    }
+
+    /// Apakah penjaga folder aman masih akan menolak folder ini.
+    #[cfg(windows)]
+    fn masih_longgar(path: &Path) -> bool {
+        match crate::platform::users_can_write(path) {
+            Ok(longgar) => longgar,
+            // Tidak bisa diperiksa: anggap gagal, jangan diam-diam lolos.
+            Err(_) => true,
+        }
     }
 
     /// Menyisakan Administrator dan SYSTEM saja yang bisa menulis.
@@ -108,6 +154,9 @@ pub(crate) mod testutil {
         .join("icacls.exe");
         // SID, bukan nama grup: "Administrators" ikut diterjemahkan di Windows
         // berbahasa lain.
+        // `/inheritance:r` lebih dulu, baru hak yang diinginkan: tanpa itu ACE
+        // warisan dari %TEMP% ("Users" boleh menulis) tetap ada dan penjaga
+        // tetap menolak.
         let keluaran = Command::new(&icacls)
             .arg(folder)
             .arg("/inheritance:r")

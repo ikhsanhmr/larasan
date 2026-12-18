@@ -267,7 +267,16 @@ pub async fn port_report(state: State<'_, AppState>) -> Result<Vec<PortInfo>, St
         Ok(core
             .port_report()
             .into_iter()
-            .map(|(port, free)| PortInfo { port, free })
+            .map(|(port, state)| PortInfo {
+                port,
+                free: state == larasan_core::ports::PortState::Free,
+                state: match state {
+                    larasan_core::ports::PortState::Free => "free",
+                    larasan_core::ports::PortState::InUse => "in-use",
+                    larasan_core::ports::PortState::NeedsPrivilege => "needs-privilege",
+                }
+                .to_string(),
+            })
             .collect())
     })
 }
@@ -338,4 +347,6 @@ pub async fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), S
 pub struct PortInfo {
     pub port: u16,
     pub free: bool,
+    /// N-05: "free", "in-use", atau "needs-privilege".
+    pub state: String,
 }

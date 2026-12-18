@@ -35,13 +35,17 @@ pub fn write(path: &Path, contents: &str) -> Result<()> {
         .parent()
         .ok_or_else(|| Error::config(format!("{} has no parent folder", path.display())))?;
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+    // N-23: nama sementara memakai penghitung, bukan hanya PID. PID bisa
+    // dipakai ulang, dan dua penulisan bersamaan tidak boleh bertabrakan di
+    // nama yang sama.
+    static URUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let urut = URUT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut nama = path
         .file_name()
         .map(|name| name.to_os_string())
         .unwrap_or_default();
-    nama.push(format!(".larasan-{}.tmp", std::process::id()));
+    nama.push(format!(".larasan-{}-{urut}.tmp", std::process::id()));
     let temp = dir.join(nama);
-    let _ = std::fs::remove_file(&temp);
 
     let tulis = (|| -> Result<()> {
         let mut file = std::fs::OpenOptions::new()

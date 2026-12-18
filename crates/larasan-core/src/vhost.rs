@@ -120,7 +120,11 @@ pub fn discover_sites(www: &Path) -> Result<Discovery> {
         Err(err) => return Err(Error::io(www, err)),
     };
 
-    let mut names: Vec<String> = Vec::new();
+    // B-14: nama host diturunkan dari nama folder (huruf kecil), tetapi akar
+    // situs memakai path folder yang sebenarnya. Menyusun ulang path dari nama
+    // yang sudah diturunkan membuat folder bernama `Blog` tidak ditemukan di
+    // sistem berkas yang membedakan huruf besar-kecil.
+    let mut ditemukan: Vec<(String, PathBuf)> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| Error::io(www, e))?;
         let path = entry.path();
@@ -132,16 +136,15 @@ pub fn discover_sites(www: &Path) -> Result<Discovery> {
             continue;
         }
         match validate_name(&raw) {
-            Ok(name) => names.push(name),
+            Ok(name) => ditemukan.push((name, path)),
             Err(_) => discovery.skipped.push(raw),
         }
     }
 
-    names.sort();
-    discovery.sites = names
+    ditemukan.sort_by(|kiri, kanan| kiri.0.cmp(&kanan.0));
+    discovery.sites = ditemukan
         .into_iter()
-        .map(|name| {
-            let root = www.join(&name);
+        .map(|(name, root)| {
             let php = site_uses_php(&root);
             Site {
                 name,

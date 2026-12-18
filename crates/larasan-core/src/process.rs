@@ -248,7 +248,15 @@ impl ServiceManager {
     pub fn start(&mut self, id: &str) -> Result<ServiceStatus> {
         self.reap();
         if self.running.contains_key(id) {
-            return Err(Error::AlreadyRunning(id.to_string()));
+            // B-09: menyalakan service yang sudah menyala bukan kegagalan.
+            // Permintaannya sudah terpenuhi, jadi hasilnya dilaporkan sebagai
+            // status, bukan galat: "Start All" dua kali tidak boleh merah.
+            let pid = self.running.get(id).map(|item| item.child.id());
+            return Ok(self.build_status(
+                id,
+                pid,
+                "already running, so nothing was started".to_string(),
+            ));
         }
 
         let spec = self
@@ -393,10 +401,14 @@ impl ServiceManager {
 
     pub fn stop(&mut self, id: &str) -> Result<ServiceStatus> {
         self.reap();
-        let mut running = self
-            .running
-            .remove(id)
-            .ok_or_else(|| Error::NotRunning(id.to_string()))?;
+        let Some(mut running) = self.running.remove(id) else {
+            // B-09: menghentikan service yang memang tidak menyala bukan galat.
+            return Ok(self.build_status(
+                id,
+                None,
+                "not running, so nothing was stopped".to_string(),
+            ));
+        };
 
         let pid = running.child.id();
         let kill_result = platform::kill_tree(pid);
@@ -667,8 +679,15 @@ mod tests {
         manager.register(sleeper("uji", &layout));
 
         manager.start("uji").expect("start pertama");
-        let second = manager.start("uji");
-        assert!(matches!(second, Err(Error::AlreadyRunning(_))));
+        // B-09: permintaan kedua tidak menjalankan proses kedua, dan hasilnya
+        // dilaporkan sebagai status, bukan galat.
+        let second = manager.start("uji").expect("start kedua bukan galat");
+        assert!(second.running);
+        assert!(
+            second.detail.contains("already running"),
+            "detail: {}",
+            second.detail
+        );
         manager.stop_all();
     }
 

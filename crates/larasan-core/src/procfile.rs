@@ -34,6 +34,8 @@ pub fn parse(text: &str) -> Result<Vec<ProcfileEntry>> {
                 index + 1
             )));
         }
+        validate_service_name(name)
+            .map_err(|err| Error::config(format!("Procfile line {}: {err}", index + 1)))?;
         if entries.iter().any(|e: &ProcfileEntry| e.name == name) {
             return Err(Error::config(format!(
                 "Procfile has a duplicate service name: {name}"
@@ -45,6 +47,50 @@ pub fn parse(text: &str) -> Result<Vec<ProcfileEntry>> {
         });
     }
     Ok(entries)
+}
+
+/// Nama service dari `Procfile` dipakai sebagai id service dan bagian nama
+/// berkas. Tanda `:` di dalamnya membuat berkas berubah menjadi alternate data
+/// stream di NTFS (`situs:web` bukan berkas, melainkan stream `web` pada
+/// `situs`), dan pemisah path atau nama perangkat membuat id yang sama
+/// menunjuk tempat lain.
+pub fn validate_service_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(Error::config("service name must not be empty"));
+    }
+    if name.len() > 64 {
+        return Err(Error::config(format!(
+            "service name '{name}' is longer than 64 characters"
+        )));
+    }
+    let terlarang = name.chars().any(|huruf| {
+        huruf.is_control() || matches!(huruf, ':' | '/' | '\\' | '*' | '?' | '"' | '<' | '>' | '|')
+    });
+    if terlarang {
+        return Err(Error::config(format!(
+            "service name '{name}' may not contain ':', path separators, or the other characters Windows forbids in file names"
+        )));
+    }
+    if name == "." || name == ".." || name.trim() != name {
+        return Err(Error::config(format!(
+            "service name '{name}' must not be '.' or '..' and must not start or end with a space"
+        )));
+    }
+    let dasar = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let perangkat = matches!(dasar.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (dasar.len() == 4
+            && (dasar.starts_with("COM") || dasar.starts_with("LPT"))
+            && dasar.as_bytes()[3].is_ascii_digit());
+    if perangkat {
+        return Err(Error::config(format!(
+            "service name '{name}' is a reserved Windows device name"
+        )));
+    }
+    Ok(())
 }
 
 /// Memecah perintah menjadi program dan argumen. Kutip tunggal dan ganda
@@ -115,6 +161,31 @@ mod tests {
     #[test]
     fn nama_ganda_ditolak() {
         assert!(parse("web: satu\nweb: dua\n").is_err());
+    }
+
+    #[test]
+    fn nama_service_yang_berbahaya_ditolak() {
+        // B-30: ':' membuat berkas jadi alternate data stream di NTFS.
+        // Lewat `parse`, titik dua pertama selalu jadi pemisah, jadi nama
+        // bertitik dua diuji langsung di validasi nama.
+        assert!(
+            validate_service_name("web:1").is_err(),
+            "titik dua = ADS NTFS"
+        );
+        // Nama di-trim lebih dulu oleh `parse`, jadi spasi di ujung bukan uji
+        // yang sah di sini; `validate_service_name` mengujinya langsung.
+        assert!(
+            validate_service_name(" web").is_err(),
+            "spasi di ujung ditolak"
+        );
+        for buruk in ["a/b", "a\\b", "CON", "nul.txt", ".."] {
+            assert!(
+                parse(&format!("{buruk}: node server.js\n")).is_err(),
+                "nama {buruk:?} harus ditolak"
+            );
+        }
+        let sah = parse("web-1: node server.js\n").expect("nama biasa tetap sah");
+        assert_eq!(sah[0].name, "web-1");
     }
 
     #[test]
