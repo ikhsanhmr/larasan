@@ -175,3 +175,5 @@ python3 scripts/check-no-unwrap.py  # memastikan tidak ada unwrap/expect di kode
 ## Lisensi
 
 MIT. Lihat `LICENSE`.
+
+Copyright LOKPROMEDIA. Teks lisensi MIT di atas berlaku apa adanya.

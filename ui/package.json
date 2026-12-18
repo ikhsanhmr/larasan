@@ -2,6 +2,7 @@
   "name": "larasan-ui",
   "private": true,
   "version": "0.1.3",
+  "author": "LOKPROMEDIA",
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",

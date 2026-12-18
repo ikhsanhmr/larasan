@@ -3,7 +3,7 @@ name = "larasan"
 version = "0.1.3"
 edition = "2021"
 license = "MIT"
-authors = ["Muhammad Ikhsan"]
+authors = ["LOKPROMEDIA"]
 description = "Local development environment portable untuk Windows"
 
 [workspace]
