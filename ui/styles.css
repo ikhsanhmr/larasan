@@ -1226,12 +1226,17 @@ select:focus-visible,
    kiri dan kanan dan jendela 1920 menyisakan 340 px (35 persen). Batas
    dinaikkan ke 1800 px, dan pada jendela lebar daftar situs serta Services
    ditaruh berdampingan supaya keduanya terlihat tanpa menggulir. */
-@media (min-width: 1200px) {
+@media (min-width: 1400px) {
   .dashboard {
     display: grid;
     /* Kolom kanan harus memuat satu baris service utuh, termasuk tombol
        "Set token..." dan "no token" pada baris ngrok; 340-460 px membuat
-       sakelar terdorong keluar jendela dan dashboard bisa digeser. */
+       sakelar terdorong keluar jendela dan dashboard bisa digeser.
+       Kolom kiri memuat satu baris situs utuh: baris situs minimal 574 px
+       (104 + 126 + 104 + 52 + 68 + 60 + lima celah 12 + padding 8). Jadi
+       kedua kolom baru dipakai kalau 88 + 574 + 28 + 700 = 1390 px muat,
+       yaitu mulai 1400 px. Di 1200-1365 px kolom situs tinggal 384 px dan
+       kelebihannya melimpah menimpa kartu Services. */
     grid-template-columns: minmax(0, 1fr) minmax(560px, 700px);
     grid-template-areas:
       "head head"

@@ -1100,6 +1100,51 @@ const openPath = async (doc, labels) => {
 
   // Tata letak lebar: kolom Services harus memuat sakelar per service, dan
   // dashboard tidak boleh bisa digeser mendatar.
+  // Repair dari panel Components: versi aktif terisi lebih dulu, dan checksum
+  // yang dibiarkan kosong dikirim sebagai null (bukan string kosong yang
+  // membuat backend membandingkan dengan hash kosong).
+  const repairPanel = await frame("");
+  const rpDoc = repairPanel.contentWindow.document;
+  const rpMenu = rpDoc.getElementById("menu-button");
+  if (rpMenu) {
+    rpMenu.click();
+    await wait(200);
+    const tools = [...rpDoc.querySelectorAll("#menu .menu-item")]
+      .find((node) => node.querySelector(".label") && node.querySelector(".label").textContent === "Tools");
+    if (tools) tools.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+    await wait(200);
+    const comp = [...rpDoc.querySelectorAll("#menu .menu-item")]
+      .find((node) => node.querySelector(".label") && node.querySelector(".label").textContent === "Components...");
+    if (comp) comp.click();
+    await wait(500);
+  }
+  const rpTombol = [...rpDoc.querySelectorAll("#panel button")].find((node) => node.textContent === "Repair");
+  const rpInput = rpDoc.querySelector("#panel input[aria-label^='Version for']");
+  if (rpTombol) {
+    rpTombol.click();
+    await wait(400);
+  }
+  const rpCall = (repairPanel.contentWindow.__CALLS__ || [])
+    .filter((c) => c && c.cmd === "repair_component")
+    .pop();
+  ok("Repair mengirim checksum null dan versi yang terisi",
+    !!rpCall && rpCall.args && rpCall.args.checksum === null && !!rpCall.args.version,
+    rpCall ? "checksum=" + String(rpCall.args.checksum) + " versi=" + rpCall.args.version : "tidak ada panggilan");
+  ok("kolom versi di panel Components terisi versi aktif",
+    !!rpInput && rpInput.value !== "",
+    rpInput ? rpInput.value : "tidak ada kolom");
+  // Checksum untuk versi terpasang diisi dari nilai yang ditanam di aplikasi:
+  // Repair tidak boleh menuntut pengguna menyalin hash dari halaman vendor.
+  const rpBarisPhp = [...rpDoc.querySelectorAll("#panel .setup-row")]
+    .find((row) => (row.textContent || "").includes("PHP"));
+  const rpChecksumPhp = rpBarisPhp
+    ? rpBarisPhp.querySelector("input[aria-label^='SHA256 for']")
+    : null;
+  ok("kolom checksum terisi checksum bawaan untuk versi terpasang",
+    !!rpChecksumPhp && rpChecksumPhp.value.length === 64,
+    rpChecksumPhp ? rpChecksumPhp.value.slice(0, 12) + "..." : "tidak ada kolom");
+  repairPanel.remove();
+
   const lebarFrame = document.createElement("iframe");
   lebarFrame.width = 1440;
   lebarFrame.height = 900;
@@ -1118,6 +1163,59 @@ const openPath = async (doc, labels) => {
     lebarDe.scrollWidth === lebarDe.clientWidth && semuaDiDalam,
     "scroll " + lebarDe.scrollWidth + "/" + lebarDe.clientWidth + ", sakelar " + sakelar.length);
   lebarFrame.remove();
+
+  // Lebar menengah: dua kolom hanya boleh dipakai kalau kedua kolom benar-benar
+  // muat. Dulu media query mulai 1200 px, padahal baris situs minimal 578 px
+  // dan kolom kanan 700 px, jadi di 1200-1365 px kolom situs melimpah ke kanan
+  // dan menimpa kartu Services (klik di kartu bisa mengenai ikon situs).
+  for (const lebarUji of [1200, 1280, 1366, 1400]) {
+    const f = document.createElement("iframe");
+    // Bingkai iframe memakan 4 px, jadi lebarnya dilebihkan supaya viewport
+    // isinya benar-benar selebar yang diuji (media query memakai viewport).
+    f.width = lebarUji + 4;
+    f.height = 900;
+    f.src = location.pathname + "?mysql=1&sites=12";
+    document.body.appendChild(f);
+    await new Promise((resolve) => { f.onload = resolve; });
+    await wait(700);
+    const d = f.contentWindow.document;
+    const de = d.documentElement;
+    const lebarIsi = f.contentWindow.innerWidth;
+    const kartu = d.querySelector(".services-block");
+    const kotakKartu = kartu ? kartu.getBoundingClientRect() : null;
+    const barisSitus = [...d.querySelectorAll("#site-list .site-row")];
+    // Tumpang tindih harus pada kedua sumbu: baris situs di atas kartu Services
+    // (satu kolom) bukan tumpang tindih, sedangkan baris yang melimpah ke kanan
+    // sampai masuk kartu itu memang tumpang tindih.
+    const tumpang = barisSitus.filter((row) => {
+      const k = row.getBoundingClientRect();
+      return !!kotakKartu && k.width > 0 &&
+        k.right > kotakKartu.left + 0.5 && k.left < kotakKartu.right - 0.5 &&
+        k.bottom > kotakKartu.top + 0.5 && k.top < kotakKartu.bottom - 0.5;
+    }).length;
+    const keluar = [...barisSitus, d.querySelector(".sites-block"), kartu, d.querySelector(".dashboard")]
+      .filter((node) => {
+        if (!node) return false;
+        const k = node.getBoundingClientRect();
+        return k.width > 0 && (k.right > lebarIsi + 0.5 || k.left < -0.5);
+      }).length;
+    // Titik yang dulu bertabrakan: di dalam judul kartu Services, klik harus
+    // mengenai elemen Services, bukan baris situs di lapisan atas.
+    const judul = d.querySelector(".services-block .section-title, .services-block h2");
+    let titik = "tidak ada judul";
+    if (judul) {
+      const k = judul.getBoundingClientRect();
+      const el = d.elementFromPoint(Math.round(k.left + 8), Math.round(k.top + k.height / 2));
+      titik = el ? (el.closest(".services-block") ? "services" : (el.className || el.tagName)) : "null";
+    }
+    const geser = de.scrollWidth !== de.clientWidth;
+    ok("lebar " + lebarUji + " px: tidak ada tumpang tindih dan tidak ada gulir mendatar",
+      tumpang === 0 && keluar === 0 && !geser && titik === "services" &&
+        Math.abs(lebarIsi - lebarUji) <= 1,
+      "viewport " + lebarIsi + ", tumpang " + tumpang + ", keluar " + keluar +
+        ", gulir " + de.scrollWidth + "/" + de.clientWidth + ", titik " + titik);
+    f.remove();
+  }
 
   const merekFrame = await frame("nosites=1");
   const merekDoc = merekFrame.contentWindow.document;

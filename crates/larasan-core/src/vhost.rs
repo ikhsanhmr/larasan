@@ -452,6 +452,52 @@ fn baris_loadmodule(line: &str, server_root: &Path) -> String {
     )
 }
 
+/// Argumen sebuah baris direktif Apache, kalau baris itu memang memakai
+/// direktif tersebut. Direktif Apache tidak peka huruf besar-kecil, dan nama
+/// direktif harus utuh: `ListenFoo` bukan `Listen`.
+pub fn direktif<'a>(baris: &'a str, nama: &str) -> Option<&'a str> {
+    let trimmed = baris.trim_start();
+    let depan = trimmed.get(..nama.len())?;
+    if !depan.eq_ignore_ascii_case(nama) {
+        return None;
+    }
+    let sisa = &trimmed[nama.len()..];
+    if sisa.chars().next().is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    Some(sisa)
+}
+
+/// Alamat yang hanya bisa dijangkau dari mesin ini.
+fn alamat_loopback(alamat: &str) -> bool {
+    alamat == "127.0.0.1"
+        || alamat == "[::1]"
+        || alamat == "::1"
+        || alamat.eq_ignore_ascii_case("localhost")
+}
+
+/// Baris `Listen` yang mengikat antarmuka selain loopback, beserta nomor
+/// barisnya (mulai 1). Dipakai pemeriksaan sebelum start: berkas include yang
+/// tidak bisa ditulis ulang tidak boleh lolos diam-diam.
+pub fn listen_non_loopback(text: &str) -> Vec<(usize, String)> {
+    let mut hasil = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let Some(rest) = direktif(line.trim(), "Listen") else {
+            continue;
+        };
+        let spec = rest.trim();
+        if spec.is_empty() {
+            continue;
+        }
+        let alamat = spec.rsplit_once(':').map(|(alamat, _)| alamat);
+        let loopback = alamat.is_some_and(alamat_loopback);
+        if !loopback {
+            hasil.push((index + 1, line.trim().to_string()));
+        }
+    }
+    hasil
+}
+
 /// Menulis ulang baris `Listen` di berkas include (mis. conf/extra/httpd-ssl.conf)
 /// supaya hanya mengikat loopback.
 ///
@@ -466,15 +512,16 @@ pub fn loopback_kan_listen(text: &str) -> Option<String> {
     let mut baris_baru: Vec<String> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("Listen") {
+        // Direktif Apache tidak peka huruf besar-kecil: "listen 443" sama
+        // sahnya dengan "Listen 443", dan dulu baris huruf kecil lolos dari
+        // penulisan ulang lalu mengikat semua antarmuka.
+        if let Some(rest) = direktif(trimmed, "Listen") {
             let spec = rest.trim();
             let alamat = spec.rsplit_once(':').map(|(alamat, _)| alamat);
             let perlu = match alamat {
                 // "Listen 443" tanpa alamat mengikat semua antarmuka.
                 None => true,
-                Some(alamat) => {
-                    !(alamat == "127.0.0.1" || alamat.eq_ignore_ascii_case("localhost"))
-                }
+                Some(alamat) => !alamat_loopback(alamat),
             };
             if perlu && !spec.is_empty() {
                 let port = match spec.rsplit_once(':') {
@@ -950,6 +997,49 @@ mod tests {
         assert!(hasil.contains("Listen localhost:10443"));
         assert!(hasil.contains("SSLEngine on"));
         assert_eq!(loopback_kan_listen("Listen 127.0.0.1:443\n"), None);
+    }
+
+    /// Direktif Apache tidak peka huruf besar-kecil: "listen 443" sama sahnya
+    /// dengan "Listen 443", dan dulu baris huruf kecil lolos dari penulisan
+    /// ulang lalu mengikat semua antarmuka.
+    #[test]
+    fn loopback_kan_listen_tidak_peka_huruf_besar_kecil() {
+        let sample = "listen 443\nLISTEN 0.0.0.0:8443\nListen 127.0.0.1:9443\n";
+        let hasil = loopback_kan_listen(sample).expect("ada yang berubah");
+        assert!(
+            hasil.contains("Listen 127.0.0.1:443") && hasil.contains("Listen 127.0.0.1:8443"),
+            "baris huruf kecil harus diubah, isinya: {hasil}"
+        );
+        assert_eq!(loopback_kan_listen("listen 127.0.0.1:443\n"), None);
+        // IPv6 loopback juga loopback.
+        assert_eq!(loopback_kan_listen("Listen [::1]:443\n"), None);
+    }
+
+    #[test]
+    fn listen_non_loopback_melaporkan_baris_dan_nomornya() {
+        let sample = "SSLEngine on\nListen 127.0.0.1:443\nlisten 8443\nListen 0.0.0.0:9443 # semua antarmuka\n";
+        let sisa = listen_non_loopback(sample);
+        assert_eq!(
+            sisa.len(),
+            2,
+            "hanya dua baris yang mengikat antarmuka lain: {sisa:?}"
+        );
+        assert_eq!(sisa[0].0, 3);
+        assert!(sisa[0].1.contains("8443"));
+        assert_eq!(sisa[1].0, 4);
+        assert!(listen_non_loopback(
+            "Listen 127.0.0.1:443\nListen [::1]:443\nListen localhost:443\n"
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn direktif_hanya_cocok_dengan_nama_yang_utuh() {
+        assert!(direktif("Listen 443", "Listen").is_some());
+        assert!(direktif("  listen 443", "Listen").is_some());
+        assert!(direktif("ListenFoo 443", "Listen").is_none());
+        assert!(direktif("#Listen 443", "Listen").is_none());
+        assert!(direktif("Listen", "Listen").is_some());
     }
 
     #[test]

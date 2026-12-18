@@ -14,15 +14,36 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::state::AppState;
 
+/// Memasang ulang satu komponen dan mengembalikan kalimat hasilnya.
+///
+/// Instalasi yang sudah lengkap tidak dipasang ulang: memasang ulang paket
+/// yang sehat berarti menghapus folder yang bekerja lalu menulisnya lagi, dan
+/// itu hanya menambah risiko tanpa manfaat. Untuk keadaan itu hasilnya adalah
+/// kalimat "sudah lengkap", bukan pemasangan ulang.
 #[tauri::command]
 pub async fn repair_component(
     id: String,
     version: String,
-    checksum: String,
+    checksum: Option<String>,
     state: State<'_, AppState>,
-) -> Result<RepairReport, String> {
+) -> Result<String, String> {
     let template = catalog::find_template(&id)
         .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
+    if let Some(pesan) = state.with(|core| Ok(core.apache_sudah_lengkap()))? {
+        return Ok(pesan);
+    }
+    // Checksum boleh kosong: pakai yang tercatat saat dipasang, lalu yang
+    // ditanam di aplikasi. Tanpa checksum sama sekali, pemasangan ulang tidak
+    // dilakukan dan pesannya meminta nilai dari halaman vendor.
+    let checksum = match checksum.map(|nilai| nilai.trim().to_string()) {
+        Some(nilai) if !nilai.is_empty() => Some(nilai),
+        _ => state.with(|core| Ok(core.checksum_perbaikan(&id, &version)))?,
+    }
+    .ok_or_else(|| {
+        format!(
+            "there is no SHA-256 for {id} {version} yet. Paste the value from the vendor's page to repair it."
+        )
+    })?;
     let mut component =
         catalog::resolve(&template, &version, Some(&checksum)).map_err(error_text)?;
     if let Some(url) = state.with(|core| Ok(core.url_tersimpan(&id, &version)))? {
@@ -33,10 +54,14 @@ pub async fn repair_component(
     let prepared =
         larasan_core::download::prepare_component(&component, &layout, &CurlFetcher::system())
             .map_err(error_text)?;
-    state.with(|core| {
+    let laporan = state.with(|core| {
         core.repair_prepared(&component, &prepared)
             .map_err(error_text)
-    })
+    })?;
+    Ok(format!(
+        "{} {} was reinstalled from a verified download, so its folder has the package's files again.",
+        template.display, laporan.version
+    ))
 }
 
 fn error_text(err: larasan_core::Error) -> String {
@@ -84,7 +109,18 @@ pub async fn service_status(
 /// (B-32); pemeriksaan dan pemasangan ulangnya ada di engine.
 fn perbaiki_apache_kalau_perlu(state: &State<'_, AppState>) -> Result<Option<String>, String> {
     match state.with(|core| Ok(core.periksa_apache()))? {
-        ApacheSiap::Siap | ApacheSiap::TidakBisaDiperbaiki { .. } => return Ok(None),
+        ApacheSiap::Siap => return Ok(None),
+        // Keadaan yang tidak bisa diperbaiki otomatis (mis. bin/httpd.exe
+        // hilang) diteruskan sebagai catatan. Dulu pesannya dibuang, jadi
+        // pengguna hanya melihat galat Apache mentah tanpa tahu sebabnya.
+        // Apache yang belum dipasang bukan keadaan rusak: tidak ada catatan.
+        ApacheSiap::TidakBisaDiperbaiki { pesan } => {
+            return if state.with(|core| Ok(core.versi_aktif("apache")))?.is_some() {
+                Ok(Some(pesan))
+            } else {
+                Ok(None)
+            };
+        }
         ApacheSiap::PerluPerbaikan { .. } => {}
     }
     let versi = state
