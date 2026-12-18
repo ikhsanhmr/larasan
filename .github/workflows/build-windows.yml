@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Installer Windows x64 (NSIS)
+    name: Installer Windows x64 (NSIS + MSI)
     runs-on: windows-latest
     outputs:
       version: ${{ steps.versi.outputs.version }}
@@ -100,11 +100,11 @@ jobs:
 
       # Kunci hanya ada di langkah ini, tidak di level job, supaya npm ci,
       # cargo install, dan proses anaknya tidak bisa membacanya.
-      - name: Build aplikasi dan installer NSIS
+      - name: Build aplikasi dan installer NSIS + MSI
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis
+        run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis,msi
 
       # createUpdaterArtifacts: true berarti artefak updater Windows adalah
       # installer .exe itu sendiri plus <nama>.exe.sig (bukan .nsis.zip).
@@ -116,34 +116,71 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $v = "${{ steps.versi.outputs.version }}"
-          $dir = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
+          $root = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
           New-Item -ItemType Directory -Force -Path dist-aset | Out-Null
 
-          $exe = Get-ChildItem -Path $dir -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $exe) { throw "Installer NSIS tidak ditemukan di $dir" }
-          $nama = "Larasan_${v}_x64-setup.exe"
-          Copy-Item $exe.FullName "dist-aset/$nama"
-
-          $sig = Get-ChildItem -Path $dir -Filter *.exe.sig -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $sig) {
-            $isi = (Get-ChildItem -Path $dir -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
-            throw "Artefak updater $nama.sig tidak ditemukan di $dir (isi folder: $isi). Pastikan createUpdaterArtifacts aktif di src-tauri/tauri.conf.json dan kunci penandatangan benar."
+          # NSIS: artefak updater untuk target nsis adalah installer .exe itu sendiri.
+          $dirNsis = Join-Path $root "nsis"
+          $exe = Get-ChildItem -Path $dirNsis -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "Installer NSIS tidak ditemukan di $dirNsis" }
+          $namaExe = "Larasan_${v}_x64-setup.exe"
+          Copy-Item $exe.FullName "dist-aset/$namaExe"
+          $sigExe = Get-ChildItem -Path $dirNsis -Filter *.exe.sig -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $sigExe) {
+            $isi = (Get-ChildItem -Path $dirNsis -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+            throw "Artefak updater $namaExe.sig tidak ditemukan di $dirNsis (isi folder: $isi). Pastikan createUpdaterArtifacts aktif dan kunci penandatangan benar."
           }
-          Copy-Item $sig.FullName "dist-aset/$nama.sig"
-          $sigText = (Get-Content $sig.FullName -Raw).Trim()
+          Copy-Item $sigExe.FullName "dist-aset/$namaExe.sig"
+          $sigExeText = (Get-Content $sigExe.FullName -Raw).Trim()
+          $hashExe = (Get-FileHash "dist-aset/$namaExe" -Algorithm SHA256).Hash.ToLower()
+          "$hashExe  $namaExe" | Out-File -Encoding ascii "dist-aset/$namaExe.sha256"
 
-          $hash = (Get-FileHash "dist-aset/$nama" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $nama" | Out-File -Encoding ascii "dist-aset/$nama.sha256"
+          # MSI: mesin yang dulu memasang lewat MSI harus diperbarui lewat MSI juga.
+          # Artefak updater MSI bisa berbentuk .msi.zip (dengan .msi.zip.sig) atau
+          # .msi (dengan .msi.sig), tergantung versi Tauri. Keduanya ditangani.
+          $dirMsi = Join-Path $root "msi"
+          $msiZip = Get-ChildItem -Path $dirMsi -Filter *.msi.zip -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi = Get-ChildItem -Path $dirMsi -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msi -and -not $msiZip) {
+            $isi = (Get-ChildItem -Path $root -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+            throw "Artefak MSI tidak ditemukan di $dirMsi (isi bundle: $isi). Pastikan --bundles memuat msi."
+          }
+          $namaMsiManual = $null
+          if ($msi) {
+            $namaMsiManual = "Larasan_${v}_x64.msi"
+            Copy-Item $msi.FullName "dist-aset/$namaMsiManual"
+          }
+          if ($msiZip) {
+            $namaUpd = "Larasan_${v}_x64.msi.zip"
+            Copy-Item $msiZip.FullName "dist-aset/$namaUpd"
+            $sigMsi = Get-ChildItem -Path $dirMsi -Filter *.msi.zip.sig -ErrorAction SilentlyContinue | Select-Object -First 1
+          } else {
+            $namaUpd = "Larasan_${v}_x64.msi"
+            $sigMsi = Get-ChildItem -Path $dirMsi -Filter *.msi.sig -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $sigMsi) {
+            $isi = (Get-ChildItem -Path $dirMsi -Recurse -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+            throw "Tanda tangan artefak MSI tidak ditemukan di $dirMsi (isi: $isi)"
+          }
+          Copy-Item $sigMsi.FullName "dist-aset/$namaUpd.sig"
+          $sigMsiText = (Get-Content $sigMsi.FullName -Raw).Trim()
+          $hashMsi = (Get-FileHash "dist-aset/$namaUpd" -Algorithm SHA256).Hash.ToLower()
+          "$hashMsi  $namaUpd" | Out-File -Encoding ascii "dist-aset/$namaUpd.sha256"
 
           $tag = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "v$v" }
+          $base = "https://github.com/ikhsanhmr/larasan/releases/download/$tag"
           $manifest = [ordered]@{
             version = $v
             notes = "Larasan $v"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = [ordered]@{
+              "windows-x86_64-nsis" = [ordered]@{
+                signature = $sigExeText
+                url = "$base/$namaExe"
+              }
               "windows-x86_64" = [ordered]@{
-                signature = $sigText
-                url = "https://github.com/ikhsanhmr/larasan/releases/download/$tag/$nama"
+                signature = $sigMsiText
+                url = "$base/$namaUpd"
               }
             }
           }
@@ -151,22 +188,27 @@ jobs:
 
           # Daftar tunggal berkas yang benar-benar akan diunggah. Job publish
           # memakai daftar ini, jadi manifest tidak mungkin menunjuk berkas di
-          # luar daftar.
-          # Akhir baris LF, bukan CRLF. Daftar ini dibaca bash di job publish,
-          # dan `read -r` tidak membuang \r: nama berkas menjadi
-          # "Larasan_..._setup.exe\r" dan test -f selalu gagal.
-          $daftarAset = @($nama, "$nama.sig", "$nama.sha256", "latest.json") -join "`n"
+          # luar daftar. Akhir baris LF, bukan CRLF: daftar ini dibaca bash.
+          $daftar = New-Object System.Collections.Generic.List[string]
+          $daftar.Add($namaExe)
+          $daftar.Add("$namaExe.sig")
+          $daftar.Add("$namaExe.sha256")
+          if ($namaMsiManual) { $daftar.Add($namaMsiManual) }
+          $daftar.Add($namaUpd)
+          $daftar.Add("$namaUpd.sig")
+          $daftar.Add("$namaUpd.sha256")
+          $daftar.Add("latest.json")
           [IO.File]::WriteAllText(
             (Join-Path $PWD "dist-aset/ASSETS.txt"),
-            $daftarAset + "`n",
+            (($daftar -join "`n") + "`n"),
             (New-Object System.Text.UTF8Encoding($false))
           )
 
-          $file = Get-Item "dist-aset/$nama"
-          "exe=dist-aset/$nama" >> $env:GITHUB_OUTPUT
-          "sha=dist-aset/$nama.sha256" >> $env:GITHUB_OUTPUT
-          Write-Host ("{0} | {1} byte | sha256 {2}" -f $nama, $file.Length, $hash)
-          Write-Host "latest.json ditulis untuk platform windows-x86_64"
+          "exe=dist-aset/$namaExe" >> $env:GITHUB_OUTPUT
+          "sha=dist-aset/$namaExe.sha256" >> $env:GITHUB_OUTPUT
+          Write-Host ("NSIS: {0} | {1} byte | sha256 {2}" -f $namaExe, (Get-Item "dist-aset/$namaExe").Length, $hashExe)
+          Write-Host ("MSI updater: {0} | {1} byte | sha256 {2}" -f $namaUpd, (Get-Item "dist-aset/$namaUpd").Length, $hashMsi)
+          if ($namaMsiManual) { Write-Host ("MSI manual: {0}" -f $namaMsiManual) }
           Write-Host ("Daftar aset: " + ((Get-Content dist-aset/ASSETS.txt) -join ", "))
 
       # Penjaga terakhir: manifest tidak boleh menunjuk berkas yang tidak ikut
@@ -179,33 +221,34 @@ jobs:
           $manifest = Get-Content "dist-aset/latest.json" -Raw | ConvertFrom-Json
           if ($manifest.version -ne $v) { throw "latest.json version '$($manifest.version)' tidak sama dengan versi '$v'" }
 
-          $url = $manifest.platforms.'windows-x86_64'.url
-          if ([string]::IsNullOrWhiteSpace($url)) { throw "latest.json tidak punya platforms.windows-x86_64.url" }
-          $nama = [System.IO.Path]::GetFileName(([uri]$url).AbsolutePath)
-
           $daftar = @(Get-Content "dist-aset/ASSETS.txt" | Where-Object { $_.Trim() -ne "" } | ForEach-Object { $_.Trim() })
-          if ($daftar -notcontains $nama) {
-            throw "latest.json menunjuk '$nama' yang TIDAK ada di daftar aset yang akan diunggah ($($daftar -join ', '))."
-          }
-          $path = "dist-aset/$nama"
-          if (-not (Test-Path $path)) {
-            $isi = (Get-ChildItem dist-aset | Select-Object -ExpandProperty Name) -join ", "
-            throw "latest.json menunjuk '$nama' tetapi berkas itu tidak ada di dist-aset (isi: $isi)"
+          foreach ($kunci in @("windows-x86_64-nsis", "windows-x86_64")) {
+            $platform = $manifest.platforms.$kunci
+            if (-not $platform) { throw "latest.json tidak punya platforms.$kunci" }
+            if ([string]::IsNullOrWhiteSpace($platform.url)) { throw "platforms.$kunci.url kosong" }
+            $nama = [System.IO.Path]::GetFileName(([uri]$platform.url).AbsolutePath)
+            if ($daftar -notcontains $nama) {
+              throw "platforms.$kunci menunjuk '$nama' yang TIDAK ada di daftar aset yang akan diunggah ($($daftar -join ', '))."
+            }
+            $path = "dist-aset/$nama"
+            if (-not (Test-Path $path)) { throw "platforms.$kunci menunjuk '$nama' tetapi berkas itu tidak ada di dist-aset" }
+            if (-not (Test-Path "$path.sig")) { throw "Tanda tangan $nama.sig tidak ada di dist-aset" }
+            if ($platform.signature -ne (Get-Content "$path.sig" -Raw).Trim()) {
+              throw "Signature di platforms.$kunci tidak sama dengan isi $nama.sig"
+            }
+            if (-not (Test-Path "$path.sha256")) { throw "Checksum $nama.sha256 tidak ada di dist-aset" }
+            $expected = ((Get-Content "$path.sha256" -Raw).Trim() -split '\s+')[0]
+            $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            if ($expected -ne $actual) { throw "SHA256 $nama tidak cocok: di sidecar $expected, hasil hitung $actual" }
+            Write-Host "Verifikasi lolos: platforms.$kunci -> $nama (sha256 $actual, tanda tangan cocok)"
           }
 
-          $sigPath = "$path.sig"
-          if (-not (Test-Path $sigPath)) { throw "Tanda tangan $nama.sig tidak ada di dist-aset" }
-          if ($manifest.platforms.'windows-x86_64'.signature -ne (Get-Content $sigPath -Raw).Trim()) {
-            throw "Signature di latest.json tidak sama dengan isi $nama.sig"
+          $urlNsis = $manifest.platforms.'windows-x86_64-nsis'.url
+          $urlMsi = $manifest.platforms.'windows-x86_64'.url
+          if ($urlNsis -eq $urlMsi) {
+            throw "Kedua kunci platform menunjuk berkas yang sama; pengguna MSI akan diperbarui lewat NSIS."
           }
-
-          $shaPath = "$path.sha256"
-          if (-not (Test-Path $shaPath)) { throw "Checksum $nama.sha256 tidak ada di dist-aset" }
-          $expected = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0]
-          $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
-          if ($expected -ne $actual) { throw "SHA256 $nama tidak cocok: di manifest $expected, hasil hitung $actual" }
-
-          Write-Host "Verifikasi lolos: latest.json -> $nama (sha256 $actual, tanda tangan cocok)"
+          Write-Host "Dua kunci platform menunjuk artefak berbeda: NSIS dan MSI."
 
       # Meniru persis cara job publish membaca daftar ini di Linux. Tanpa
       # langkah ini, kesalahan akhir baris hanya ketahuan saat rilis sungguhan.
@@ -236,7 +279,7 @@ jobs:
         run: |
           @"
           ### Installer Windows
-          - Aset: ``Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe``
+          - Aset NSIS: ``Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe``
           - Tanda tangan updater: ``Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe.sig``
           - Checksum: ``Larasan_${{ steps.versi.outputs.version }}_x64-setup.exe.sha256``
           - Release: dilampirkan oleh job publish bila ref adalah tag v*
@@ -294,7 +337,18 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            dist/Larasan_${{ needs.build.outputs.version }}_x64-setup.exe
-            dist/Larasan_${{ needs.build.outputs.version }}_x64-setup.exe.sig
-            dist/Larasan_${{ needs.build.outputs.version }}_x64-setup.exe.sha256
             dist/latest.json
+
+      # Seluruh aset diunggah dari daftar yang sama dengan yang diverifikasi
+      # langkah sebelumnya, supaya berkas MSI dan NSIS tidak mungkin tertinggal.
+      - name: Unggah seluruh aset dari daftar
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r f; do
+            f="${f%$'\r'}"
+            [ -z "$f" ] && continue
+            echo "unggah: $f"
+            gh release upload "${{ github.ref_name }}" "dist/$f" --clobber
+          done < /tmp/assets.txt
