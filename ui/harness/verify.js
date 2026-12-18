@@ -52,6 +52,15 @@ const openQuick = async (kind) => {
   await wait(260);
 };
 (async () => {
+  // Halaman yang dimuat di dalam iframe (untuk memeriksa keadaan lain) juga
+  // menerima skrip ini; hanya jendela teratas yang menjalankan pemeriksaan.
+  if (window.top !== window) {
+    const node = document.getElementById("out");
+    if (node) {
+      node.textContent = "[]";
+    }
+    return;
+  }
   await wait(1000);
   const toggle = document.querySelector(".toggle");
   const toggleRect = toggle.getBoundingClientRect();
@@ -60,36 +69,36 @@ const openQuick = async (kind) => {
     Math.round(toggleRect.width) === 34 && Math.round(toggleRect.height) === 18 && Math.round(rowRect.height) === 28,
     Math.round(toggleRect.width) + "x" + Math.round(toggleRect.height) + " di baris " + Math.round(rowRect.height));
 
-  await openQuick("WordPress");
+  // Quick App hanya menawarkan proyek kosong dan Laravel, tanpa kolom checksum.
+  click("menu-button");
+  await wait(160);
+  const quickItem = [...document.querySelectorAll("#menu .menu-item")].find((node) => node.querySelector(".label")?.textContent === "Quick app");
+  quickItem.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  await wait(90);
+  const offered = [...quickItem.querySelectorAll(".submenu .menu-item .label")].map((node) => node.textContent);
+  ok("Quick app hanya menawarkan Blank project dan Laravel",
+    offered.length === 2 && offered.includes("Blank project") && offered.includes("Laravel"), offered.join(", "));
+  document.body.click();
+  await wait(120);
+
+  await openQuick("Laravel");
   const fields = [...document.querySelectorAll("#dialog-body input")];
-  ok("dialog WordPress punya kolom nama dan checksum", fields.length === 2 && fields[1].name === "checksum", fields.map((f) => f.name).join(","));
-  const run = document.getElementById("dialog-ok");
+  ok("dialog Quick App satu kolom nama tanpa checksum",
+    fields.length === 1 && fields[0].name === "name" && !/checksum/i.test(document.getElementById("dialog-body").textContent),
+    fields.map((f) => f.name).join(","));
   ok("dialog dibuka tanpa pesan galat merah",
     [...document.querySelectorAll("#dialog-body .field-error")].every((node) => node.textContent === ""),
     [...document.querySelectorAll("#dialog-body .field-error")].map((node) => node.textContent).join("|"));
-  type(fields[0], "toko-online");
-  ok("Run aktif dengan nama saja (checksum opsional)", !run.disabled);
-  ok("checksum kosong tidak ditandai salah", !fields[1].getAttribute("aria-invalid"), fields[1].parentElement.querySelector(".field-error").textContent);
-  run.click();
-  await wait(280);
-  const first = window.__CALLS__.filter((c) => c.cmd === "quick_app").pop();
-  ok("checksum tidak dikirim saat kosong", first && !("checksum" in first.args), JSON.stringify(first && first.args));
+  const run = document.getElementById("dialog-ok");
+  type(fields[0], "demo-app");
+  ok("Run aktif setelah nama diisi", !run.disabled);
+  document.getElementById("dialog-form").requestSubmit();
+  await wait(300);
+  const created = window.__CALLS__.filter((c) => c.cmd === "quick_app").pop();
+  ok("quick_app menerima kind dan nama saja",
+    created && created.args.kind === "laravel" && created.args.name === "demo-app" && !("checksum" in created.args),
+    JSON.stringify(created && created.args));
   ok("banner pesan sukses bertahan", document.getElementById("banner").textContent.includes("created at"), document.getElementById("banner").textContent.slice(0, 60));
-
-  await openQuick("WordPress");
-  const again = [...document.querySelectorAll("#dialog-body input")];
-  type(again[0], "toko-dua");
-  type(again[1], "c".repeat(64));
-  document.getElementById("dialog-ok").click();
-  await wait(280);
-  const second = window.__CALLS__.filter((c) => c.cmd === "quick_app").pop();
-  ok("checksum dikirim saat diisi", second && second.args.checksum === "c".repeat(64), JSON.stringify(second && second.args));
-
-  await openQuick("Laravel");
-  const laravel = [...document.querySelectorAll("#dialog-body input")];
-  ok("dialog Laravel tetap satu kolom", laravel.length === 1, String(laravel.length));
-  document.getElementById("dialog-cancel").click();
-  await wait(150);
 
   click("btn-preferences");
   await wait(320);
@@ -155,7 +164,7 @@ const openQuick = async (kind) => {
   };
   const syncBanner = async (query) => {
     const frameNode = await frame(query);
-    const doc = frameNode.contentDocument;
+    const doc = frameNode.contentWindow.document;
     const button = [...doc.querySelectorAll("#port-list .link-btn")].find((node) => node.textContent === "Sync sites");
     button.click();
     await wait(450);
@@ -195,7 +204,7 @@ const openQuick = async (kind) => {
 
   // Panel Sites tanpa sync lebih dulu: tidak mengarang daftar, tapi memberi jalan.
   const freshFrame = await frame("scene=dashboard");
-  const freshDoc = freshFrame.contentDocument;
+  const freshDoc = freshFrame.contentWindow.document;
   freshDoc.getElementById("menu-button").click();
   await wait(160);
   const wwwFresh = [...freshDoc.querySelectorAll("#menu .menu-item")].find((node) => node.querySelector(".label")?.textContent === "www");
@@ -210,7 +219,7 @@ const openQuick = async (kind) => {
   if (syncNow) {
     syncNow.click();
     await wait(600);
-    const afterSync = freshDoc.getElementById("banner").textContent;
+    const afterSync = freshDoc.getElementById("banner").textContent + " @" + freshDoc.location.search;
     ok("Sites: tombol Sync sites now memakai laporan yang sama",
       afterSync.includes("vhost files written"), afterSync);
     const stillThere = [...freshDoc.querySelectorAll("#panel-body .panel-btn")].find((node) => node.textContent === "Sync sites now");
@@ -220,7 +229,7 @@ const openQuick = async (kind) => {
 
   // Pause di panel Sites memakai laporan sync yang sama.
   const sitesFrame = await frame("sync=notrunning");
-  const sitesDoc = sitesFrame.contentDocument;
+  const sitesDoc = sitesFrame.contentWindow.document;
   sitesDoc.getElementById("menu-button").click();
   await wait(160);
   const wwwItem = [...sitesDoc.querySelectorAll("#menu .menu-item")].find((node) => node.querySelector(".label")?.textContent === "www");

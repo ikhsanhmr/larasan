@@ -6,7 +6,7 @@ tiruan, tanpa aplikasi Tauri dan tanpa Windows.
 | Berkas | Isi |
 | --- | --- |
 | `mock-tauri.js` | Jembatan tiruan: `window.__TAURI_INTERNALS__.invoke` dengan snapshot tetap (6 service, 2 situs, komponen, log, ekstensi, katalog, setup, pembaruan). Setiap panggilan dicatat di `window.__CALLS__`. |
-| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 32 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
+| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 30 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
 
 ## Pakai
 
@@ -36,9 +36,9 @@ Opsi lain: `--port 8899`, `--json`, `--chrome /path/ke/chrome`.
 
 ## Yang diperiksa `verify.js`
 
-Sakelar 34x18 di baris 28 px; dialog WordPress punya kolom nama + checksum,
-checksum opsional (tidak dikirim saat kosong, dikirim saat diisi); dialog
-Laravel tetap satu kolom; TLD bertitik ditolak di kolomnya; Save tanpa
+Sakelar 34x18 di baris 28 px; menu Quick app hanya menawarkan Blank project
+dan Laravel; dialog Quick App satu kolom nama tanpa checksum dan dibuka tanpa
+pesan galat merah; TLD bertitik ditolak di kolomnya; Save tanpa
 perubahan tidak mengirim apa pun; ganti tema mengirim pengaturan lengkap dan
 tema terpasang; banner pesan sukses bertahan setelah refresh; menu klik kanan
 dijepit ke jendela dan bisa difokus; panel tidak menutupi banner; teks log

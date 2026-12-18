@@ -1041,50 +1041,22 @@ function projectNameError(raw: string): string | null {
   return null;
 }
 
-// Jenis Quick App yang mengunduh arsip wajib menyertakan SHA-256: engine
-// menolak memasang tanpa checksum. Daftar ini harus sama dengan
-// crates/larasan-core/src/quicksite.rs (WordPress memakai latest.zip).
-// Checksum di sini OPSIONAL: wordpress.org tidak menerbitkan SHA-256 untuk
-// latest.zip (isi berkas itu berubah tiap rilis), jadi Larasan mengunduh dari
-// URL resmi dan memverifikasi sendiri. Kolom ini hanya untuk mengunci versi.
-const QUICK_APP_ARCHIVE: Record<string, { url: string; help: string }> = {
-  wordpress: {
-    url: "https://wordpress.org/latest.zip",
-    help: "Larasan downloads the current release from wordpress.org and verifies the archive itself. Fill this in only to pin a specific release: paste the 64-character SHA-256 for that archive, and Larasan will refuse anything else.",
-  },
-};
-
+// Quick App hanya menawarkan proyek kosong dan Laravel. Laravel diunduh lewat
+// Composer, jadi dialog cukup meminta nama proyek.
 async function openQuickApp(kind: string, title: string): Promise<void> {
-  const archive = QUICK_APP_ARCHIVE[kind];
-  const fields: DialogField[] = [
+  const values = await askForm(title, [
     {
       key: "name",
       label: "Project name (lowercase letters, digits, hyphens)",
       hint: "The folder is created in www with this name.",
       validate: projectNameError,
     },
-  ];
-  if (archive) {
-    fields.push({
-      key: "checksum",
-      label: "SHA-256 checksum of the archive (optional)",
-      hint: archive.help,
-      placeholder: "leave empty to download the newest release",
-      validate: (raw: string) => checksumError(raw, false),
-    });
-  }
-  const values = await askForm(title, fields);
+  ]);
   if (values === null) {
     return;
   }
-  const args: Record<string, unknown> = { kind, name: values.name };
-  const checksum = (values.checksum ?? "").toLowerCase();
-  if (archive && checksum !== "") {
-    // String kosong tidak dikirim: backend memakai jalur verifikasinya sendiri.
-    args.checksum = checksum;
-  }
   try {
-    const plan = await call<{ name: string; dir: string }>("quick_app", args);
+    const plan = await call<{ name: string; dir: string }>("quick_app", { kind, name: values.name });
     banner(`Project ${plan.name} created at ${plan.dir}`, "success");
   } catch {
     // call() sudah menampilkan galatnya di banner.
@@ -1443,7 +1415,6 @@ function menuNodes(): MenuNode[] {
       submenu: [
         { label: "Blank project", action: () => void openQuickApp("blank", "Blank project") },
         { label: "Laravel", action: () => void openQuickApp("laravel", "Laravel") },
-        { label: "WordPress", action: () => void openQuickApp("wordpress", "WordPress") },
       ],
     },
     {
