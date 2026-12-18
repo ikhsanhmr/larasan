@@ -3470,10 +3470,6 @@ function renderFatalError(message: string): void {
   syncBannerSpace();
 }
 
-// Apakah layanan sudah pernah dinyalakan otomatis di sesi ini. Hanya sekali,
-// supaya tidak ada start berulang setiap snapshot disegarkan.
-let startupServicesDone = false;
-
 function renderSnapshot(next: Snapshot): void {
   snapshot = next;
   el("dashboard-error").classList.add("hidden");
@@ -3488,25 +3484,9 @@ function renderSnapshot(next: Snapshot): void {
   renderSites(next.sites);
   updateSummary();
 
-  // "Start services when Larasan opens": backend menyimpan pilihannya, dan
-  // aplikasi yang menjalankannya saat dibuka.
-  if (!startupServicesDone) {
-    startupServicesDone = true;
-    if (next.settings.autostart_on_launch && next.services.some((service) => !service.running)) {
-      void (async () => {
-        try {
-          const report = await call<ActionReport>("start_all");
-          banner(
-            reportText(report) || "Services started because \"Start services when Larasan opens\" is on.",
-            report.failed.length ? "error" : "success",
-          );
-        } catch {
-          // call() sudah menampilkan galatnya di banner.
-        }
-        await refresh();
-      })();
-    }
-  }
+  // "Start services when Larasan opens": backend membaca settings.autostart_on_launch
+  // dan menjalankan start_all sendiri saat aplikasi dibuka (src-tauri/src/state.rs).
+  // UI hanya menyimpan pilihannya, tidak menyalakan layanan lagi dari sini.
 
   if (!setupPrompted) {
     const installed = (id: string): boolean =>

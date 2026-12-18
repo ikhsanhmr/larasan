@@ -27,6 +27,7 @@
 //   tls=laravel-app         situs itu sudah punya sertifikat (lencana HTTPS)
 //   ports=free              choose_free_ports tidak memindahkan port apa pun
 //   portfail=1              choose_free_ports gagal
+//   autolaunch=1           settings.autostart_on_launch menyala, MariaDB tetap berhenti
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -124,6 +125,7 @@
         if (theme) snap.settings.theme = theme;
         if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
         if (PARAMS.get("norun") === "1") snap.services = snap.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
+        if (PARAMS.get("autolaunch") === "1") snap.settings.autostart_on_launch = true;
         if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
         if (PARAMS.get("nosites") === "1") snap.sites = [];
         const tlsParam = PARAMS.get("tls");
