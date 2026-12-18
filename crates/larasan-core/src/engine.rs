@@ -129,6 +129,12 @@ impl Larasan {
         Ok(engine)
     }
 
+    /// Akses state untuk pengujian dan untuk komponen yang perlu mengubah
+    /// pilihan versi sebelum menyimpan.
+    pub fn state_mut(&mut self) -> &mut crate::state::State {
+        &mut self.state
+    }
+
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
@@ -1656,6 +1662,50 @@ mod tests {
         state.settings.hosts_path = Some(dir.join("hosts-uji"));
         state.save(&layout.state_file()).expect("simpan state");
         Larasan::open(layout).expect("buka engine")
+    }
+
+    #[test]
+    fn ganti_port_dengan_apache_terpasang_menyimpan_state_dan_konfigurasi() {
+        // N-15: penanda yang diperiksa harus sama dengan yang ditulis vhost.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let version_dir = engine.layout().component_version_dir("apache", "2.4.72");
+        std::fs::create_dir_all(version_dir.join("bin")).expect("bin");
+        std::fs::create_dir_all(version_dir.join("conf")).expect("conf");
+        std::fs::write(version_dir.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            version_dir.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\n",
+        )
+        .expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72".to_string()];
+            component.active = Some("2.4.72".to_string());
+        }
+
+        let mut settings = engine.settings();
+        settings.http_port = 8080;
+        settings.https_port = 8443;
+        engine
+            .apply_settings(settings)
+            .expect("simpan pengaturan harus berhasil");
+
+        let conf = std::fs::read_to_string(engine.layout().etc().join("apache").join("httpd.conf"))
+            .expect("httpd.conf");
+        assert!(
+            conf.contains("Listen 127.0.0.1:8080"),
+            "httpd.conf harus memuat port baru, isinya: {conf}"
+        );
+        let saved = crate::state::State::load(&engine.layout().state_file()).expect("state");
+        assert_eq!(
+            saved.settings.http_port, 8080,
+            "state harus menyimpan port baru"
+        );
     }
 
     #[test]
