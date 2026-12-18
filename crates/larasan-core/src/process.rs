@@ -349,7 +349,7 @@ impl ServiceManager {
 
     pub fn status(&mut self, id: &str) -> Result<ServiceStatus> {
         self.reap();
-        if self.specs.get(id).is_none() {
+        if !self.specs.contains_key(id) {
             return Err(Error::UnknownService(id.to_string()));
         }
         let pid = self.running.get(id).map(|r| r.child.id());
@@ -401,10 +401,8 @@ impl ServiceManager {
                 None => continue,
             };
             let still_holds_port = spec.ports.iter().any(|port| !ports::is_free(*port));
-            if still_holds_port {
-                if platform::kill_tree(pid).is_ok() {
-                    cleaned.push(format!("{id} (PID {pid})"));
-                }
+            if still_holds_port && platform::kill_tree(pid).is_ok() {
+                cleaned.push(format!("{id} (PID {pid})"));
             }
             let _ = std::fs::remove_file(&pid_path);
         }

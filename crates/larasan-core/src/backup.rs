@@ -50,7 +50,7 @@ pub fn mysql_dump(
     BackupCommand {
         program,
         args: vec![
-            format!("--host=127.0.0.1"),
+            "--host=127.0.0.1".to_string(),
             format!("--port={}", settings.mysql_port),
             "--user=root".to_string(),
             "--single-transaction".to_string(),
@@ -76,7 +76,7 @@ pub fn pg_dump(
     BackupCommand {
         program,
         args: vec![
-            format!("--host=127.0.0.1"),
+            "--host=127.0.0.1".to_string(),
             format!("--port={}", settings.postgres_port),
             "--username=postgres".to_string(),
             "--format=custom".to_string(),
@@ -153,7 +153,7 @@ pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>> {
             .unwrap_or(std::time::UNIX_EPOCH);
         files.push((modified, path));
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     let mut removed = Vec::new();
     for (_, path) in files.into_iter().skip(keep) {
         std::fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;

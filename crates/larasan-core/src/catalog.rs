@@ -61,6 +61,9 @@ pub struct Component {
     pub homepage: String,
 }
 
+// Konstruktor tabel katalog: setiap argumen adalah satu kolom tetap, dan
+// membungkusnya dalam struct hanya menambah lapisan tanpa menambah kejelasan.
+#[allow(clippy::too_many_arguments)]
 fn template(
     id: &str,
     display: &str,

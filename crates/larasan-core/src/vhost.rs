@@ -303,7 +303,7 @@ pub fn write_vhosts(sites: &[Site], settings: &Settings, layout: &Layout) -> Res
 /// Menyesuaikan httpd.conf bawaan paket Apache agar memakai folder portable
 /// Larasan. Hanya baris yang relevan yang diubah.
 pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> String {
-    let server_root = layout.config_path(&layout.root());
+    let server_root = layout.config_path(layout.root());
     let www = layout.config_path(&layout.www());
     let vhosts = layout.config_path(&layout.vhost_dir().join("apache-*.conf"));
     let logs = layout.config_path(&layout.logs());
