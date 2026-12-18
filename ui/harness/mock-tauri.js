@@ -36,7 +36,7 @@
       tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
       php_fastcgi_port: 9000, web_server: "apache",
       hosts_path: null, backup_keep: 7, autostart_on_launch: false,
-      system_php_dir: null, theme: "light"
+      system_php_dir: null, theme: "light", auto_download_updates: true
     },
     services: [
       { id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443], uptime_secs: 930, detail: "running" },
@@ -163,6 +163,14 @@
       };
       if (cmd === "setup_progress") return { running: false, component: "", stage: "", downloaded: 0, total: null, finished: [], error: null };
       if (cmd === "check_update") return { available: true, current_version: "0.1.3", version: "0.1.4", notes: "Fixed the port handling on non standard ports." };
+      if (cmd === "update_status") {
+        if (PARAMS.get("updateready") === "1") {
+          return { stage: "ready", version: "0.1.4", notes: null, downloaded: 3145728, total: 3145728, error: null, ready: true };
+        }
+        return { stage: "idle", version: null, notes: null, downloaded: 0, total: null, error: null, ready: false };
+      }
+      if (cmd === "download_update") return null;
+      if (cmd === "install_update") return null;
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
       if (cmd === "backup_now") return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
       if (cmd === "profiles") return PROFILES;

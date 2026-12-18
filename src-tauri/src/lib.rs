@@ -92,6 +92,10 @@ pub fn run() -> Result<(), String> {
             })
             .build(app)?;
 
+            // Pemeriksaan pembaruan berjalan di latar belakang setelah jendela
+            // siap, jadi jaringan tidak pernah menahan startup.
+            update::spawn_background(app.handle().clone());
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -144,8 +148,9 @@ pub fn run() -> Result<(), String> {
             commands::open_url,
             commands::open_path,
             update::check_update,
+            update::update_status,
+            update::download_update,
             update::install_update,
-            update::update_progress,
             update::restart_app,
             setup::setup_plan,
             setup::setup_start,
@@ -155,10 +160,18 @@ pub fn run() -> Result<(), String> {
         .build(tauri::generate_context!())
         .map_err(|e| format!("could not build the application: {e}"))?;
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::ExitRequested { .. } = event {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { .. } => {
             app_handle.state::<AppState>().stop_all_quietly();
         }
+        tauri::RunEvent::Exit => {
+            // Pemasangan saat keluar belum diaktifkan; lihat
+            // `update::install_on_exit_enabled`.
+            if update::install_on_exit_enabled() {
+                update::install_on_exit(app_handle);
+            }
+        }
+        _ => {}
     });
 
     Ok(())

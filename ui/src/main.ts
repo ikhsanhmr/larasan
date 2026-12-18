@@ -37,6 +37,7 @@ type Settings = {
   autostart_on_launch: boolean;
   system_php_dir: string | null;
   theme: string;
+  auto_download_updates: boolean;
 };
 
 type Snapshot = {
@@ -764,6 +765,14 @@ function openSettings(): void {
     themeWrap.appendChild(themeSelect);
     grid.appendChild(themeWrap);
 
+    const autoWrap = document.createElement("label");
+    autoWrap.appendChild(document.createTextNode("Download updates automatically"));
+    const autoBox = document.createElement("input");
+    autoBox.type = "checkbox";
+    autoBox.checked = snapshot?.settings.auto_download_updates ?? true;
+    autoBox.addEventListener("change", update);
+    autoWrap.appendChild(autoBox);
+    grid.appendChild(autoWrap);
     // Sisa PostgreSQL dari versi sebelumnya. Pembersihan yang sama berjalan
     // sekali saat aplikasi dibuka; tombol ini untuk menjalankannya lagi dan
     // melihat hasilnya sendiri.
@@ -931,6 +940,9 @@ function openSettings(): void {
           return true;
         }
       }
+      if (autoBox.checked !== (current.auto_download_updates ?? true)) {
+        return true;
+      }
       return web.value !== current.web_server;
     }
 
@@ -975,6 +987,7 @@ function openSettings(): void {
         backup_keep: Number(inputs.get("backup_keep")?.value ?? base.backup_keep),
         web_server: web.value,
         theme: themeSelect.value,
+        auto_download_updates: autoBox.checked,
       };
       const portsMoved =
         payload.http_port !== base.http_port ||
@@ -1000,6 +1013,7 @@ function openSettings(): void {
         }
         web.value = snapshot?.settings.web_server ?? web.value;
         themeSelect.value = snapshot?.settings.theme ?? themeSelect.value;
+        autoBox.checked = snapshot?.settings.auto_download_updates ?? autoBox.checked;
       } catch {
         // call() sudah menampilkan galatnya di banner.
       } finally {
@@ -2486,7 +2500,21 @@ type UpdateInfo = {
   notes: string | null;
 };
 
-type UpdateProgress = { stage: string; downloaded: number; total: number | null };
+// Pemeriksaan dan unduhan berjalan di Rust. UI hanya membaca tahap terakhir
+// yang dilaporkan `update_status`.
+type UpdateStatus = {
+  stage: string;
+  version: string | null;
+  notes: string | null;
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+  ready: boolean;
+};
+
+// Pemeriksaan berjalan tiap beberapa jam di latar belakang, jadi jendela hanya
+// perlu sesekali menanyakan hasilnya.
+const UPDATE_NOTICE_POLL_MS = 20000;
 
 function wireUpdates(): void {
   const button = el<HTMLButtonElement>("btn-update");
@@ -2497,12 +2525,21 @@ function wireUpdates(): void {
   const installButton = el<HTMLButtonElement>("update-install");
   const restartButton = el<HTMLButtonElement>("update-restart");
   let timer = 0;
+  // Versi yang pemberitahuannya sudah tampil, supaya banner tidak berulang.
+  let announced: string | null = null;
+  let action: "download" | "install" | null = null;
 
   const stopPolling = (): void => {
     if (timer !== 0) {
       window.clearInterval(timer);
       timer = 0;
     }
+  };
+
+  const setAction = (next: "download" | "install" | null): void => {
+    action = next;
+    installButton.hidden = next === null;
+    installButton.textContent = next === "install" ? "Install now" : "Download now";
   };
 
   const close = (): void => {
@@ -2520,7 +2557,86 @@ function wireUpdates(): void {
     place();
     popover.classList.remove("hidden");
     button.classList.add("active");
+    void refresh();
   };
+
+  const describe = (next: UpdateStatus): string => {
+    if (next.ready) {
+      return `Version ${next.version ?? "?"} is downloaded and ready to install.`;
+    }
+    switch (next.stage) {
+      case "checking":
+        return "Checking for updates...";
+      case "downloading": {
+        if (next.total !== null && next.total > 0) {
+          const percent = Math.round((next.downloaded / next.total) * 100);
+          return `Downloading the update: ${percent}%`;
+        }
+        return `Downloading the update: ${Math.round(next.downloaded / 1048576)} MB`;
+      }
+      case "installing":
+        return "Installing the update...";
+      case "installed":
+        return "Update installed. Restart Larasan to finish.";
+      case "failed":
+        return `Update failed: ${next.error ?? "unknown error"}`;
+      case "uptodate":
+        return "You are on the latest version.";
+      default:
+        return "Press Check for updates to ask GitHub for the newest release.";
+    }
+  };
+
+  const render = (next: UpdateStatus): void => {
+    status.textContent = describe(next);
+    bar.hidden = next.stage !== "downloading";
+    bar.value =
+      next.total !== null && next.total > 0
+        ? Math.round((next.downloaded / next.total) * 100)
+        : 0;
+    restartButton.hidden = next.stage !== "installed";
+    if (next.ready) {
+      setAction("install");
+      if (next.version !== null) {
+        button.title = `Update ${next.version} is ready to install`;
+      }
+    } else if (next.stage === "failed") {
+      // Unduhan sebelumnya dibuang, jadi satu-satunya jalan adalah mengunduh
+      // ulang.
+      setAction("download");
+    } else {
+      setAction(null);
+    }
+  };
+
+  const readStatus = async (): Promise<UpdateStatus | null> => {
+    try {
+      return await invoke<UpdateStatus>("update_status");
+    } catch {
+      return null;
+    }
+  };
+
+  async function refresh(): Promise<void> {
+    const next = await readStatus();
+    if (next) {
+      render(next);
+    }
+  }
+
+  // Pemberitahuan bahwa unduhan sudah siap, tanpa membuka popover.
+  async function announce(): Promise<void> {
+    const next = await readStatus();
+    if (!next || !next.ready || next.version === null || announced === next.version) {
+      return;
+    }
+    announced = next.version;
+    button.title = `Update ${next.version} is ready to install`;
+    banner(
+      `Larasan ${next.version} is downloaded and ready to install. Open the update button in the top right corner to install it.`,
+      "success",
+    );
+  }
 
   button.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -2563,7 +2679,7 @@ function wireUpdates(): void {
   checkButton.addEventListener("click", () => {
     void (async () => {
       stopPolling();
-      installButton.hidden = true;
+      setAction(null);
       restartButton.hidden = true;
       bar.hidden = true;
       status.textContent = "Checking...";
@@ -2575,7 +2691,7 @@ function wireUpdates(): void {
         }
         const notes = info.notes ? ` ${info.notes}` : "";
         status.textContent = `Version ${info.version ?? "?"} is available. You are on ${info.current_version}.${notes}`;
-        installButton.hidden = false;
+        setAction("download");
       } catch (error) {
         status.textContent = `Could not check for updates: ${String(error)}`;
       }
@@ -2584,38 +2700,39 @@ function wireUpdates(): void {
 
   installButton.addEventListener("click", () => {
     void (async () => {
+      const mode = action;
+      if (mode === null) {
+        return;
+      }
       installButton.hidden = true;
-      bar.hidden = false;
-      bar.value = 0;
-      status.textContent = "Downloading the update...";
-      timer = window.setInterval(() => {
-        void (async () => {
-          try {
-            const progress = await invoke<UpdateProgress>("update_progress");
-            if (progress.total !== null && progress.total > 0) {
-              const percent = Math.round((progress.downloaded / progress.total) * 100);
-              bar.value = percent;
-              status.textContent = `Downloading the update: ${percent}%`;
-            } else if (progress.downloaded > 0) {
-              const mb = Math.round(progress.downloaded / 1048576);
-              status.textContent = `Downloading the update: ${mb} MB`;
-            }
-          } catch {
-            stopPolling();
-          }
-        })();
-      }, 400);
+      restartButton.hidden = true;
+      if (mode === "download") {
+        bar.hidden = false;
+        bar.value = 0;
+        status.textContent = "Downloading the update...";
+        stopPolling();
+        timer = window.setInterval(() => void refresh(), 500);
+        try {
+          await invoke("download_update");
+        } catch (error) {
+          stopPolling();
+          bar.hidden = true;
+          status.textContent = `Could not download the update: ${String(error)}`;
+          setAction("download");
+          return;
+        }
+        stopPolling();
+        await refresh();
+        return;
+      }
+      status.textContent = "Installing the update...";
       try {
         await invoke("install_update");
-        stopPolling();
-        bar.value = 100;
         status.textContent = "Update installed. Restart Larasan to finish.";
         restartButton.hidden = false;
       } catch (error) {
-        stopPolling();
-        bar.hidden = true;
         status.textContent = `Update failed: ${String(error)}`;
-        installButton.hidden = false;
+        await refresh();
       }
     })();
   });
@@ -2630,6 +2747,9 @@ function wireUpdates(): void {
       }
     })();
   });
+
+  window.setInterval(() => void announce(), UPDATE_NOTICE_POLL_MS);
+  window.setTimeout(() => void announce(), 12000);
 }
 
 // ---------------------------------------------------------------- penyiapan

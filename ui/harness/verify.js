@@ -226,6 +226,36 @@ const openPath = async (doc, labels) => {
   ok("ganti tema mengirim pengaturan lengkap", themeSave && themeSave.args.settings.theme === "dark" && themeSave.args.settings.http_port === 80, JSON.stringify(themeSave && { http_port: themeSave.args.settings.http_port, theme: themeSave.args.settings.theme }));
   ok("tema gelap terpasang", document.documentElement.dataset.theme === "dark");
 
+  // Unduhan pembaruan otomatis: kotaknya ada di Preferences dan nilainya ikut
+  // terkirim saat menyimpan.
+  const autoLabel = [...document.querySelectorAll("#panel-body label")]
+    .find((label) => label.textContent.includes("Download updates automatically"));
+  const autoBox = autoLabel ? autoLabel.querySelector("input[type=checkbox]") : null;
+  ok("Preferences: kotak Download updates automatically ada dan menyala",
+    !!autoBox && autoBox.checked === true,
+    autoBox ? ("checked=" + autoBox.checked) : "tidak ada kotak");
+  ok("simpan mengirim auto_download_updates",
+    !!themeSave && themeSave.args.settings.auto_download_updates === true,
+    JSON.stringify(themeSave && { auto_download_updates: themeSave.args.settings.auto_download_updates }));
+  if (autoBox) {
+    autoBox.checked = false;
+    autoBox.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(50);
+    const sebelum = window.__CALLS__.filter((c) => c.cmd === "save_settings").length;
+    const simpan = [...document.querySelectorAll("#panel-body .link-btn")].find((b) => b.textContent === "Save");
+    if (simpan) {
+      simpan.click();
+      await wait(300);
+    }
+    const sesudah = window.__CALLS__.filter((c) => c.cmd === "save_settings");
+    ok("mematikan unduhan otomatis ikut tersimpan",
+      sesudah.length > sebelum && sesudah[sesudah.length - 1].args.settings.auto_download_updates === false,
+      JSON.stringify(sesudah.length > sebelum ? sesudah[sesudah.length - 1].args.settings.auto_download_updates : "tidak ada simpan"));
+    autoBox.checked = true;
+    autoBox.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(50);
+  }
+
   // Sisa PostgreSQL: tombol manual di Preferences memakai perintah yang sama
   // dengan pembersihan otomatis saat aplikasi dibuka.
   const sisa = [...document.querySelectorAll("#panel-body .link-btn")]

@@ -2,6 +2,21 @@
 
 Larasan punya tombol ikon kecil (tanda panah melingkar) di pojok kanan atas jendela, di deretan `[default]`, `h`, `?`, dan gear. Klik tombol itu dan muncul popover kecil di bawahnya: periksa versi, tampilkan versi baru kalau ada, unduh dengan progres, pasang, lalu minta restart. Popover ditutup dengan tombol silang, klik di luar, atau klik tombolnya lagi. Semua teks di aplikasi berbahasa Inggris; dokumen ini berbahasa Indonesia.
 
+## Unduhan otomatis
+
+Selain tombol itu, Larasan memeriksa pembaruan sendiri dan **mengunduhnya di latar belakang**, tanpa pengguna menekan apa pun:
+
+- Pemeriksaan pertama berjalan 5 detik setelah jendela tampil (startup tidak pernah menunggu jaringan), lalu diulang setiap 6 jam selama aplikasi berjalan.
+- Kalau ada versi baru, unduhannya langsung berjalan di latar belakang. Progresnya hanya terlihat di popover, jadi tidak ada dialog yang mengganggu.
+- Setelah unduhan selesai, muncul banner sekali: "Larasan <versi> is downloaded and ready to install", dan tooltip tombol pembaruan menyebut hal yang sama. Popover menampilkan tombol **Install now**.
+- Kalau pemeriksaan atau unduhan gagal (jaringan putus, GitHub tidak menjawab), tidak ada dialog galat: kegagalannya ditulis ke `logs/update.log`, dan percobaan berikutnya menyusul pada jadwal 6 jam.
+
+**Pemasangan tidak pernah otomatis.** Tahap unduh dan tahap pasang dipisah, dan pemasangan hanya berjalan saat pengguna menekan **Install now**. Alasannya: pengguna belum memutuskan apakah pemasangan boleh terjadi sendiri. Kalau nanti diputuskan boleh, yang perlu diubah hanya `INSTALL_ON_EXIT_ENABLED` di `src-tauri/src/update.rs` (fungsi `install_on_exit` sudah ada, belum dipanggil).
+
+Pemasangan juga ditahan selama ada service yang menyala. Berkas Apache, PHP, dan MariaDB dipegang proses yang sedang berjalan, jadi `install_update` menolak dengan pesan yang meminta pengguna menekan Stop lebih dulu. Tidak ada service yang dimatikan diam-diam di tengah pekerjaan pengguna.
+
+Unduhan otomatis bisa dimatikan di **Preferences > Download updates automatically**. Bawaannya hidup, dan pilihannya disimpan di `data/state.json` (`auto_download_updates`), berkas pengaturan yang sama dengan port dan tema. Mematikan pilihan ini hanya menghentikan pemeriksaan dan unduhan otomatis; tombol **Check for updates** di popover tetap bekerja.
+
 ## Bagian yang terlibat
 
 | Bagian | Berkas |
@@ -12,7 +27,9 @@ Larasan punya tombol ikon kecil (tanda panah melingkar) di pojok kanan atas jend
 | Manifest rilis | `.github/workflows/build-windows.yml`, langkah "Siapkan aset dengan nama tetap" |
 | Antarmuka | `ui/index.html` (tombol `btn-update` dan popover `update-popover`), `ui/src/main.ts`, fungsi `wireUpdates` |
 
-Perintah Rust yang dipanggil UI: `check_update`, `install_update`, `update_progress`, `restart_app`. Progres dibaca dengan polling 400 ms ke `update_progress`, jadi UI tidak butuh modul event.
+Perintah Rust yang dipanggil UI: `check_update`, `download_update`, `install_update`, `update_status`, `restart_app`. Tahap dan progres dibaca dengan polling ke `update_status` (500 ms selama popover terbuka, 20 detik sekali untuk pemberitahuan banner), jadi UI tidak butuh modul event.
+
+Tanda tangan tidak pernah dilewati. `Update::download` memverifikasi unduhan dengan kunci publik di `tauri.conf.json` dan `Update::install` memverifikasinya sekali lagi sebelum memasang, jadi unduhan yang tidak sah tidak pernah sampai ke tahap pasang.
 
 ## Kunci penandatangan
 
