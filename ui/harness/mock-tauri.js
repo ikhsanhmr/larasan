@@ -9,6 +9,8 @@
 //   fail=1                  snapshot selalu gagal (menguji keadaan galat)
 //   failonce=1              snapshot gagal sekali, lalu berhasil
 //   notes=1                 tambahkan dua catatan startup
+//   noteslambat=1           catatan startup baru muncul sesudah aksi pertama
+//                           (keadaan yang dulu menimpa banner hasil aksi)
 //   allpaused=1             semua situs dijeda
 //   extfail=1               set_php_extension gagal
 //   settingsfail=1          save_settings gagal seperti galat serde
@@ -65,6 +67,13 @@
   // PARAMS dibaca sebelum SNAPSHOT: beberapa keadaan snapshot bergantung
   // pada parameter URL.
   const PARAMS = new URLSearchParams(location.search);
+  // Untuk noteslambat=1: catatan startup baru dikirim sesudah aksi pertama,
+  // persis seperti keadaan yang dulu menghapus banner hasil aksi.
+  let aksiSudahJalan = false;
+  const catatAksi = () => {
+    aksiSudahJalan = true;
+  };
+  const sudahAdaAksi = () => aksiSudahJalan;
   const SNAPSHOT = {
     root: "C:\\laragon",
     elevated: false,
@@ -203,7 +212,7 @@
               : s
           );
         }
-        if (PARAMS.get("notes") === "1") {
+        if (PARAMS.get("notes") === "1" || (PARAMS.get("noteslambat") === "1" && sudahAdaAksi())) {
           snap.notes = [
             "stopped a leftover process from a previous session: apache (pid 8812)",
             "stopped a leftover process from a previous session: php-cgi (pid 8830)"
@@ -217,7 +226,10 @@
         }
         return SNAPSHOT.services;
       }
-      if (cmd === "sync_sites") return syncReport();
+      if (cmd === "sync_sites") {
+        catatAksi();
+        return syncReport();
+      }
       if (cmd === "set_site_paused") return syncReport();
       if (cmd === "tail_log") {
         if (LOGFAIL) throw "could not read C:\\laragon\\logs\\apache.log: access is denied";
@@ -338,9 +350,11 @@
       }
       if (cmd === "stop_service") return null;
       if (cmd === "start_all") {
+        catatAksi();
         return { started: ["apache", "php"], failed: [], skipped: [], notes: [] };
       }
       if (cmd === "stop_all") {
+        catatAksi();
         // Bentuk laporan backend sama untuk start dan stop: `started` berisi
         // layanan yang berhasil disentuh, apa pun aksinya.
         if (PARAMS.get("stopall") === "sebagian") {
