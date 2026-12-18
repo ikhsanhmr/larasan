@@ -1821,7 +1821,11 @@ impl Larasan {
                 let path = dir.join(&entry.file);
                 (entry, path)
             })
-            .filter(|(_, path)| path.is_file())
+            // Entri yang berkasnya sudah tidak ada tetap ditampilkan: backup
+            // yang hilang diam-diam lebih membingungkan daripada backup yang
+            // jelas tidak bisa dipulihkan. Ukurannya dilaporkan 0 (lihat
+            // `BackupItem::byte_size`) dan restore-nya akan gagal dengan pesan
+            // yang menyebut berkasnya tidak ada.
             .collect();
         hasil.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.created_at));
         hasil
@@ -2767,7 +2771,7 @@ mod tests {
     }
 
     #[test]
-    fn daftar_backup_menyaring_berkas_hilang_dan_manifest_rusak() {
+    fn daftar_backup_menampilkan_berkas_hilang_dan_manifest_rusak() {
         let dir = crate::testutil::tempdir_aman();
         let engine = engine_di(dir.path());
         let backups = engine.layout().backups();
@@ -2783,10 +2787,25 @@ mod tests {
         .expect("manifest");
 
         let daftar = engine.backups();
-        assert_eq!(daftar.len(), 1, "berkas yang tidak ada harus disaring");
-        assert_eq!(daftar[0].0.file, "mysql-blog-1.sql");
-        assert_eq!(daftar[0].0.database, "blog");
-        assert!(daftar[0].1.is_file(), "path harus menunjuk berkasnya");
+        assert_eq!(
+            daftar.len(),
+            2,
+            "backup yang berkasnya hilang tetap ditampilkan, bukan disembunyikan"
+        );
+        let ada = daftar
+            .iter()
+            .find(|(entry, _)| entry.file == "mysql-blog-1.sql")
+            .expect("backup yang ada harus terdaftar");
+        assert_eq!(ada.0.database, "blog");
+        assert!(ada.1.is_file(), "path harus menunjuk berkasnya");
+        let hilang = daftar
+            .iter()
+            .find(|(entry, _)| entry.file == "sudah-dihapus.sql")
+            .expect("backup yang hilang harus tetap terdaftar");
+        assert!(
+            !hilang.1.is_file(),
+            "berkas yang hilang dilaporkan sebagai tidak ada, bukan disembunyikan"
+        );
 
         // Manifest rusak: daftar kosong, bukan galat.
         std::fs::write(backups.join("manifest.json"), "{bukan json").expect("rusak");

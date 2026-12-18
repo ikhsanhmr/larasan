@@ -244,9 +244,13 @@ pub struct BackupItem {
     pub engine: String,
     pub database: String,
     pub created_at: u64,
-    /// Ukuran berkas backup dalam byte, dari metadata berkas. Berkas yang
-    /// tidak terbaca dilaporkan 0, bukan galat: daftar backup tetap berguna
-    /// walaupun satu berkas sudah dihapus pengguna.
+    /// Ukuran berkas backup dalam byte, dari metadata berkas.
+    ///
+    /// 0 berarti berkasnya tidak terbaca atau sudah tidak ada. Entri seperti
+    /// itu tetap dikirim supaya UI bisa menampilkannya dengan jelas dan
+    /// mematikan tombol Restore; restore yang dicoba tetap gagal dengan pesan
+    /// yang menyebut berkasnya tidak ada. Backup yang hilang diam-diam lebih
+    /// membingungkan daripada backup yang jelas tidak bisa dipulihkan.
     pub byte_size: u64,
 }
 
