@@ -9,6 +9,7 @@
 // - Semua warna ada di styles.css; di sini tidak ada warna.
 
 import { invoke } from "./bridge.js";
+import { VERSION } from "./version.js";
 
 type ServiceStatus = {
   id: string;
@@ -132,7 +133,6 @@ const SERVICE_COMPONENT: Record<string, string> = {
   ngrok: "ngrok",
 };
 
-const VERSION = "0.1.3";
 
 let snapshot: Snapshot | null = null;
 let lastNotes = "";

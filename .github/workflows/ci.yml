@@ -17,6 +17,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Satu angka versi yang berbeda berarti rilisnya salah: 0.1.4 sempat
+      # terbit dengan UI yang masih menulis 0.1.3. Pemeriksaan ini juga
+      # membuktikan ui/src/version.ts memang dibuat dari ui/package.json.
+      - name: Versi konsisten
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/check-versions.mjs
+          node ui/scripts/write-version.mjs
+          if ! git diff --exit-code ui/src/version.ts; then
+            echo "::error::ui/src/version.ts tidak sama dengan ui/package.json. Jalankan node ui/scripts/write-version.mjs lalu commit hasilnya."
+            exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
