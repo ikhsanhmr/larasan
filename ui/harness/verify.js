@@ -497,8 +497,35 @@ const openPath = async (doc, labels) => {
       restoreBanner.includes("Restored blog from mysql-blog-1700000100.sql.") && restoreBanner.includes("saved in"),
       restoreBanner);
   }
-  document.getElementById("panel-close").click();
-  await wait(150);
+  // Ukuran backup: berkas kecil dan kosong harus terbaca apa adanya.
+  const ukuranFrame = await frame("banyak=1");
+  const ukuranDoc = ukuranFrame.contentWindow.document;
+  await openPath(ukuranDoc, ["Tools", "Database..."]);
+  await wait(500);
+  const backupSelect = ukuranDoc.querySelector("#panel-body select");
+  const opsi = backupSelect ? [...backupSelect.options].map((o) => o.textContent) : [];
+  const kecil = opsi.find((teks) => teks.includes("mysql-kecil-1700000150.sql")) || "";
+  const kosong = opsi.find((teks) => teks.includes("mysql-kosong-1700000050.sql")) || "";
+  const besar = opsi.find((teks) => teks.includes("mysql-blog-1700000100.sql")) || "";
+  ok("Database: ukuran backup kecil tampil dalam byte, bukan 0.0 MB",
+    kecil.includes("512 bytes") && !kecil.includes("0.0 MB"), kecil);
+  ok("Database: backup besar tetap tampil dalam MB", besar.includes("2.0 MB"), besar);
+  ok("Database: backup kosong tampil 0 bytes", kosong.includes("0 bytes"), kosong);
+  if (backupSelect) {
+    backupSelect.value = "mysql-kosong-1700000050.sql";
+    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(120);
+    const tombolRestore = [...ukuranDoc.querySelectorAll("#panel-body .link-btn")]
+      .find((b) => b.textContent === "Restore...");
+    const catatan = [...ukuranDoc.querySelectorAll("#panel-body .setup-state")]
+      .map((n) => n.textContent).join(" | ");
+    ok("Database: berkas kosong mematikan Restore dengan alasan yang terbaca",
+      !!tombolRestore && tombolRestore.disabled && /empty or missing/i.test(tombolRestore.title || ""),
+      tombolRestore ? tombolRestore.disabled + " " + tombolRestore.title : "tombol tidak ada");
+    ok("Database: berkas kosong disebut di keterangan target",
+      /empty or missing/i.test(catatan), catatan.slice(0, 120));
+  }
+  ukuranFrame.remove();
 
   const restoreFailFrame = await frame("restorefail=1");
   const rfDoc = restoreFailFrame.contentWindow.document;

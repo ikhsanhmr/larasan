@@ -340,6 +340,25 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
+// Ukuran berkas apa adanya. `megabytes` membulatkan ke MB, jadi berkas 512
+// byte tampil sebagai "0.0 MB" dan berkas kosong tidak bisa dibedakan dari
+// berkas yang hilang. Daftar backup memakai ini karena backup kecil itu biasa.
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 bytes";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} ${Math.round(bytes) === 1 ? "byte" : "bytes"}`;
+  }
+  if (bytes < 1048576) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  if (bytes < 1073741824) {
+    return `${(bytes / 1048576).toFixed(1)} MB`;
+  }
+  return `${(bytes / 1073741824).toFixed(1)} GB`;
+}
+
 // ---------------------------------------------------------------- dashboard
 
 // Kegagalan terakhir per service: pesan galat dan tiga baris log terakhir.
@@ -3097,9 +3116,10 @@ function openDatabase(): void {
       for (const entry of sorted) {
         const option = document.createElement("option");
         option.value = entry.file;
-        const size = typeof entry.byte_size === "number" && entry.byte_size > 0
-          ? ` · ${megabytes(entry.byte_size)}`
-          : "";
+        // Ukuran selalu ditampilkan kalau backend mengirimnya, termasuk
+        // "0 bytes": berkas kosong atau hilang harus terlihat apa adanya,
+        // bukan disembunyikan seperti berkas normal.
+        const size = typeof entry.byte_size === "number" ? ` · ${formatBytes(entry.byte_size)}` : "";
         option.textContent = `${entry.file} · ${engineLabel(entry.engine)} · ${backupTime(entry.created_at)}${size}`;
         select.appendChild(option);
       }
@@ -3107,13 +3127,6 @@ function openDatabase(): void {
       target.className = "setup-state";
       const current = (): BackupEntry =>
         sorted.find((entry) => entry.file === select.value) ?? sorted[0];
-      const describe = (): void => {
-        const entry = current();
-        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})`;
-      };
-      select.addEventListener("change", describe);
-      describe();
-
       const actions = document.createElement("span");
       actions.className = "setup-actions";
       const restore = actionButton("Restore...", () => {
@@ -3166,6 +3179,21 @@ function openDatabase(): void {
         })();
       });
       actions.appendChild(restore);
+      // Berkas kosong atau hilang tidak bisa dipulihkan: tombolnya dimatikan
+      // dengan alasan yang terbaca, bukan dibiarkan gagal sesudah diklik.
+      const describe = (): void => {
+        const entry = current();
+        const kosong = !(typeof entry.byte_size === "number" && entry.byte_size > 0);
+        restore.disabled = kosong;
+        restore.title = kosong
+          ? `${entry.file} is empty or missing, so there is nothing to restore from it.`
+          : "";
+        target.textContent = `target database: ${entry.database} (${engineLabel(entry.engine)})${
+          kosong ? " · the file is empty or missing" : ""
+        }`;
+      };
+      select.addEventListener("change", describe);
+      describe();
       row.append(select, target, actions);
       list.appendChild(row);
     };

@@ -17,6 +17,7 @@
 //   mysql=1                 MariaDB menyala (supaya profil "Web klasik" cocok)
 //   nobackups=1             manifest backup kosong
 //   nolist=1                list_backups tidak ada (menguji panel tanpa daftar)
+//   banyak=1                daftar backup berisi berkas kecil dan kosong juga
 //   restorefail=1           restore_database gagal karena cadangan pengaman gagal
 //   cleanfail=1             clean_postgres_remnants gagal
 //   cleannone=1             clean_postgres_remnants tidak menemukan sisa
@@ -78,6 +79,14 @@
   // Isi manifest backup Larasan (file, engine, database, created_at).
   const BACKUPS = [
     { file: "mysql-blog-1700000100.sql", path: "C:\\larasan\\data\\backups\\mysql-blog-1700000100.sql", engine: "mysql", database: "blog", created_at: 1700000100, byte_size: 2097152 }
+  ];
+
+  // ?banyak=1 menambah backup kecil dan kosong: ukurannya harus terbaca apa
+  // adanya, bukan dibulatkan jadi "0.0 MB".
+  const BACKUPS_BANYAK = [
+    ...BACKUPS,
+    { file: "mysql-kecil-1700000150.sql", path: "C:\\larasan\\data\\backups\\mysql-kecil-1700000150.sql", engine: "mysql", database: "kecil", created_at: 1700000150, byte_size: 512 },
+    { file: "mysql-kosong-1700000050.sql", path: "C:\\larasan\\data\\backups\\mysql-kosong-1700000050.sql", engine: "mysql", database: "kosong", created_at: 1700000050, byte_size: 0 }
   ];
 
   const PARAMS = new URLSearchParams(location.search);
@@ -214,7 +223,8 @@
       ];
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
-        return NOBACKUPS ? [] : BACKUPS;
+        if (NOBACKUPS) return [];
+        return PARAMS.get("banyak") === "1" ? BACKUPS_BANYAK : BACKUPS;
       }
       if (cmd === "restore_database") {
         if (RESTOREFAIL) throw "the restore was not started because the current contents of blog could not be saved first: could not write C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql: access is denied";
