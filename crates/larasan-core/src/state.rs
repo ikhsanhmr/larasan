@@ -37,10 +37,20 @@ pub struct Settings {
     /// Tema antarmuka: light, dark, atau blue.
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Unduh pembaruan di latar belakang begitu aplikasi dibuka. Pemasangan
+    /// tetap menunggu pengguna menekan tombol.
+    #[serde(default = "default_auto_download_updates")]
+    pub auto_download_updates: bool,
 }
 
 pub fn default_theme() -> String {
     "light".to_string()
+}
+
+/// Unduhan pembaruan otomatis menyala sejak awal; pengguna bisa mematikannya
+/// di Preferences.
+pub fn default_auto_download_updates() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -58,6 +68,7 @@ impl Default for Settings {
             autostart_on_launch: false,
             system_php_dir: None,
             theme: default_theme(),
+            auto_download_updates: default_auto_download_updates(),
         }
     }
 }
@@ -149,7 +160,7 @@ pub(crate) fn timestamp_nama_berkas() -> String {
 /// Dipakai baris `logs/security.log`: berkas itu dibaca orang lain beberapa
 /// hari kemudian, dan cap waktu tanpa penanda zona mudah salah dibaca sebagai
 /// waktu lokal.
-pub(crate) fn timestamp_utc_iso() -> String {
+pub fn timestamp_utc_iso() -> String {
     let detik = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|delta| delta.as_secs())
@@ -397,6 +408,23 @@ mod tests {
         let state = State::default();
         assert!(state.profiles.contains_key("Web klasik"));
         assert_eq!(state.settings.tld, "test");
+    }
+
+    #[test]
+    fn pembaruan_otomatis_hidup_untuk_berkas_lama() {
+        // Berkas dari versi sebelumnya belum punya field ini. Bawaannya harus
+        // hidup: `bool` tanpa serde default akan terbaca `false` dan
+        // mematikan fitur diam-diam.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":1,"settings":{"tld":"test","theme":"dark"}}"#,
+        )
+        .expect("tulis");
+        let loaded = State::load(&path).expect("muat");
+        assert!(loaded.settings.auto_download_updates);
+        assert_eq!(loaded.settings.theme, "dark");
     }
 
     #[test]

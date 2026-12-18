@@ -122,6 +122,13 @@ impl AppState {
         }
     }
 
+    /// Apakah ada service yang menyala. Dipakai penjaga pemasangan pembaruan:
+    /// berkas komponen dipegang proses yang sedang berjalan.
+    pub fn any_service_running(&self) -> bool {
+        self.with(|core| Ok(core.service_statuses().iter().any(|status| status.running)))
+            .unwrap_or(false)
+    }
+
     pub fn stop_all_quietly(&self) {
         if let Ok(mut guard) = self.core.lock() {
             if let Some(core) = guard.as_mut() {

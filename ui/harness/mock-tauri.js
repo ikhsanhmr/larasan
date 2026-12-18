@@ -155,6 +155,14 @@
       };
       if (cmd === "setup_progress") return { running: false, component: "", stage: "", downloaded: 0, total: null, finished: [], error: null };
       if (cmd === "check_update") return { available: true, current_version: "0.1.3", version: "0.1.4", notes: "Fixed the port handling on non standard ports." };
+      if (cmd === "update_status") {
+        if (PARAMS.get("updateready") === "1") {
+          return { stage: "ready", version: "0.1.4", notes: null, downloaded: 3145728, total: 3145728, error: null, ready: true };
+        }
+        return { stage: "idle", version: null, notes: null, downloaded: 0, total: null, error: null, ready: false };
+      }
+      if (cmd === "download_update") return null;
+      if (cmd === "install_update") return null;
       if (cmd === "quick_app") return { name: args.name, dir: "C:\\laragon\\www\\" + args.name };
       if (cmd === "backup_now") return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
       if (cmd === "profiles") return PROFILES;
