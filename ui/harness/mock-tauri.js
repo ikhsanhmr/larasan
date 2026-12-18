@@ -19,6 +19,10 @@
 //   nolist=1                list_backups tidak ada (menguji panel tanpa daftar)
 //   restorefail=1           restore_database gagal karena cadangan pengaman gagal
 //   profilefail=1           start_profile melaporkan service yang gagal
+//   norun=1                 semua service berhenti (tombol pilih port hidup)
+//   ports=free              choose_free_ports tidak memindahkan port apa pun
+//   portfail=1              choose_free_ports gagal
+//   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
   const SNAPSHOT = {
@@ -99,8 +103,12 @@
   const PROFILEFAIL = PARAMS.get("profilefail") === "1";
   // Situs yang sudah punya sertifikat dari make_cert.
   const TLS = new Set();
+  // Port yang sudah dipindahkan choose_free_ports pada sesi ini.
+  let HTTP_PORT = null;
   let SAVED = null;
   let SNAP_CALLS = 0;
+  // Jeda singkat supaya keadaan "sedang bekerja" pada tombol bisa diperiksa.
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   window.__CALLS__ = [];
   window.__TAURI_INTERNALS__ = {
@@ -114,6 +122,8 @@
         const theme = PARAMS.get("theme");
         if (theme) snap.settings.theme = theme;
         if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
+        if (PARAMS.get("norun") === "1") snap.services = snap.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
+        if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
         snap.sites = snap.sites.map((s) => TLS.has(s.name) ? { ...s, tls: true, url: s.url.replace(/^http:/, "https:") } : s);
         if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
         if (PARAMS.get("notes") === "1") {
@@ -175,6 +185,13 @@
           dump: args.dump,
           safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql"
         };
+      }
+      if (cmd === "choose_free_ports") {
+        await delay(200);
+        if (PARAMS.get("portfail") === "1") throw "could not read the list of listening ports: access is denied";
+        if (PARAMS.get("ports") === "free") return [];
+        HTTP_PORT = Number(PARAMS.get("portmove") || "8889");
+        return ["HTTP port 80 was in use (PID 4242), so Larasan switched to " + HTTP_PORT];
       }
       if (cmd === "make_cert") {
         TLS.add(args.name);

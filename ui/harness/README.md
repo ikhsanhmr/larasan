@@ -6,7 +6,7 @@ tiruan, tanpa aplikasi Tauri dan tanpa Windows.
 | Berkas | Isi |
 | --- | --- |
 | `mock-tauri.js` | Jembatan tiruan: `window.__TAURI_INTERNALS__.invoke` dengan snapshot tetap (6 service, 2 situs, komponen, log, ekstensi, katalog, setup, pembaruan). Setiap panggilan dicatat di `window.__CALLS__`. |
-| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 50 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
+| `verify.js` | Penyaji statis + pemeriksa: membuka UI di Chrome headless, menjalankan 61 pemeriksaan, mencetak OK/FAIL, keluar dengan kode 1 bila ada yang gagal. |
 
 ## Pakai
 
@@ -38,6 +38,10 @@ Opsi lain: `--port 8899`, `--json`, `--chrome /path/ke/chrome`.
 | `nolist=1` | `list_backups` tidak ada, untuk menguji panel Database tanpa daftar |
 | `restorefail=1` | `restore_database` gagal karena cadangan pengaman gagal |
 | `profilefail=1` | `start_profile` melaporkan service yang gagal |
+| `norun=1` | semua service berhenti, jadi tombol pilih port hidup |
+| `ports=free` | `choose_free_ports` tidak memindahkan port apa pun |
+| `portfail=1` | `choose_free_ports` gagal |
+| `portmove=<port>` | port HTTP baru setelah `choose_free_ports` (default 8889) |
 
 ## Yang diperiksa `verify.js`
 
@@ -51,6 +55,14 @@ terang di tema gelap; panel log punya tombol Refresh; banner Sync sites untuk
 tiap bentuk laporan (reloaded, web server berhenti, belum terpasang, folder
 terlewat, laporan lama tanpa field reload, galat engine) dan banner Pause di
 panel Sites.
+
+Tombol pilih port di Preferences diperiksa dalam tiga keadaan: mati saat ada
+service menyala (dengan alasan di baris status dan title), hidup saat semua
+service berhenti lalu menampilkan status bekerja dan mengirim satu perintah
+saja walau diklik dua kali, catatan port tampil di banner dan baris status,
+nilai Port HTTP di form ikut diperbarui tanpa menutup panel, pesan khusus saat
+semua port sudah kosong, dan galat perintah yang tampil apa adanya dengan
+tombol hidup lagi.
 
 Panel Database (B-26) diperiksa dengan daftar backup dari manifest: nama
 database tujuan, konfirmasi yang menyebut penimpaan, panggilan
