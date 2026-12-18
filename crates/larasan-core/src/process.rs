@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -109,6 +109,24 @@ struct Running {
 
 /// Menunggu proses benar-benar berhenti. `true` hanya kalau OS sudah
 /// melaporkan prosesnya keluar; `false` berarti belum bisa dipastikan.
+/// Potongan ekor log untuk pesan galat.
+///
+/// Pesan "periksa log di ..." memaksa pengguna membuka berkas sendiri, padahal
+/// penyebabnya biasanya satu baris di sana. Kalau log tidak bisa dibaca, bagian
+/// ini kosong dan pesan aslinya tetap utuh.
+fn ekor_log(path: &Path, baris: usize) -> String {
+    match crate::logs::tail(path, baris) {
+        Ok(lines) if !lines.is_empty() => {
+            format!(
+                "\nlast {baris} lines of {}:\n{}",
+                path.display(),
+                lines.join("\n")
+            )
+        }
+        _ => String::new(),
+    }
+}
+
 fn wait_child_exit(child: &mut Child, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
@@ -346,9 +364,10 @@ impl ServiceManager {
                 detail = format!("ready on port {ready}");
             } else if self.reap_one(id) {
                 return Err(Error::process(format!(
-                    "{} stopped before port {ready} was ready. Check the log at {}",
+                    "{} stopped before port {ready} was ready. Check the log at {}{}",
                     spec.display,
-                    self.log_path(id).display()
+                    self.log_path(id).display(),
+                    ekor_log(&self.log_path(id), 20)
                 )));
             } else if spec.never_kill_on_timeout {
                 // Database yang lambat siap tetap dibiarkan hidup: mematikan
@@ -379,19 +398,21 @@ impl ServiceManager {
                         Err(err) => format!("stopping it failed: {err}"),
                     };
                     return Err(Error::process(format!(
-                        "{} did not listen on port {ready} within {}s, and {sebab} (PID {pid}). Stop it manually or restart Windows. Check the log at {}",
+                        "{} did not listen on port {ready} within {}s, and {sebab} (PID {pid}). Stop it manually or restart Windows. Check the log at {}{}",
                         spec.display,
                         spec.ready_timeout_secs,
-                        self.log_path(id).display()
+                        self.log_path(id).display(),
+                        ekor_log(&self.log_path(id), 20)
                     )));
                 }
                 self.running.remove(id);
                 let _ = std::fs::remove_file(self.pid_path(id));
                 return Err(Error::process(format!(
-                    "{} did not listen on port {ready} within {}s. Another program may be using that port, or the server configuration is wrong. Check the log at {}",
+                    "{} did not listen on port {ready} within {}s. Another program may be using that port, or the server configuration is wrong. Check the log at {}{}",
                     spec.display,
                     spec.ready_timeout_secs,
-                    self.log_path(id).display()
+                    self.log_path(id).display(),
+                    ekor_log(&self.log_path(id), 20)
                 )));
             }
         }

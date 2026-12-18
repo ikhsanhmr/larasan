@@ -111,6 +111,7 @@ pub fn run() -> Result<(), String> {
             commands::start_service,
             commands::stop_service,
             commands::restart_service,
+            commands::choose_free_ports,
             commands::sync_sites,
             commands::set_site_paused,
             commands::set_web_server,

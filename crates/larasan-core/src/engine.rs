@@ -440,8 +440,12 @@ impl Larasan {
         // mysqld berhenti dengan "Table 'mysql.plugin' doesn't exist" dan
         // PostgreSQL dengan "could not access directory data/postgres", jadi
         // pada instalasi baru kedua service tidak pernah menyala.
+        let catatan_port = self.pastikan_port_bebas(id);
         self.ensure_database_initialised(id)?;
         let mut status = self.manager.start(id)?;
+        if let Some(note) = catatan_port {
+            status.detail = format!("{}; {note}", status.detail);
+        }
         if let Some(result) = self.prepare_database_access(id) {
             match result {
                 Ok(note) => status.detail = format!("{}; {note}", status.detail),
@@ -496,6 +500,91 @@ impl Larasan {
         )
     }
 
+    /// Mencari port bebas mulai dari `mulai`, melewati port yang sudah dipakai
+    /// Larasan sendiri. Kalau tidak ada dalam 200 langkah, sistem diminta
+    /// memilihkan lewat bind ke port 0.
+    fn cari_port_bebas(mulai: u16, hindari: &[u16]) -> Option<u16> {
+        let awal = mulai.max(1);
+        let batas = mulai.saturating_add(200);
+        for kandidat in awal..=batas {
+            if hindari.contains(&kandidat) {
+                continue;
+            }
+            if crate::ports::is_free(kandidat) {
+                return Some(kandidat);
+            }
+        }
+        std::net::TcpListener::bind(("127.0.0.1", 0))
+            .ok()
+            .and_then(|listener| listener.local_addr().ok())
+            .map(|alamat| alamat.port())
+    }
+
+    /// Memastikan port service yang akan dinyalakan memang bebas.
+    ///
+    /// Port pilihan pengguna tetap dipakai selama kosong. Kalau port itu
+    /// dipegang program lain, Larasan pindah ke port bebas berikutnya, menulis
+    /// port baru ke pengaturan dan ke konfigurasi service, lalu melaporkannya.
+    /// Service yang sedang menyala tidak pernah diubah portnya: portnya memang
+    /// sedang dipakai prosesnya sendiri.
+    fn pastikan_port_bebas(&mut self, id: &str) -> Option<String> {
+        if self
+            .manager
+            .status(id)
+            .map(|status| status.running)
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        let (label, port) = match id {
+            "apache" | "nginx" => ("HTTP", self.state.settings.http_port),
+            "mysql" => ("MySQL", self.state.settings.mysql_port),
+            _ => return None,
+        };
+        if crate::ports::is_free(port) {
+            return None;
+        }
+        let settings = &self.state.settings;
+        let hindari = [
+            settings.http_port,
+            settings.https_port,
+            settings.mysql_port,
+            settings.postgres_port,
+            settings.php_fastcgi_port,
+        ];
+        let baru = Self::cari_port_bebas(port.saturating_add(1), &hindari)?;
+        if id == "mysql" {
+            self.state.settings.mysql_port = baru;
+        } else {
+            self.state.settings.http_port = baru;
+        }
+        // Konfigurasi ikut port baru, dan state menyimpannya supaya sesi
+        // berikutnya memakai port yang sama.
+        let _ = self.rewrite_configs();
+        let _ = self.save();
+        self.rebuild_specs();
+        let pemilik = crate::ports::port_owner(port)
+            .map(|pid| format!(" (PID {pid})"))
+            .unwrap_or_default();
+        Some(format!(
+            "{label} port {port} was in use{pemilik}, so Larasan switched to {baru}"
+        ))
+    }
+
+    /// Memilih ulang port untuk web server dan database sekarang juga.
+    ///
+    /// Dipakai tombol "pilih port lain": hanya port yang benar-benar dipakai
+    /// yang dipindahkan, port yang kosong dibiarkan.
+    pub fn choose_free_ports(&mut self) -> Result<Vec<String>> {
+        let mut catatan = Vec::new();
+        for id in ["apache", "nginx", "mysql"] {
+            if let Some(note) = self.pastikan_port_bebas(id) {
+                catatan.push(note);
+            }
+        }
+        Ok(catatan)
+    }
+
     pub fn stop_service(&mut self, id: &str) -> Result<ServiceStatus> {
         let status = self.manager.stop(id)?;
         self.catat_keinginan(id, false);
@@ -503,8 +592,12 @@ impl Larasan {
     }
 
     pub fn restart_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        let catatan_port = self.pastikan_port_bebas(id);
         self.ensure_database_initialised(id)?;
-        let status = self.manager.restart(id)?;
+        let mut status = self.manager.restart(id)?;
+        if let Some(note) = catatan_port {
+            status.detail = format!("{}; {note}", status.detail);
+        }
         self.catat_keinginan(id, true);
         Ok(status)
     }
@@ -572,17 +665,33 @@ impl Larasan {
         // terbentuk di tengah proses, jadi init yang gagal akan dianggap
         // selesai selamanya.
         let marker = data.join(".larasan-init-ok");
-        if marker.is_file() {
+        // Folder sistem `mysql/` berarti inisialisasi sudah pernah selesai.
+        // Datadir dari versi Larasan yang belum menulis penanda juga termasuk
+        // di sini, jadi data lama tidak diinisialisasi ulang.
+        if marker.is_file() || data.join("mysql").is_dir() {
+            if !marker.is_file() {
+                let _ = std::fs::write(&marker, "ok\n");
+            }
             return Ok(());
         }
-        let fresh = !data.exists();
+        // Sisa percobaan yang gagal: tanpa folder sistem `mysql/` tidak ada
+        // data pengguna di dalamnya, jadi dibuang supaya init bisa diulang
+        // dari awal. Tanpa ini, datadir setengah jadi membuat setiap start
+        // berikutnya gagal dengan sebab yang sama.
+        if data.exists() {
+            std::fs::remove_dir_all(&data).map_err(|e| Error::io(&data, e))?;
+        }
         std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
 
         let installer = base.join("bin").join("mysql_install_db.exe");
         let mut command = if installer.exists() {
             let mut cmd = std::process::Command::new(&installer);
-            cmd.arg(format!("--datadir={}", data.display()))
-                .arg(format!("--basedir={}", base.display()));
+            // mysql_install_db.exe TIDAK menerima --basedir (itu opsi mysqld);
+            // ia menurunkan basedir dari lokasi binernya sendiri. Memberinya
+            // --basedir membuat MariaDB berhenti dengan "unknown variable
+            // 'basedir=...'". Basedir tetap ditulis di my.ini oleh
+            // ensure_mysql_conf, jadi mariadbd tetap tahu letaknya.
+            cmd.arg(format!("--datadir={}", data.display()));
             cmd
         } else {
             // Paket MariaDB tanpa mysql_install_db.exe: pakai mariadbd
@@ -612,11 +721,9 @@ impl Larasan {
             ))
         })?;
         if !output.status.success() {
-            // Datadir yang baru dibuat dibuang supaya percobaan berikutnya
+            // Datadir yang belum selesai dibuang supaya percobaan berikutnya
             // benar-benar mengulang inisialisasi dari awal.
-            if fresh {
-                let _ = std::fs::remove_dir_all(&data);
-            }
+            let _ = std::fs::remove_dir_all(&data);
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
             return Err(Error::process(format!(
@@ -730,6 +837,12 @@ impl Larasan {
             .map(|spec| spec.id)
             .collect();
         for id in ids {
+            // Port yang dipegang program lain tidak pernah dipakai: Larasan
+            // pindah ke port bebas dan melaporkannya, bukan gagal setengah
+            // jalan lalu meninggalkan proses yatim.
+            if let Some(note) = self.pastikan_port_bebas(&id) {
+                report.notes.push(format!("{id}: {note}"));
+            }
             if let Err(err) = self.ensure_database_initialised(&id) {
                 report.failed.push(format!("{id}: {err}"));
                 continue;
@@ -893,10 +1006,14 @@ impl Larasan {
             .component_exe("apache", "conf/httpd.conf")
             .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
+        let server_root = self
+            .active_dir("apache")
+            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
         Ok(vhost::patch_httpd_conf(
             &text,
             &self.state.settings,
             &self.layout,
+            &server_root,
         ))
     }
 
@@ -1481,7 +1598,13 @@ impl Larasan {
             .component_exe("apache", "conf/httpd.conf")
             .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
-        let patched = vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout);
+        // ServerRoot harus folder versi Apache: path relatif di httpd.conf
+        // (modules/, conf/extra/, htdocs/) dihitung dari situ.
+        let server_root = self
+            .active_dir("apache")
+            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
+        let patched =
+            vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout, &server_root);
         crate::paths::write_atomic(&target, patched.as_bytes())?;
         Ok(target)
     }
@@ -2641,6 +2764,129 @@ mod tests {
             "tidak ada berkas sementara"
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn init_mariadb_tidak_memberi_basedir_ke_mysql_install_db() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vdir = engine.layout().component_version_dir("mariadb", "11.4.14");
+        std::fs::create_dir_all(vdir.join("bin")).expect("bin");
+        // Klien tiruan: mencatat argumennya ke berkas di sebelah dirinya.
+        let installer = vdir.join("bin").join("mysql_install_db.exe");
+        std::fs::write(
+            &installer,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit 0\n",
+        )
+        .expect("tulis installer");
+        std::fs::set_permissions(&installer, std::fs::Permissions::from_mode(0o755))
+            .expect("izin eksekusi");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.14".to_string()];
+            component.active = Some("11.4.14".to_string());
+        }
+
+        // Sisa percobaan yang gagal: folder data ada tanpa tabel sistem.
+        let data = engine.layout().data().join("mysql");
+        std::fs::create_dir_all(&data).expect("datadir");
+        std::fs::write(data.join("sisa.txt"), "x").expect("sisa");
+
+        engine
+            .ensure_database_initialised("mysql")
+            .expect("init harus berhasil");
+
+        let args = std::fs::read_to_string(installer.with_extension("exe.args")).expect("args");
+        assert!(
+            args.contains("--datadir="),
+            "installer harus menerima datadir: {args}"
+        );
+        assert!(
+            !args.contains("--basedir"),
+            "mysql_install_db.exe tidak menerima --basedir: {args}"
+        );
+        assert!(
+            data.join(".larasan-init-ok").is_file(),
+            "penanda harus ditulis setelah init berhasil"
+        );
+        assert!(
+            !data.join("sisa.txt").exists(),
+            "sisa percobaan gagal harus dibersihkan sebelum init"
+        );
+    }
+
+    #[test]
+    fn datadir_mariadb_yang_sudah_punya_tabel_sistem_tidak_diinisialisasi_ulang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Komponen MariaDB harus terdaftar, kalau tidak init dilewati lebih
+        // awal dan logika penanda tidak pernah dijalankan.
+        let vdir = engine.layout().component_version_dir("mariadb", "11.4.14");
+        std::fs::create_dir_all(vdir.join("bin")).expect("bin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.14".to_string()];
+            component.active = Some("11.4.14".to_string());
+        }
+        let data = engine.layout().data().join("mysql");
+        std::fs::create_dir_all(data.join("mysql")).expect("tabel sistem");
+        engine
+            .ensure_database_initialised("mysql")
+            .expect("datadir siap bukan galat");
+        assert!(
+            data.join(".larasan-init-ok").is_file(),
+            "datadir lama dianggap selesai dan penandanya ditulis"
+        );
+    }
+
+    #[test]
+    fn port_yang_dipakai_dipindahkan_dan_port_kosong_dibiarkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Port yang benar-benar dipegang proses lain.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let sibuk = listener.local_addr().expect("alamat").port();
+        // Port kosong untuk MySQL.
+        let kosong = {
+            let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("probe");
+            let port = probe.local_addr().expect("alamat").port();
+            drop(probe);
+            port
+        };
+        let mut settings = engine.settings();
+        settings.http_port = sibuk;
+        settings.mysql_port = kosong;
+        engine.apply_settings(settings).expect("simpan pengaturan");
+
+        let catatan = engine.choose_free_ports().expect("pilih port");
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains(&format!("{sibuk}"))),
+            "port yang dipakai harus dilaporkan: {catatan:?}"
+        );
+        let sesudah = engine.settings();
+        assert_ne!(sesudah.http_port, sibuk, "port sibuk harus dipindahkan");
+        assert!(
+            crate::ports::is_free(sesudah.http_port),
+            "port baru harus bebas"
+        );
+        assert_eq!(
+            sesudah.mysql_port, kosong,
+            "port yang kosong tidak boleh diubah"
+        );
+        drop(listener);
+    }
+
     #[test]
     fn daftar_backup_menyaring_berkas_hilang_dan_manifest_rusak() {
         let dir = crate::testutil::tempdir_aman();

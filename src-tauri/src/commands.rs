@@ -79,6 +79,13 @@ pub async fn restart_service(id: String, state: State<'_, AppState>) -> Result<S
     })
 }
 
+/// Memilih ulang port web server dan database kalau port yang dikonfigurasi
+/// sedang dipakai program lain. Port yang kosong tidak diubah.
+#[tauri::command]
+pub async fn choose_free_ports(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.with(|core| core.choose_free_ports().map_err(error_text))
+}
+
 #[tauri::command]
 pub async fn sync_sites(state: State<'_, AppState>) -> Result<SyncReport, String> {
     state.with(|core| core.sync_sites().map_err(error_text))

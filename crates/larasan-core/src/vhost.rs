@@ -387,8 +387,21 @@ pub fn write_vhosts(
 
 /// Menyesuaikan httpd.conf bawaan paket Apache agar memakai folder portable
 /// Larasan. Hanya baris yang relevan yang diubah.
-pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> String {
-    let server_root = layout.config_path(layout.root());
+/// Menyesuaikan `httpd.conf` bawaan paket Apache Lounge.
+///
+/// `server_root` adalah folder versi Apache (folder yang berisi `bin/`,
+/// `conf/`, `modules/`, dan `htdocs/`). Path relatif di httpd.conf — termasuk
+/// `LoadModule headers_module modules/mod_headers.so` dan
+/// `Include conf/extra/proxy-html.conf` — dihitung dari ServerRoot, jadi
+/// mengarahkannya ke folder aplikasi membuat Apache berhenti sebelum membuka
+/// port: modul dan berkas include tidak ditemukan.
+pub fn patch_httpd_conf(
+    text: &str,
+    settings: &Settings,
+    layout: &Layout,
+    server_root: &Path,
+) -> String {
+    let server_root = layout.config_path(server_root);
     let www = layout.config_path(&layout.www());
     let vhosts = layout.config_path(&layout.vhost_dir().join("apache-*.conf"));
     let logs = layout.config_path(&layout.logs());
@@ -409,8 +422,21 @@ pub fn patch_httpd_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
             }
             continue;
         }
+        // Paket Apache Lounge memakai `Define SRVROOT "C:/Apache24"` lalu
+        // `ServerRoot "${SRVROOT}"`. Keduanya harus menunjuk folder versi
+        // Apache, kalau tidak path relatif di bawah ini menunjuk tempat lain.
+        if trimmed.starts_with("Define SRVROOT") {
+            lines.push(format!("Define SRVROOT \"{server_root}\""));
+            continue;
+        }
         if trimmed.starts_with("ServerRoot ") {
             lines.push(format!("ServerRoot \"{server_root}\""));
+            continue;
+        }
+        // Blok <Directory> bawaan menunjuk htdocs milik Apache. DocumentRoot
+        // diarahkan ke www, jadi blok aksesnya ikut diarahkan ke sana.
+        if trimmed.starts_with("<Directory") && trimmed.contains("${SRVROOT}/htdocs") {
+            lines.push(format!("<Directory \"{www}\">"));
             continue;
         }
         if trimmed.starts_with("DocumentRoot ") {
@@ -684,7 +710,12 @@ mod tests {
         let layout = layout_for(dir.path());
         let settings = Settings::default();
         let sample = "ServerRoot \"C:/Apache24\"\nListen 80\n#LoadModule rewrite_module modules/mod_rewrite.so\nDocumentRoot \"C:/Apache24/htdocs\"\n";
-        let patched = patch_httpd_conf(sample, &settings, &layout);
+        let patched = patch_httpd_conf(
+            sample,
+            &settings,
+            &layout,
+            Path::new("C:/larasan/bin/apache/2.4.72"),
+        );
 
         assert!(patched.contains("Listen 127.0.0.1:80"));
         // Dua baris Listen memang benar (HTTP dan HTTPS), tetapi port yang
@@ -750,6 +781,45 @@ mod tests {
     }
 
     #[test]
+    fn httpd_conf_memakai_folder_apache_sebagai_server_root() {
+        // Bentuk asli paket Apache Lounge: Define SRVROOT, ServerRoot memakai
+        // variabel itu, LoadModule dan Include memakai path relatif.
+        let sample = "Define SRVROOT \"C:/Apache24\"\nServerRoot \"${SRVROOT}\"\nListen 80\nDocumentRoot \"${SRVROOT}/htdocs\"\n<Directory \"${SRVROOT}/htdocs\">\n    Require all granted\n</Directory>\nLoadModule headers_module modules/mod_headers.so\nInclude conf/extra/proxy-html.conf\n";
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let apache = layout.component_version_dir("apache", "2.4.72");
+        let conf = patch_httpd_conf(sample, &Settings::default(), &layout, &apache);
+        let apache_conf = layout.config_path(&apache);
+        assert!(
+            conf.contains(&format!("Define SRVROOT \"{apache_conf}\"")),
+            "Define SRVROOT harus menunjuk folder Apache: {conf}"
+        );
+        assert!(
+            conf.contains(&format!("ServerRoot \"{apache_conf}\"")),
+            "ServerRoot harus menunjuk folder Apache: {conf}"
+        );
+        assert!(
+            conf.contains(&format!(
+                "DocumentRoot \"{}\"",
+                layout.config_path(&layout.www())
+            )),
+            "DocumentRoot tetap ke www: {conf}"
+        );
+        assert!(
+            conf.contains(&format!(
+                "<Directory \"{}\"",
+                layout.config_path(&layout.www())
+            )),
+            "blok Directory ikut ke www: {conf}"
+        );
+        assert!(
+            !conf.contains("C:/Apache24"),
+            "tidak boleh ada sisa path bawaan paket: {conf}"
+        );
+    }
+
+    #[test]
     fn port_berubah_menandai_berubah_dan_isi_berkas_diperbarui() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
@@ -786,7 +856,12 @@ mod tests {
         };
         let sample =
             "ServerRoot \"C:/Apache24\"\n#LoadModule ssl_module modules/mod_ssl.so\nListen 80\n";
-        let conf = patch_httpd_conf(sample, &settings, &layout);
+        let conf = patch_httpd_conf(
+            sample,
+            &settings,
+            &layout,
+            Path::new("C:/larasan/bin/apache/2.4.72"),
+        );
         assert!(
             conf.contains("Listen 127.0.0.1:443"),
             "port HTTPS harus didengarkan, isinya: {conf}"
