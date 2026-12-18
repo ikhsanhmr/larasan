@@ -191,4 +191,8 @@ layar galat: tombol Try again bisa dipakai lagi setelah gagal
 layar galat: pemulihan yang ditolak backend menampilkan alasannya
 layar galat: pemulihan menyebut berkas state lama yang dipindahkan
 composer: folder log yang tidak bisa dibuka menampilkan alasannya
+menu: ada item Quit yang menjalankan aksi tutup jendela
+log: panel Log punya tombol Open logs folder yang membuka folder logs
+composer: catatan yang gagal ditulis tidak menunjuk berkas log
+database: galat backup tampil sebagai kalimat dari backend apa adanya
 penutup: seluruh pemeriksaan dijalankan sampai akhir

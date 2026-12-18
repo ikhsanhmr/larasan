@@ -1745,6 +1745,114 @@ const openPath = async (doc, labels) => {
     plainDoc.querySelectorAll("#service-list .svc-detail").length + " baris keterangan");
   plainFrame.remove();
 
+  // Menu harus punya jalan keluar aplikasi. Aplikasi Windows tanpa Quit di
+  // menunya terasa janggal, dan pengguna mencari jalan keluar di sana.
+  document.getElementById("menu-button").click();
+  await wait(250);
+  const quitItem = [...document.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Quit Larasan",
+  );
+  const closeBefore = window.__CALLS__.filter((call) => call.cmd === "window_action").length;
+  if (quitItem) {
+    quitItem.click();
+  }
+  await wait(250);
+  const closeCall = window.__CALLS__.filter((call) => call.cmd === "window_action").pop();
+  ok("menu: ada item Quit yang menjalankan aksi tutup jendela",
+    !!quitItem && !!closeCall && closeCall.args.action === "close" &&
+      window.__CALLS__.filter((call) => call.cmd === "window_action").length === closeBefore + 1,
+    quitItem ? "Quit Larasan -> " + JSON.stringify(closeCall && closeCall.args) : "tidak ada item Quit");
+
+  // Panel Log harus punya jalan ke folder log, bukan hanya kartu Composer.
+  document.getElementById("menu-button").click();
+  await wait(200);
+  const toolsNode = [...document.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Tools",
+  );
+  if (toolsNode) {
+    toolsNode.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  }
+  await wait(200);
+  const logNode = [...document.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Log",
+  );
+  if (logNode) {
+    logNode.click();
+  }
+  await wait(500);
+  const openLogsButton = [...document.querySelectorAll("#panel-body .panel-actions button")].find(
+    (node) => node.textContent === "Open logs folder",
+  );
+  const logsBefore = window.__CALLS__.filter((call) => call.cmd === "open_path").length;
+  if (openLogsButton) {
+    openLogsButton.click();
+    await wait(250);
+  }
+  const logsFolderCall = window.__CALLS__.filter((call) => call.cmd === "open_path").pop();
+  ok("log: panel Log punya tombol Open logs folder yang membuka folder logs",
+    !!openLogsButton && !!logsFolderCall && logsFolderCall.args.kind === "logs" &&
+      window.__CALLS__.filter((call) => call.cmd === "open_path").length === logsBefore + 1,
+    openLogsButton ? JSON.stringify(logsFolderCall && logsFolderCall.args) : "tidak ada tombol");
+
+  // Catatan skrip Composer yang gagal ditulis tidak boleh menunjuk berkas log:
+  // kalimatnya menyebut sebabnya sendiri.
+  const noteFrame = await frame("composernote=0");
+  const noteDoc = noteFrame.contentWindow.document;
+  const noteName = noteDoc.querySelector("#site-list .site-name");
+  if (noteName) {
+    noteName.click();
+    await wait(600);
+  }
+  const noteInstall = [...noteDoc.querySelectorAll("#panel-body .composer-actions button")].find(
+    (node) => node.textContent === "Composer install",
+  );
+  if (noteInstall) {
+    noteInstall.click();
+    await wait(600);
+  }
+  const noteStatus = noteDoc.querySelector("#panel-body .composer-status");
+  ok("composer: catatan yang gagal ditulis tidak menunjuk berkas log",
+    !!noteStatus && noteStatus.textContent.includes("could not be written to the log") &&
+      !noteStatus.textContent.includes("the log says why"),
+    noteStatus ? noteStatus.textContent.slice(0, 120) : "tidak ada status");
+  noteFrame.remove();
+
+  // Galat backup: kalimat dari backend ditampilkan apa adanya, bukan dipotong
+  // atau dibungkus ulang oleh UI.
+  const backupFrame = await frame("backupfail=1");
+  const backupDoc = backupFrame.contentWindow.document;
+  backupDoc.getElementById("menu-button").click();
+  await wait(200);
+  const backupTools = [...backupDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Tools",
+  );
+  if (backupTools) {
+    backupTools.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  }
+  await wait(200);
+  const backupDb = [...backupDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Database...",
+  );
+  if (backupDb) {
+    backupDb.click();
+    await wait(600);
+  }
+  const dbBackupButton = [...backupDoc.querySelectorAll("#panel-body button")].find(
+    (node) => node.textContent === "Back up now",
+  );
+  if (dbBackupButton) {
+    dbBackupButton.click();
+    await wait(700);
+  }
+  const backupBanner = backupDoc.getElementById("banner-text").textContent;
+  ok("database: galat backup tampil sebagai kalimat dari backend apa adanya",
+    backupBanner.includes("Backup of database larasan failed") &&
+      backupBanner.includes("could not read the database") &&
+      backupBanner.includes("backup.log") &&
+      !backupBanner.includes("Got error"),
+    backupBanner.slice(0, 120));
+  backupFrame.remove();
+
   // Pemeriksaan penutup: selalu yang terakhir. Kalau proses berhenti di
   // tengah, pemeriksaan ini tidak terdaftar dan jumlah hasil tidak lagi sama
   // dengan patokan, jadi pemotongan tidak bisa lolos sebagai hasil yang lebih

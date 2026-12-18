@@ -136,6 +136,10 @@ type ComposerReport = {
   success: boolean;
   exit_code: number | null;
   log_path: string;
+  // Apakah catatan "skrip proyek dilewati" benar-benar tertulis di log.
+  // Backend lama belum mengirimnya; field yang tidak ada diperlakukan seperti
+  // tertulis, supaya kalimat lamanya tetap dipakai.
+  note_written?: boolean;
 };
 
 // Satu proses dari Procfile sebuah situs, apa adanya dari list_site_services.
@@ -224,6 +228,7 @@ const ICONS: Record<string, string> = {
   m_restart: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>',
   m_help: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7"/><path d="M12 17h.01"/></svg>',
   warn: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17h.01"/></svg>',
+  m_quit: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4v8"/><path d="M7.5 7a7 7 0 1 0 9 0"/></svg>',
   m_prefs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
 };
 
@@ -784,7 +789,18 @@ function openLog(serviceId?: string): void {
     autoWrap.className = "ext-row";
     autoWrap.appendChild(auto);
     autoWrap.appendChild(document.createTextNode("Auto refresh"));
-    tools.append(select, refreshButton, autoWrap);
+    // Folder log bisa dibuka dari sini juga: berkas yang tidak sedang dibaca
+    // panel ini (mis. logs/backup.log saat backup gagal) ada di folder yang
+    // sama. Perintahnya sama dengan tombol di kartu Composer.
+    const openLogsFolder = actionButton("Open logs folder", () => {
+      // call() sudah menampilkan alasan penolakan di banner; catch ini hanya
+      // meredam rejection supaya tidak muncul sebagai galat tak tertangani.
+      void call("open_path", { kind: "logs" }).catch(() => {
+        /* call() already showed the reason in the banner */
+      });
+    });
+    openLogsFolder.title = "Open the folder that holds the service logs";
+    tools.append(select, refreshButton, autoWrap, openLogsFolder);
     body.appendChild(tools);
 
     // Galat ditampilkan di luar <pre>, supaya teks log tidak tercampur pesan.
@@ -1997,7 +2013,13 @@ function openSiteDetail(name: string): void {
             // Composer dijalankan dengan --no-scripts, jadi skrip proyek tidak
             // ikut berjalan. Tanpa kalimat ini pengguna mengira semuanya sudah
             // dijalankan, padahal sebagian dilewati.
-            const skrip = "Project scripts (post-install-cmd, post-update-cmd) were skipped; the log says why (the note at the start of this run).";
+            // Kalau catatannya gagal ditulis ke log, kalimat ini tidak boleh
+            // menunjuk log: tidak ada catatan di sana. Alasannya disebut di
+            // sini, bukan dihilangkan.
+            const skrip =
+              report.note_written === false
+                ? "Project scripts (post-install-cmd, post-update-cmd) were skipped because Larasan runs as Administrator. The note about it could not be written to the log, so this message is the explanation."
+                : "Project scripts (post-install-cmd, post-update-cmd) were skipped; the log says why (the note at the start of this run).";
             composerStatus.textContent = `Composer ${report.action} finished. ${skrip} ${where}`;
             banner(`Composer ${report.action} finished for ${site.name}. ${skrip} ${where}`, "success", report.log_path);
           } else {
@@ -3222,6 +3244,15 @@ function menuNodes(): MenuNode[] {
         },
     { separator: true, label: "" },
     { label: "Preferences...", icon: "m_prefs", action: openSettings },
+    { separator: true, label: "" },
+    // Aplikasi Windows tanpa Quit di menunya terasa janggal: pengguna mencari
+    // jalan keluar di menu, bukan hanya di tombol tutup jendela. Aksinya sama
+    // dengan tombol itu, perintah yang sudah ada.
+    {
+      label: "Quit Larasan",
+      icon: "m_quit",
+      action: () => void invoke("window_action", { action: "close" }),
+    },
   ];
 }
 
