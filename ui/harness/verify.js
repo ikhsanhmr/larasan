@@ -1317,6 +1317,24 @@ const openPath = async (doc, labels) => {
     "nama " + pnlNama + ", fokus " + pnlFokus + ", tertutup " + pnlTertutup);
   pnlFrame.remove();
 
+  // Popover pembaruan: peringatan "aplikasi akan ditutup" harus terlihat tanpa
+  // interaksi, bukan hanya di tooltip tombol.
+  const upFrame = await frame("");
+  const upDoc = upFrame.contentWindow.document;
+  const upBtn = upDoc.getElementById("update-button") || upDoc.getElementById("btn-update");
+  let upCatatan = null;
+  if (upBtn) {
+    upBtn.click();
+    await wait(300);
+    upCatatan = upDoc.getElementById("update-note");
+  }
+  const upTeks = upCatatan ? (upCatatan.textContent || "").trim() : "";
+  const upTerlihat = !!upCatatan && !upCatatan.hidden && upCatatan.getBoundingClientRect().height > 0;
+  ok("pembaruan: peringatan aplikasi akan ditutup terlihat tanpa interaksi",
+    upTerlihat && /closes Larasan/i.test(upTeks),
+    upCatatan ? "terlihat " + upTerlihat + ", teks " + upTeks.slice(0, 60) : "tidak ada #update-note");
+  upFrame.remove();
+
   const merekFrame = await frame("nosites=1");
   const merekDoc = merekFrame.contentWindow.document;
   const merekLogo = merekDoc.querySelector(".first-logo");

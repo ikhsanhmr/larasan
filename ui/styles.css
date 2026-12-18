@@ -882,6 +882,10 @@ progress {
   cursor: pointer;
 }
 .update-status { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: var(--fg); }
+/* Peringatan yang harus terlihat tanpa interaksi apa pun: memasang pembaruan
+   menutup jendela Larasan, jadi pekerjaan yang belum disimpan bisa hilang.
+   Tooltip tombol saja tidak cukup karena pengguna tidak melayang di atasnya. */
+.update-note { margin: 0 0 8px; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 .update-bar { width: 100%; height: 8px; accent-color: var(--accent); margin-bottom: 8px; }
 .update-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 
