@@ -138,6 +138,22 @@ pub fn jalankan(
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    // Log ini memuat keluaran Composer apa adanya, termasuk URL repositori
+    // yang bisa memuat kredensial inline (https://user:token@repo). Izinnya
+    // dibatasi seperti berkas sandi saat berkas pertama kali dibuat.
+    if !log_path.exists() {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map_err(|err| Error::io(&log_path, err))?;
+        crate::secret::restrict_acl(&log_path).map_err(|err| {
+            Error::process(format!(
+                "the Composer log {} could not be restricted to this user: {err}",
+                log_path.display()
+            ))
+        })?;
+    }
     // Dicatat sebelum perintah berjalan, bukan sesudah: pengguna yang
     // mengandalkan skrip di composer.json harus tahu skripnya tidak
     // dijalankan, dan tahu alasannya.
@@ -399,6 +415,32 @@ mod tests {
         assert!(
             log.contains("not executed"),
             "catatan harus menyebut skrip tidak dijalankan: {log}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_composer_hanya_bisa_dibaca_pemiliknya() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir_aman();
+        let layout = siapkan(dir.path());
+        let php = pasang_php(&layout);
+        pasang_composer(&layout);
+        std::fs::write(&php, "#!/bin/sh\nexit 0\n").expect("skrip");
+        std::fs::set_permissions(&php, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        let situs = situs_dengan_composer_json(dir.path());
+
+        jalankan(&layout, "blog", &situs, Aksi::Install, None).expect("berhasil");
+        let log_path = layout.logs().join("blog.log");
+        let mode = std::fs::metadata(&log_path)
+            .expect("log")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "log Composer hanya boleh dibaca pemiliknya, mode: {mode:o}"
         );
     }
 

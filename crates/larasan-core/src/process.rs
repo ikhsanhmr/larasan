@@ -375,11 +375,19 @@ impl ServiceManager {
             let _ = std::fs::remove_file(&rotated);
             let _ = std::fs::rename(&path, &rotated);
         }
-        OpenOptions::new()
+        // Log service memuat keluaran proses luar apa adanya (Apache, PHP,
+        // proses Procfile situs), dan keluaran itu bisa memuat apa saja.
+        // Izinnya dibatasi seperti berkas sandi saat berkas dibuat.
+        let baru = !path.exists();
+        let berkas = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-            .map_err(|e| Error::io(&path, e))
+            .map_err(|e| Error::io(&path, e))?;
+        if baru {
+            crate::secret::restrict_acl(&path)?;
+        }
+        Ok(berkas)
     }
 
     pub fn start(&mut self, id: &str) -> Result<ServiceStatus> {
@@ -870,6 +878,30 @@ mod tests {
             // Di Linux PATHEXT bukan aturan sistem, jadi nama dicari apa adanya.
             assert!(ketemu.is_none());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_service_hanya_bisa_dibaca_pemiliknya() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(sleeper("uji", &layout));
+        manager.start("uji").expect("start");
+        manager.stop_all();
+        let log_path = layout.logs().join("uji.log");
+        let mode = std::fs::metadata(&log_path)
+            .expect("log")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "log service hanya boleh dibaca pemiliknya, mode: {mode:o}"
+        );
     }
 
     #[cfg(unix)]
