@@ -378,5 +378,5 @@ jobs:
             f="${f%$'\r'}"
             [ -z "$f" ] && continue
             echo "unggah: $f"
-            gh release upload "${{ github.ref_name }}" "dist/$f" --clobber
+            gh release upload "${{ github.ref_name }}" "dist/$f" --clobber --repo "${{ github.repository }}"
           done < /tmp/assets.txt

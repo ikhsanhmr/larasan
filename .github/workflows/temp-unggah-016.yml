@@ -1,0 +1,32 @@
+name: Unggah aset v0.1.6 (sementara)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  unggah:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: larasan-windows-x64
+          path: dist
+          run-id: 50345079070
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Unggah aset ke rilis v0.1.6
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          tr -d '\r' < dist/ASSETS.txt > /tmp/assets.txt
+          echo "Daftar aset:"; cat /tmp/assets.txt
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            echo "unggah: $f"
+            gh release upload v0.1.6 "dist/$f" --clobber --repo "${{ github.repository }}"
+          done < /tmp/assets.txt
