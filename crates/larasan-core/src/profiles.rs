@@ -68,21 +68,21 @@ pub fn default_profiles() -> Vec<Profile> {
         .with_php(DEFAULT_PHP_BRANCH),
         Profile::new(
             "Web modern",
-            "Nginx, PHP, PostgreSQL",
-            vec!["nginx".into(), "php".into(), "postgres".into()],
+            "Nginx, PHP",
+            vec!["nginx".into(), "php".into()],
         )
         .with_web_server("nginx")
         .with_php(DEFAULT_PHP_BRANCH),
         Profile::new(
             "Node",
-            "Nginx sebagai proxy, Node.js, PostgreSQL",
-            vec!["nginx".into(), "node".into(), "postgres".into()],
+            "Nginx sebagai proxy, Node.js",
+            vec!["nginx".into(), "node".into()],
         )
         .with_web_server("nginx"),
         Profile::new(
             "Python",
-            "Nginx sebagai proxy, Python, PostgreSQL",
-            vec!["nginx".into(), "python".into(), "postgres".into()],
+            "Nginx sebagai proxy, Python",
+            vec!["nginx".into(), "python".into()],
         )
         .with_web_server("nginx"),
         Profile::new("Minimal", "MySQL saja", vec!["mysql".into()]),
@@ -261,7 +261,7 @@ mod temuan_review {
         assert_eq!(plan.web_server.as_deref(), Some("nginx"));
         assert_eq!(plan.php_version.as_deref(), Some(DEFAULT_PHP_BRANCH));
         assert_eq!(plan.services.first().map(String::as_str), Some("nginx"));
-        assert_eq!(plan.services.len(), 3, "service tidak boleh dobel");
+        assert_eq!(plan.services.len(), 2, "service tidak boleh dobel");
     }
 
     #[test]

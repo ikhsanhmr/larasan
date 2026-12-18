@@ -210,8 +210,27 @@ const openPath = async (doc, labels) => {
   const themeSave = window.__CALLS__.filter((c) => c.cmd === "save_settings").pop();
   ok("ganti tema mengirim pengaturan lengkap", themeSave && themeSave.args.settings.theme === "dark" && themeSave.args.settings.http_port === 80, JSON.stringify(themeSave && { http_port: themeSave.args.settings.http_port, theme: themeSave.args.settings.theme }));
   ok("tema gelap terpasang", document.documentElement.dataset.theme === "dark");
+
+  // Sisa PostgreSQL: tombol manual di Preferences memakai perintah yang sama
+  // dengan pembersihan otomatis saat aplikasi dibuka.
+  const sisa = [...document.querySelectorAll("#panel-body .link-btn")]
+    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+  ok("Preferences: tombol Bersihkan sisa PostgreSQL ada", !!sisa);
+  if (sisa) {
+    sisa.click();
+    await wait(450);
+    const sisaCall = window.__CALLS__.filter((c) => c.cmd === "clean_postgres_remnants").pop();
+    const sisaStatus = [...document.querySelectorAll("#panel-body .setup-state")]
+      .map((node) => node.textContent).join(" | ");
+    ok("Preferences: pembersihan memanggil clean_postgres_remnants dan hasilnya tampil",
+      !!sisaCall && sisaStatus.includes("sisa PostgreSQL dihapus"), sisaStatus);
+    const sisaBanner = document.getElementById("banner").textContent;
+    ok("Preferences: banner menyebut sisa PostgreSQL dihapus",
+      sisaBanner.includes("sisa PostgreSQL dihapus"), sisaBanner);
+  }
   document.getElementById("panel-close").click();
   await wait(150);
+
 
   document.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 1000, clientY: 690 }));
   await wait(200);
@@ -337,7 +356,8 @@ const openPath = async (doc, labels) => {
   await wait(450);
   const dbSelect = document.querySelector("#panel-body select");
   ok("Database: daftar backup dari manifest tampil",
-    !!dbSelect && dbSelect.options.length === 2,
+    !!dbSelect && dbSelect.options.length === 1 &&
+      dbSelect.options[0]?.value === "mysql-blog-1700000100.sql",
     dbSelect ? [...dbSelect.options].map((option) => option.value).join(",") : "tidak ada select");
   const dbTarget = document.querySelector("#panel-body .setup-state")?.textContent ?? "";
   ok("Database: nama database tujuan ditampilkan", dbTarget === "target database: blog (MariaDB)", dbTarget);
@@ -408,6 +428,37 @@ const openPath = async (doc, labels) => {
   ok("Database: manifest kosong menyebut cara membuat backup",
     emptyText.includes("There are no backups in data/backups yet") && !emptyButton, emptyText.slice(0, 160));
   emptyFrame.remove();
+
+  const noneFrame = await frame("cleannone=1");
+  const noneDoc = noneFrame.contentWindow.document;
+  noneDoc.getElementById("btn-preferences").click();
+  await wait(320);
+  const noneButton = [...noneDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+  if (noneButton) {
+    noneButton.click();
+    await wait(450);
+  }
+  const noneStatus = [...noneDoc.querySelectorAll("#panel-body .setup-state")]
+    .map((node) => node.textContent).join(" | ");
+  ok("Preferences: tanpa sisa, pesannya jelas",
+    noneStatus.includes("Tidak ada sisa PostgreSQL"), noneStatus);
+  noneFrame.remove();
+
+  const failFrame = await frame("cleanfail=1");
+  const failDoc = failFrame.contentWindow.document;
+  failDoc.getElementById("btn-preferences").click();
+  await wait(320);
+  const failButton = [...failDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((button) => button.textContent === "Bersihkan sisa PostgreSQL");
+  if (failButton) {
+    failButton.click();
+    await wait(450);
+  }
+  const failText = failDoc.getElementById("banner").textContent;
+  ok("Preferences: pembersihan yang gagal ditampilkan apa adanya",
+    failText.includes("access is denied"), failText);
+  failFrame.remove();
 
   // ---- B-38: menu profil
   document.body.click();

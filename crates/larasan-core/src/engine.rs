@@ -142,6 +142,13 @@ impl Larasan {
         if elevated {
             periksa_folder_aman(&layout, &mut state.load_notes)?;
         }
+        // Sisa PostgreSQL dari versi sebelumnya dibersihkan sekali, setelah
+        // penjaga di atas meloloskan folder ini: aplikasi yang menolak dibuka
+        // tidak boleh menghapus apa pun lebih dulu. Hasilnya ikut tampil di
+        // banner supaya pengguna bisa memastikan folder lamanya hilang.
+        if let Some(laporan) = crate::cleanup::bersihkan_sekali(&layout) {
+            state.load_notes.push(laporan.message.clone());
+        }
         let hosts_path = state
             .settings
             .hosts_path
@@ -332,34 +339,6 @@ impl Larasan {
             None => notes.push("MariaDB is not installed".to_string()),
         }
 
-        match self.component_exe("postgres", "bin/postgres.exe") {
-            Some(exe) => {
-                specs.push(
-                    ServiceSpec::new("postgres", "PostgreSQL", exe, self.layout.root())
-                        .arg("-D")
-                        .arg(
-                            self.layout
-                                .data()
-                                .join("postgres")
-                                .to_string_lossy()
-                                .to_string(),
-                        )
-                        .arg("-p")
-                        .arg(settings.postgres_port.to_string())
-                        // listen_addresses hanya ditulis saat init, jadi
-                        // datadir lama tidak pernah mendapatkannya. Argumen
-                        // ini menutup koneksi dari luar mesin apa pun isi
-                        // postgresql.conf.
-                        .arg("-h")
-                        .arg("127.0.0.1")
-                        .port(settings.postgres_port)
-                        .ready_port(settings.postgres_port, 120)
-                        .patient(),
-                );
-            }
-            None => notes.push("PostgreSQL is not installed".to_string()),
-        }
-
         for entry in self.custom_services() {
             specs.push(entry);
         }
@@ -436,10 +415,9 @@ impl Larasan {
     }
 
     pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
-        // B-23: datadir database harus diinisialisasi lebih dulu. Tanpa ini
-        // mysqld berhenti dengan "Table 'mysql.plugin' doesn't exist" dan
-        // PostgreSQL dengan "could not access directory data/postgres", jadi
-        // pada instalasi baru kedua service tidak pernah menyala.
+        // B-23: datadir MariaDB harus diinisialisasi lebih dulu. Tanpa ini
+        // mysqld berhenti dengan "Table 'mysql.plugin' doesn't exist", jadi
+        // pada instalasi baru service database tidak pernah menyala.
         let catatan_port = self.pastikan_port_bebas(id);
         self.ensure_database_initialised(id)?;
         let mut status = self.manager.start(id)?;
@@ -466,38 +444,19 @@ impl Larasan {
     /// Mengembalikan `None` untuk service yang bukan database. Galatnya tidak
     /// mematikan service yang sudah jalan; pemanggil menampilkannya apa adanya.
     fn prepare_database_access(&mut self, id: &str) -> Option<Result<String>> {
-        let (engine, port, component) = match id {
-            "mysql" => ("mysql", self.state.settings.mysql_port, "mariadb"),
-            "postgres" => ("postgres", self.state.settings.postgres_port, "postgres"),
-            _ => return None,
-        };
-        let base = self.active_dir(component)?;
-        let mut catatan: Vec<String> = Vec::new();
-        if engine == "postgres" {
-            // Data directory dari versi lama masih memakai `trust` untuk
-            // koneksi host: siapa pun di mesin ini bisa masuk sebagai
-            // superuser. Berkasnya diperbaiki setiap kali service dinyalakan;
-            // fungsi itu tidak melakukan apa pun kalau sudah benar.
-            let data = self.layout.data().join("postgres");
-            match dbinit::harden_postgres(&self.layout, &base, port, &data) {
-                Ok(Some(note)) => catatan.push(note),
-                Ok(None) => {}
-                // Gagal memperbaiki bukan alasan menyembunyikan keadaan: service
-                // tetap jalan, tetapi koneksi tanpa kata sandi masih terbuka.
-                Err(err) => catatan.push(format!("pg_hba.conf could not be tightened: {err}")),
-            }
+        if id != "mysql" {
+            return None;
         }
-        Some(
-            dbinit::ensure(&self.layout, engine, &base, port).map(|access| {
-                catatan.push(format!(
-                    "database {} and user {} are ready, the password is in {}",
-                    access.database,
-                    access.user,
-                    access.password_path.display()
-                ));
-                catatan.join("; ")
-            }),
-        )
+        let port = self.state.settings.mysql_port;
+        let base = self.active_dir("mariadb")?;
+        Some(dbinit::ensure(&self.layout, &base, port).map(|access| {
+            format!(
+                "database {} and user {} are ready, the password is in {}",
+                access.database,
+                access.user,
+                access.password_path.display()
+            )
+        }))
     }
 
     /// Mencari port bebas mulai dari `mulai`, melewati port yang sudah dipakai
@@ -549,7 +508,6 @@ impl Larasan {
             settings.http_port,
             settings.https_port,
             settings.mysql_port,
-            settings.postgres_port,
             settings.php_fastcgi_port,
         ];
         let baru = Self::cari_port_bebas(port.saturating_add(1), &hindari)?;
@@ -650,7 +608,6 @@ impl Larasan {
     pub fn ensure_database_initialised(&mut self, id: &str) -> Result<()> {
         match id {
             "mysql" => self.init_mariadb(),
-            "postgres" => self.init_postgres(),
             _ => Ok(()),
         }
     }
@@ -736,89 +693,6 @@ impl Larasan {
                     String::new()
                 }
             )));
-        }
-        std::fs::write(&marker, "ok\n").map_err(|e| Error::io(&marker, e))?;
-        Ok(())
-    }
-
-    fn init_postgres(&mut self) -> Result<()> {
-        let Some(base) = self.active_dir("postgres") else {
-            return Ok(());
-        };
-        let data = self.layout.data().join("postgres");
-        let marker = data.join(".larasan-init-ok");
-        if marker.is_file() && data.join("PG_VERSION").is_file() {
-            return Ok(());
-        }
-        let fresh = !data.exists();
-        std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
-
-        let initdb = base.join("bin").join("initdb.exe");
-        if !initdb.exists() {
-            return Ok(());
-        }
-        // L2: jangan pakai --auth=trust untuk koneksi host. Kata sandi superuser
-        // dibuat acak, disimpan di data/secrets dengan izin ketat, dan dipakai
-        // initdb lewat --pwfile. Koneksi lokal (unix socket) tetap trust.
-        let secret = self.layout.secrets().join("postgres-password.txt");
-        std::fs::create_dir_all(self.layout.secrets())
-            .map_err(|e| Error::io(self.layout.secrets(), e))?;
-        let password = match crate::secret::read(&secret) {
-            Some(existing) => existing,
-            None => {
-                let generated = crate::secret::generate_password()?;
-                // Berkas rahasia ditulis dengan izin ketat lebih dulu; kalau
-                // izin itu gagal dipasang, init dibatalkan daripada menyimpan
-                // kata sandi superuser tanpa proteksi.
-                crate::secret::write(&secret, &format!("{generated}\n")).map_err(|err| {
-                    Error::process(format!(
-                        "the PostgreSQL superuser password could not be stored safely, so the data directory was not initialised: {err}"
-                    ))
-                })?;
-                generated
-            }
-        };
-        // Penjaga: berkas kata sandi dihapus di semua jalur keluar, termasuk
-        // kalau initdb gagal dijalankan.
-        let pwfile = crate::secret::TempFile::new(self.layout.tmp().join("postgres-pw.txt"));
-        crate::secret::write(pwfile.path(), &format!("{password}\n"))?;
-
-        let mut command = std::process::Command::new(&initdb);
-        command
-            .arg("-D")
-            .arg(&data)
-            .arg("-U")
-            .arg("postgres")
-            .arg("-E")
-            .arg("UTF8")
-            .arg(format!("--pwfile={}", pwfile.path().display()))
-            .arg("--auth-local=trust")
-            .arg("--auth-host=scram-sha-256");
-        command.current_dir(&base);
-        platform::hide_console(&mut command);
-        let output = command
-            .output()
-            .map_err(|e| Error::process(format!("PostgreSQL could not be initialised: {e}")))?;
-        drop(pwfile);
-        if !output.status.success() {
-            if fresh {
-                let _ = std::fs::remove_dir_all(&data);
-            }
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::process(format!(
-                "PostgreSQL data directory could not be initialised (exit {}): {}",
-                output.status,
-                stderr.trim()
-            )));
-        }
-        // Hanya menerima koneksi dari mesin ini, apa pun isi postgresql.conf
-        // bawaan paket.
-        let conf = data.join("postgresql.conf");
-        if let Ok(mut text) = std::fs::read_to_string(&conf) {
-            if !text.contains("listen_addresses = '127.0.0.1'") {
-                text.push_str("\n# ditambahkan Larasan\nlisten_addresses = '127.0.0.1'\n");
-                crate::paths::write_atomic(&conf, text.as_bytes())?;
-            }
         }
         std::fs::write(&marker, "ok\n").map_err(|e| Error::io(&marker, e))?;
         Ok(())
@@ -1182,7 +1056,6 @@ impl Larasan {
             ("HTTP", settings.http_port),
             ("HTTPS", settings.https_port),
             ("MySQL", settings.mysql_port),
-            ("PostgreSQL", settings.postgres_port),
             ("PHP FastCGI", settings.php_fastcgi_port),
         ] {
             if port == 0 {
@@ -1195,7 +1068,6 @@ impl Larasan {
             ("HTTP", settings.http_port),
             ("HTTPS", settings.https_port),
             ("MySQL", settings.mysql_port),
-            ("PostgreSQL", settings.postgres_port),
             ("PHP FastCGI", settings.php_fastcgi_port),
         ];
         seen.sort_by_key(|(_, port)| *port);
@@ -1414,7 +1286,7 @@ impl Larasan {
         let kind = match item.id.as_str() {
             "apache" | "nginx" => ComponentKind::WebServer,
             "php" => ComponentKind::Php,
-            "mariadb" | "postgres" => ComponentKind::Database,
+            "mariadb" => ComponentKind::Database,
             _ => ComponentKind::Tool,
         };
         let component = Component {
@@ -1881,7 +1753,7 @@ impl Larasan {
         // Nama service dipakai sebagai nama berkas, jadi harus cocok dengan id
         // yang dikenal. Tanpa ini, "../../Windows/win.ini" akan dibaca.
         let known = self.manager.spec(service).is_some()
-            || matches!(service, "apache" | "nginx" | "php" | "mysql" | "postgres");
+            || matches!(service, "apache" | "nginx" | "php" | "mysql");
         if !known {
             return Err(Error::config(format!("unknown service: {service}")));
         }
@@ -1901,17 +1773,6 @@ impl Larasan {
                     .active_dir("mariadb")
                     .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
                 Ok(backup::mysql_dump(
-                    &self.layout,
-                    &self.state.settings,
-                    &root,
-                    database,
-                ))
-            }
-            "postgres" => {
-                let root = self
-                    .active_dir("postgres")
-                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
-                Ok(backup::pg_dump(
                     &self.layout,
                     &self.state.settings,
                     &root,
@@ -1944,6 +1805,11 @@ impl Larasan {
         let mut hasil: Vec<(backup::BackupEntry, PathBuf)> = manifest
             .entries
             .into_iter()
+            // Cadangan dari versi yang masih memakai PostgreSQL tidak
+            // ditawarkan: perintah restore-nya sudah tidak ada, dan menawarkan
+            // berkas yang pasti gagal bukan pilihan. Berkasnya sendiri tidak
+            // disentuh.
+            .filter(|entry| entry.engine == backup::ENGINE)
             .map(|entry| {
                 let path = dir.join(&entry.file);
                 (entry, path)
@@ -1965,20 +1831,10 @@ impl Larasan {
         // Perintah restore disusun lebih dulu: kalau komponennya belum
         // terpasang, itu penyebab yang harus dilaporkan, bukan kegagalan
         // cadangan pengaman.
-        let command = match plan.engine.as_str() {
-            "mysql" => {
-                let root = self
-                    .active_dir("mariadb")
-                    .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
-                backup::mysql_restore(&self.layout, &root, &self.state.settings, &plan)
-            }
-            _ => {
-                let root = self
-                    .active_dir("postgres")
-                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
-                backup::pg_restore(&self.layout, &root, &self.state.settings, &plan)
-            }
-        };
+        let root = self
+            .active_dir("mariadb")
+            .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
+        let command = backup::mysql_restore(&self.layout, &root, &self.state.settings, &plan);
         // Cadangan pengaman wajib berhasil. Kalau gagal, restore dibatalkan:
         // menimpa isi database yang belum terselamatkan tidak bisa dibatalkan.
         let safety = self
@@ -2204,10 +2060,7 @@ impl Larasan {
             elevated: self.elevated,
             hosts_path: self.hosts_path.clone(),
             notes,
-            databases: vec![
-                dbinit::access(&self.layout, "mysql", self.state.settings.mysql_port),
-                dbinit::access(&self.layout, "postgres", self.state.settings.postgres_port),
-            ],
+            databases: vec![dbinit::access(&self.layout, self.state.settings.mysql_port)],
         }
     }
 
@@ -2236,7 +2089,6 @@ impl Larasan {
             settings.http_port,
             settings.https_port,
             settings.mysql_port,
-            settings.postgres_port,
             settings.php_fastcgi_port,
         ]
         .into_iter()
@@ -2915,6 +2767,40 @@ mod tests {
     }
 
     #[test]
+    fn cadangan_postgres_lama_tidak_ditawarkan_untuk_restore() {
+        let dir = crate::testutil::tempdir_aman();
+        let engine = engine_di(dir.path());
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("mkdir");
+        std::fs::write(
+            backups.join("mysql-blog-1700000000.sql"),
+            "CREATE TABLE x();\n",
+        )
+        .expect("berkas mysql");
+        std::fs::write(backups.join("postgres-toko-1700000100.sql"), "PGDMP").expect("berkas pg");
+        std::fs::write(
+            backups.join("manifest.json"),
+            r#"{"version":1,"entries":[
+                {"file":"mysql-blog-1700000000.sql","engine":"mysql","database":"blog","created_at":10},
+                {"file":"postgres-toko-1700000100.sql","engine":"postgres","database":"toko","created_at":20}
+            ]}"#,
+        )
+        .expect("manifest");
+
+        let daftar = engine.backups();
+        assert_eq!(
+            daftar.len(),
+            1,
+            "hanya cadangan MariaDB yang bisa dipulihkan: {daftar:?}"
+        );
+        assert_eq!(daftar[0].0.file, "mysql-blog-1700000000.sql");
+        assert!(
+            backups.join("postgres-toko-1700000100.sql").is_file(),
+            "berkas cadangan PostgreSQL lama tidak boleh dihapus"
+        );
+    }
+
+    #[test]
     fn pengaturan_tidak_tersimpan_kalau_sync_gagal() {
         // B-37: state disimpan setelah situs dan hosts ditulis. Kalau hosts
         // gagal, tidak boleh ada state.json yang mengaku port baru sudah aktif.
@@ -3004,8 +2890,7 @@ mod tests {
         std::fs::create_dir_all(&backups).expect("mkdir");
         let dump = backups.join("mysql-blog-1700000000.sql");
         std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
-        crate::backup::record_backup(&dump, crate::backup::DumpKind::MySql, "blog")
-            .expect("manifest");
+        crate::backup::record_backup(&dump, "blog").expect("manifest");
 
         let hasil = engine.restore_backup("mysql", "blog", &dump, false);
         assert!(hasil.is_err(), "restore tanpa konfirmasi harus ditolak");
@@ -3326,7 +3211,6 @@ fn settings_need_restart(before: &Settings, after: &Settings) -> bool {
     before.http_port != after.http_port
         || before.https_port != after.https_port
         || before.mysql_port != after.mysql_port
-        || before.postgres_port != after.postgres_port
         || before.php_fastcgi_port != after.php_fastcgi_port
         || before.web_server != after.web_server
         || before.system_php_dir != after.system_php_dir
@@ -3387,29 +3271,104 @@ mod tests_baru {
             .ensure_database_initialised("mysql")
             .expect("mysql tanpa komponen bukan galat");
         engine
-            .ensure_database_initialised("postgres")
-            .expect("postgres tanpa komponen bukan galat");
-        engine
             .ensure_database_initialised("apache")
             .expect("service lain diabaikan");
     }
 
+    #[cfg(unix)]
     #[test]
-    fn datadir_dengan_tabel_sistem_tidak_diinisialisasi_ulang() {
+    fn datadir_dengan_penanda_tidak_diinisialisasi_ulang() {
+        use std::os::unix::fs::PermissionsExt;
+
         let folder = crate::testutil::tempdir_aman();
         let dir = folder.path();
         let layout = Layout::new(dir);
         layout.ensure().expect("layout");
-        std::fs::create_dir_all(layout.data().join("mysql").join("mysql")).expect("sistem");
-        std::fs::create_dir_all(layout.data().join("postgres")).expect("pg");
-        std::fs::write(layout.data().join("postgres").join("PG_VERSION"), "16\n").expect("versi");
+        // MariaDB tiruan: installer yang meninggalkan jejak kalau dijalankan.
+        let vdir = layout.component_version_dir("mariadb", "11.4.4");
+        std::fs::create_dir_all(vdir.join("bin")).expect("bin");
+        let jejak = dir.join("installer-dijalankan.txt");
+        let installer = vdir.join("bin").join("mysql_install_db.exe");
+        std::fs::write(
+            &installer,
+            format!("#!/bin/sh\ntouch '{}'\n", jejak.display()),
+        )
+        .expect("tulis installer");
+        std::fs::set_permissions(&installer, std::fs::Permissions::from_mode(0o755))
+            .expect("izin eksekusi");
+
         let mut engine = engine_di(dir);
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.4".to_string()];
+            component.active = Some("11.4.4".to_string());
+        }
+
+        // Percobaan pertama menjalankan installer dan menulis penanda.
         engine
             .ensure_database_initialised("mysql")
-            .expect("sudah siap");
+            .expect("init pertama");
+        assert!(jejak.is_file(), "installer harus dijalankan sekali");
+        std::fs::remove_file(&jejak).expect("hapus jejak");
+
+        // Penanda membuat langkah ini tidak diulang.
         engine
-            .ensure_database_initialised("postgres")
-            .expect("sudah siap");
+            .ensure_database_initialised("mysql")
+            .expect("init kedua");
+        assert!(
+            !jejak.exists(),
+            "penanda harus membuat inisialisasi datadir dilewati"
+        );
+    }
+
+    #[test]
+    fn sisa_postgres_dibersihkan_dan_desired_running_postgres_tidak_galat() {
+        let folder = crate::testutil::tempdir_aman();
+        let dir = folder.path();
+        let layout = Layout::new(dir);
+        layout.ensure().expect("layout");
+        // State dari versi yang masih mengelola PostgreSQL: port-nya sudah
+        // tidak ada, dan service postgres masih tercatat ingin menyala.
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.join("hosts-uji"));
+        state.desired_running.insert("postgres".to_string(), true);
+        state.save(&layout.state_file()).expect("simpan state");
+        std::fs::create_dir_all(layout.data().join("postgres")).expect("data pg");
+        std::fs::write(layout.data().join("postgres").join("PG_VERSION"), "16\n").expect("versi");
+        std::fs::write(layout.secrets().join("postgres-password.txt"), "rahasia\n").expect("sandi");
+
+        // Membuka aplikasi tidak boleh galat, dan sisa PostgreSQL dibersihkan.
+        let mut engine = engine_di(dir);
+        assert!(
+            !layout.data().join("postgres").exists(),
+            "data/postgres harus dibersihkan saat aplikasi dibuka"
+        );
+        assert!(!layout.secrets().join("postgres-password.txt").exists());
+        assert!(
+            engine
+                .state()
+                .load_notes
+                .iter()
+                .any(|note| note.contains("sisa PostgreSQL dihapus")),
+            "banner harus menyebut pembersihan: {:?}",
+            engine.state().load_notes
+        );
+
+        // desired_running yang masih memuat "postgres" tidak boleh galat.
+        let notes = engine.resume_desired();
+        assert!(
+            notes.iter().all(|note| !note.contains("postgres")),
+            "service tanpa spec harus dilewati tanpa catatan galat: {notes:?}"
+        );
+
+        // Snapshot tetap bisa disusun, dan hanya MariaDB yang dilaporkan.
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.databases.len(), 1);
+        assert_eq!(snapshot.databases[0].engine, "mysql");
     }
 
     #[test]

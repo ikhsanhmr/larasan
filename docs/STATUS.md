@@ -25,7 +25,8 @@ Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p laras
 | `backup` | rotasi backup, menolak hasil dump kosong |
 | `ssl`, `ngrok`, `quicksite`, `profiles` | rencana perintah, validasi, penyimpanan token |
 | `secret` | kata sandi 32 byte dari CSPRNG, berkas rahasia berizin 600, tanpa berkas sementara tertinggal |
-| `dbinit` | SQL user/database awal MySQL dan PostgreSQL, penanda selesai yang dibuktikan dengan koneksi, kata sandi root MariaDB acak, `pg_hba.conf` datadir lama diperketat ke `scram-sha-256` lewat klien tiruan, galat yang menyebut klien yang hilang |
+| `dbinit` | SQL user/database awal MariaDB, penanda selesai yang dibuktikan dengan koneksi, kata sandi root MariaDB acak, galat yang menyebut klien yang hilang |
+| `cleanup` | pembersihan sisa PostgreSQL: hanya `data/postgres` dan `data/secrets/postgres-*.txt`, menolak path di luar folder data, tidak mengikuti symlink, nama yang hanya mirip tidak disentuh, otomatis sekali saat aplikasi dibuka |
 
 ## Sudah ditulis, belum bisa diuji di sini
 
@@ -39,8 +40,7 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 | Apache (`httpd.exe`) dan Nginx (`nginx.exe`) benar-benar menyala | binary tidak ada di mesin pengembangan | pasang lewat Quick Add, Start All, buka `http://situs.test` |
 | PHP FastCGI (`php-cgi.exe -b`) | sama | pasang PHP, buka file `.php` |
 | MariaDB (`mysqld --defaults-file`) | sama | pasang MariaDB, Start All, cek port 3306 |
-| PostgreSQL (`postgres.exe -D`) | sama | pasang PostgreSQL, jalankan `initdb` sekali, Start All |
-| `mysqldump` / `pg_dump` | butuh database yang benar-benar jalan | tombol Backup |
+| `mysqldump` | butuh database yang benar-benar jalan | tombol Backup |
 | mkcert | binary tidak ada | tombol SSL di situs |
 | ngrok | binary + akun ngrok | isi authtoken, Start |
 | Laravel lewat Quick App | butuh Composer dan internet | Quick App |
@@ -48,9 +48,9 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 
 ## Sudah ada, belum diuji di Windows
 
-- Pembuatan user dan database awal: setelah service database menyala, Larasan membuat database `larasan` dan user `larasan` dengan kata sandi acak di `data/secrets/`, lalu menandainya selesai di `data/<engine>/.larasan-app-user-ok`. Penanda itu tidak dipercaya begitu saja: setiap kali service dinyalakan, Larasan mencoba masuk sebagai `larasan`, dan kalau gagal penandanya dibuang lalu langkahnya diulang sekali. Verifikasi di Windows: Start All, lalu `mariadb -u larasan -p larasan` dan `psql -U larasan -d larasan` dengan kata sandi dari `data/secrets/`.
+- Pembuatan user dan database awal: setelah service database menyala, Larasan membuat database `larasan` dan user `larasan` dengan kata sandi acak di `data/secrets/`, lalu menandainya selesai di `data/<engine>/.larasan-app-user-ok`. Penanda itu tidak dipercaya begitu saja: setiap kali service dinyalakan, Larasan mencoba masuk sebagai `larasan`, dan kalau gagal penandanya dibuang lalu langkahnya diulang sekali. Verifikasi di Windows: Start All, lalu `mariadb -u larasan -p larasan` dengan kata sandi dari `data/secrets/`.
 - Kata sandi root MariaDB: dibuat acak di `data/secrets/mysql-root-password.txt` dan disetel di akhir skrip SQL, lalu dipakai `mysqldump` dan restore lewat `MYSQL_PWD`. Verifikasi di Windows: `mariadb -u root -p` tanpa kata sandi harus ditolak, dan Backup tetap berhasil.
-- `pg_hba.conf` datadir lama: data directory PostgreSQL yang dibuat versi lama memakai `trust` untuk koneksi host. Saat service dinyalakan, Larasan menyetel kata sandi superuser lewat koneksi trust yang masih ada, menulis `pg_hba.conf` baru secara atomik (`trust` menjadi `scram-sha-256`), lalu meminta server membaca ulang lewat `psql`. Verifikasi di Windows: pasang PostgreSQL, ganti `pg_hba.conf` ke `trust`, Start, lalu `psql -h 127.0.0.1 -U postgres` tanpa kata sandi harus ditolak.
+- Pembersihan sisa PostgreSQL: saat aplikasi dibuka, folder `data/postgres` dan berkas `data/secrets/postgres-*.txt` dari versi lama dihapus sekali, hasilnya ditulis ke `logs/larasan.log`. Hanya path di dalam folder data yang disentuh, symlink dan junction tidak diikuti, dan nama yang hanya mirip (`data/postgres-backup`) tidak dihapus. Verifikasi di Windows: buat `data/postgres/PG_VERSION` dan `data/secrets/postgres-password.txt`, buka Larasan, lalu keduanya harus hilang dan baris `sisa PostgreSQL dihapus: ...` muncul di `logs/larasan.log`.
 
 ## Belum ada sama sekali
 
