@@ -423,7 +423,12 @@ mod tests {
 
     #[cfg(windows)]
     fn sleeper(id: &str, layout: &Layout) -> ServiceSpec {
-        ServiceSpec::new(id, id, "cmd", layout.root())
+        // Penjaga produksi memeriksa `program.exists()`, jadi program uji harus
+        // berupa berkas yang benar-benar ada. Di Windows itu cmd.exe, yang
+        // alamatnya diambil dari ComSpec dan bukan nama pendek "cmd".
+        let shell = std::env::var("ComSpec")
+            .unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_string());
+        ServiceSpec::new(id, id, shell, layout.root())
             .arg("/c")
             .arg("ping -n 30 127.0.0.1 > NUL")
     }
