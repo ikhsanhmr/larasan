@@ -486,6 +486,23 @@ mod tests {
             .arg("exec sleep 30")
     }
 
+    /// Proses tidur yang benar-benar ada di OS tempat tes berjalan.
+    #[cfg(unix)]
+    fn spawn_sleeper() -> std::process::Child {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("spawn")
+    }
+
+    #[cfg(windows)]
+    fn spawn_sleeper() -> std::process::Child {
+        std::process::Command::new(windows_shell())
+            .args(["/c", "ping -n 30 127.0.0.1 > NUL"])
+            .spawn()
+            .expect("spawn")
+    }
+
     /// Alamat cmd.exe yang benar-benar ada, dipakai tes di Windows.
     ///
     /// Penjaga produksi memeriksa `program.exists()`, jadi nama pendek seperti
@@ -607,10 +624,7 @@ mod tests {
         let mut manager = ServiceManager::new(layout.clone());
         manager.register(sleeper("uji", &layout));
 
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30"])
-            .spawn()
-            .expect("spawn");
+        let mut child = spawn_sleeper();
         let pid = child.id();
         let record = format!(
             "{{\"pid\":{pid},\"exe\":\"bukan-program-ini.exe\",\"started_at\":0,\"ports\":[]}}"
@@ -637,16 +651,17 @@ mod tests {
         layout.ensure().expect("ensure");
         let mut manager = ServiceManager::new(layout.clone());
 
-        let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "sleep 30"])
-            .spawn()
-            .expect("spawn");
+        let mut child = spawn_sleeper();
         let pid = child.id();
         // Port yang benar-benar terpakai, supaya syarat "masih memegang port"
         // terpenuhi seperti pada kasus nyata.
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let spec = ServiceSpec::new("uji", "Uji", "/bin/sh", layout.root()).port(port);
+        #[cfg(unix)]
+        let program = "/bin/sh";
+        #[cfg(windows)]
+        let program = windows_shell();
+        let spec = ServiceSpec::new("uji", "Uji", program, layout.root()).port(port);
         manager.register(spec);
 
         let record = format!("{{\"pid\":{pid},\"exe\":\"sh\",\"started_at\":0,\"ports\":[]}}");
