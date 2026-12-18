@@ -53,6 +53,9 @@
   --accent-strong: #0b5d56;
   --flag: #0f766e;
   --help-accent: #c81e4a;
+  /* Lebar isi halaman dan panel: keduanya memakai batas yang sama supaya
+     daftar situs dan panel yang dibuka di atasnya sejajar. */
+  --page-max: 1240px;
   --focus: #1a73e8;
 
   --banner-info-bg: #eef4fb;
@@ -346,7 +349,7 @@ html, body {
   flex-direction: column;
   gap: 18px;
   width: 100%;
-  max-width: 1240px;
+  max-width: var(--page-max);
   margin: 0 auto;
   padding: 8px 44px 16px;
   overflow: auto;
@@ -590,6 +593,11 @@ html, body {
 .panel {
   position: absolute; left: 44px; right: 44px; top: 116px;
   bottom: calc(12px + var(--banner-space));
+  /* Sama dengan batas lebar halaman: di jendela lebar panel tidak lagi
+     melebar 1832 px sementara daftar situs berhenti di 1240 px. Di 900x600
+     dan 1280x800 sisa ruangnya sudah di bawah batas, jadi tidak berubah. */
+  max-width: var(--page-max);
+  margin: 0 auto;
   background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 6px;
   box-shadow: var(--shadow);
   display: flex; flex-direction: column; z-index: 5;
