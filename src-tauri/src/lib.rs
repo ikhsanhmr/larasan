@@ -147,6 +147,7 @@ pub fn run() -> Result<(), String> {
             commands::autostart,
             commands::set_autostart,
             commands::open_sqlsan,
+            commands::set_site_php,
             commands::list_site_files,
             commands::read_site_notes,
             commands::write_site_notes,

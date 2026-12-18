@@ -82,6 +82,11 @@ pub struct SiteState {
     pub paused: bool,
     pub tls: bool,
     pub note: String,
+    /// Versi PHP yang dipakai situs ini. `None` berarti mengikuti versi PHP
+    /// aktif. Berkas state dari versi lama tidak memuat field ini, jadi
+    /// dibaca sebagai `None`.
+    #[serde(default)]
+    pub php_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -389,6 +394,12 @@ impl State {
     pub fn set_site_paused(&mut self, name: &str, paused: bool) {
         let entry = self.sites.entry(name.to_string()).or_default();
         entry.paused = paused;
+    }
+
+    /// Menyetel versi PHP satu situs. `None` berarti mengikuti versi aktif.
+    pub fn set_site_php(&mut self, name: &str, version: Option<String>) {
+        let entry = self.sites.entry(name.to_string()).or_default();
+        entry.php_version = version;
     }
 
     pub fn set_site_tls(&mut self, name: &str, tls: bool) {

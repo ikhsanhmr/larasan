@@ -36,6 +36,9 @@ pub struct SiteView {
     pub paused: bool,
     pub tls: bool,
     pub php: bool,
+    /// Versi PHP yang dipakai situs ini. `None` untuk situs tanpa PHP atau
+    /// situs yang mengikuti versi aktif.
+    pub php_version: Option<String>,
 }
 
 impl SiteView {
@@ -56,6 +59,7 @@ impl SiteView {
             paused: site.paused,
             tls: site.tls,
             php: site.php,
+            php_version: site.php_version.clone(),
         }
     }
 }
@@ -842,6 +846,7 @@ impl Larasan {
             let stored = self.state.site_state(&site.name);
             site.paused = stored.paused;
             site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
+            site.php_version = stored.php_version.clone();
             sites.push(site);
         }
 
@@ -1016,6 +1021,41 @@ impl Larasan {
         crate::cleanup::catat(&self.layout, pesan);
     }
 
+    /// Menyetel versi PHP satu situs.
+    ///
+    /// Versi yang diminta harus benar-benar terpasang; memakai versi lain
+    /// diam-diam bukan pilihan. Tahap ini hanya menerima versi yang sama dengan
+    /// versi PHP aktif, karena beberapa PHP-FPM belum dijalankan berdampingan:
+    /// vhost yang menunjuk FPM yang tidak hidup akan membuat situs mati tanpa
+    /// penjelasan, dan itu lebih buruk daripada penolakan yang jelas.
+    pub fn set_site_php(&mut self, name: &str, version: &str) -> Result<SyncReport> {
+        let discovery = vhost::discover_sites(&self.layout.www())?;
+        if !discovery.sites.iter().any(|site| site.name == name) {
+            return Err(Error::config(format!("there is no site named {name}")));
+        }
+        let terpasang = version::installed_versions(&self.layout, "php")?;
+        if !terpasang.iter().any(|ada| ada == version) {
+            return Err(Error::config(format!(
+                "PHP {version} is not installed, so {name} cannot use it. Installed versions: {}",
+                if terpasang.is_empty() {
+                    "none".to_string()
+                } else {
+                    terpasang.join(", ")
+                }
+            )));
+        }
+        let aktif = self.state.component("php").active;
+        if aktif.as_deref() != Some(version) {
+            return Err(Error::config(format!(
+                "PHP {version} is installed but not the active version ({}), and Larasan cannot run several PHP-FPM versions side by side yet. Switch PHP to {version} first.",
+                aktif.unwrap_or_else(|| "none".to_string())
+            )));
+        }
+        self.state.set_site_php(name, Some(version.to_string()));
+        self.state.save(&self.layout.state_file())?;
+        self.sync_sites()
+    }
+
     /// Berkas di folder satu situs. Hasil kedua adalah jumlah entri yang tidak
     /// dikirim karena melewati batas (symlink ke luar folder situs, entri yang
     /// tidak terbaca, atau lebih dari `sitefiles::BATAS_ENTRI`).
@@ -1046,6 +1086,7 @@ impl Larasan {
                 let mut site = site;
                 site.paused = stored.paused;
                 site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
+                site.php_version = stored.php_version.clone();
                 SiteView::from_site(&site, &self.state.settings)
             })
             .collect())
@@ -2793,6 +2834,56 @@ mod tests {
             "port yang kosong tidak boleh diubah"
         );
         drop(listener);
+    }
+
+    #[test]
+    fn versi_php_situs_ditolak_kalau_belum_terpasang_atau_belum_aktif() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
+
+        // Situs yang tidak ada.
+        let pesan = engine
+            .set_site_php("tidak-ada", "8.3.14")
+            .expect_err("situs tak dikenal harus ditolak")
+            .to_string();
+        assert!(pesan.contains("no site named tidak-ada"), "{pesan}");
+
+        // Versi yang belum terpasang.
+        let pesan = engine
+            .set_site_php("blog", "8.3.14")
+            .expect_err("versi yang belum terpasang harus ditolak")
+            .to_string();
+        assert!(pesan.contains("is not installed"), "{pesan}");
+        assert!(
+            pesan.contains("8.3.14"),
+            "pesan harus menyebut versinya: {pesan}"
+        );
+
+        // Versi terpasang tapi bukan versi aktif: beberapa PHP-FPM belum bisa
+        // berjalan berdampingan, jadi menolak lebih jujur daripada menulis
+        // vhost yang menunjuk FPM yang tidak hidup.
+        let php_dir = engine.layout().component_dir("php");
+        std::fs::create_dir_all(php_dir.join("8.2.20")).expect("php 8.2");
+        std::fs::create_dir_all(php_dir.join("8.3.14")).expect("php 8.3");
+        engine.state_mut().set_active("php", "8.3.14");
+        let pesan = engine
+            .set_site_php("blog", "8.2.20")
+            .expect_err("versi yang belum aktif harus ditolak")
+            .to_string();
+        assert!(pesan.contains("not the active version"), "{pesan}");
+        assert!(
+            pesan.contains("8.2.20"),
+            "pesan harus menyebut versinya: {pesan}"
+        );
+
+        // Versi aktif: diterima, tersimpan, dan muncul di SiteView.
+        engine
+            .set_site_php("blog", "8.3.14")
+            .expect("versi aktif harus diterima");
+        let situs = engine.sites().expect("sites");
+        assert_eq!(situs.len(), 1);
+        assert_eq!(situs[0].php_version.as_deref(), Some("8.3.14"));
     }
 
     #[test]

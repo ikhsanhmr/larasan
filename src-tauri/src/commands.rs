@@ -320,6 +320,21 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 /// Entri yang tidak bisa dikirim (symlink ke luar folder situs, entri yang
 /// tidak terbaca, atau lebih dari batas 500) dicatat di log aplikasi supaya
 /// daftar yang terpotong tidak terlihat seperti folder yang memang sedikit.
+/// Menyetel versi PHP satu situs dan menulis ulang vhost-nya.
+///
+/// Hasilnya laporan yang sama bentuknya dengan sync_sites, jadi UI memakai
+/// tampilan hasil yang sudah ada. Versi yang belum terpasang, atau versi yang
+/// belum aktif selama beberapa PHP-FPM belum bisa berjalan berdampingan,
+/// ditolak dengan pesan yang menyebut versinya.
+#[tauri::command]
+pub async fn set_site_php(
+    name: String,
+    version: String,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::engine::SyncReport, String> {
+    state.with(|core| core.set_site_php(&name, &version).map_err(error_text))
+}
+
 #[tauri::command]
 pub async fn list_site_files(
     name: String,
