@@ -1,9 +1,12 @@
 //! Penyiapan komponen pertama kali: rencana, unduhan berprogres, dan pemakaian
 //! PHP yang sudah terpasang di Windows.
+//!
+//! Semua perintah di sini mengembalikan `Result<_, String>` seperti perintah
+//! lain, karena `larasan_core::Error` bukan tipe respons IPC Tauri.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use larasan_core::bootstrap::{self, BootstrapItem};
 use larasan_core::download::Fetcher;
@@ -24,8 +27,20 @@ pub struct SetupProgress {
     pub error: Option<String>,
 }
 
-#[derive(Default)]
-pub struct SetupState(Mutex<SetupProgress>);
+#[derive(Clone, Default)]
+pub struct SetupState(Arc<Mutex<SetupProgress>>);
+
+impl SetupState {
+    fn update(&self, f: impl FnOnce(&mut SetupProgress)) {
+        if let Ok(mut guard) = self.0.lock() {
+            f(&mut guard);
+        }
+    }
+
+    fn snapshot(&self) -> SetupProgress {
+        self.0.lock().map(|guard| guard.clone()).unwrap_or_default()
+    }
+}
 
 #[derive(Serialize)]
 pub struct SetupView {
@@ -46,24 +61,20 @@ pub struct PlanView {
     error: Option<String>,
 }
 
-fn update(state: &SetupState, f: impl FnOnce(&mut SetupProgress)) {
-    if let Ok(mut guard) = state.0.lock() {
-        f(&mut guard);
-    }
-}
-
 /// Pengunduh yang melaporkan kemajuan ke state penyiapan.
-struct ProgressFetcher<'a> {
-    state: &'a SetupState,
+struct ProgressFetcher {
+    progress: Arc<Mutex<SetupProgress>>,
 }
 
-impl ProgressFetcher<'_> {
-    fn curl() -> String {
-        "curl.exe".to_string()
+impl ProgressFetcher {
+    fn report(&self, f: impl FnOnce(&mut SetupProgress)) {
+        if let Ok(mut guard) = self.progress.lock() {
+            f(&mut guard);
+        }
     }
 
     fn head_size(&self, url: &str) -> Option<u64> {
-        let output = Command::new(Self::curl())
+        let output = Command::new("curl.exe")
             .args(["-sIL", "--max-time", "20", url])
             .output()
             .ok()?;
@@ -76,19 +87,19 @@ impl ProgressFetcher<'_> {
     }
 }
 
-impl Fetcher for ProgressFetcher<'_> {
+impl Fetcher for ProgressFetcher {
     fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
         }
         let total = self.head_size(url);
-        update(self.state, |progress| {
+        self.report(|progress| {
             progress.downloaded = 0;
             progress.total = total;
             progress.stage = "downloading".to_string();
         });
 
-        let mut child = Command::new(Self::curl())
+        let mut child = Command::new("curl.exe")
             .args(["-L", "--fail", "--silent", "--show-error", "-o"])
             .arg(dest)
             .arg(url)
@@ -100,7 +111,7 @@ impl Fetcher for ProgressFetcher<'_> {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(150));
             let written = std::fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0);
-            update(self.state, |progress| progress.downloaded = written);
+            self.report(|progress| progress.downloaded = written);
             match child.try_wait() {
                 Ok(Some(status)) => {
                     if status.success() {
@@ -122,7 +133,7 @@ impl Fetcher for ProgressFetcher<'_> {
     }
 
     fn fetch_text(&self, url: &str) -> Result<String> {
-        let output = Command::new(Self::curl())
+        let output = Command::new("curl.exe")
             .args(["-sSL", "--fail", "--max-time", "60", url])
             .output()
             .map_err(|err| Error::config(format!("could not start curl.exe: {err}")))?;
@@ -136,52 +147,112 @@ impl Fetcher for ProgressFetcher<'_> {
     }
 }
 
-#[tauri::command]
-pub async fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let missing = state.with(|core| Ok(core.missing_components()))?;
-        let system_php = std::env::var("PATH")
-            .ok()
-            .and_then(|path| bootstrap::find_in_path("php-cgi.exe", &path))
-            .map(|file| {
-                Path::new(&file)
-                    .parent()
-                    .map(|dir| dir.to_string_lossy().to_string())
-                    .unwrap_or(file)
-            });
-        let setup = app.state::<SetupState>();
-        let fetcher = ProgressFetcher { state: &setup };
-        let items = state.with(|core| {
-            core.bootstrap_items(&fetcher)
-                .map_err(|err| err.to_string())
-        });
-        match items {
-            Ok(items) => Ok(PlanView {
-                missing,
-                items,
-                system_php,
-                error: None,
-            }),
-            Err(err) => Ok(PlanView {
-                missing,
-                items: Vec::new(),
-                system_php,
-                error: Some(err),
-            }),
-        }
+fn system_php_dir() -> Option<String> {
+    std::env::var("PATH").ok().and_then(|path| {
+        bootstrap::find_in_path("php-cgi.exe", &path).map(|file| {
+            Path::new(&file)
+                .parent()
+                .map(|dir| dir.to_string_lossy().to_string())
+                .unwrap_or(file)
+        })
     })
-    .await
-    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub async fn setup_start(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+pub fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
     let setup = app.state::<SetupState>();
-    if setup.0.lock().map(|guard| guard.running).unwrap_or(false) {
+    let app_state = app.state::<AppState>();
+    let fetcher = ProgressFetcher {
+        progress: setup.0.clone(),
+    };
+
+    let missing = app_state.with(|core| Ok(core.missing_components()))?;
+    let items = app_state.with(|core| {
+        core.bootstrap_items(&fetcher)
+            .map_err(|err| err.to_string())
+    });
+    Ok(match items {
+        Ok(items) => PlanView {
+            missing,
+            items,
+            system_php: system_php_dir(),
+            error: None,
+        },
+        Err(err) => PlanView {
+            missing,
+            items: Vec::new(),
+            system_php: system_php_dir(),
+            error: Some(err),
+        },
+    })
+}
+
+fn run_setup(app: AppHandle, ids: Vec<String>) {
+    let setup = app.state::<SetupState>();
+    let app_state = app.state::<AppState>();
+    let fetcher = ProgressFetcher {
+        progress: setup.0.clone(),
+    };
+
+    let plan = app_state.with(|core| {
+        core.bootstrap_items(&fetcher)
+            .map_err(|err| err.to_string())
+    });
+    let items = match plan {
+        Ok(items) => items,
+        Err(err) => {
+            setup.update(|progress| {
+                progress.running = false;
+                progress.error = Some(err);
+            });
+            return;
+        }
+    };
+
+    for item in items {
+        if !ids.is_empty() && !ids.contains(&item.id) {
+            continue;
+        }
+        setup.update(|progress| {
+            progress.component = item.id.clone();
+            progress.stage = "preparing".to_string();
+            progress.downloaded = 0;
+            progress.total = None;
+        });
+        let outcome = app_state.with(|core| {
+            core.bootstrap_install(&item, &fetcher)
+                .map(|report| report.version)
+                .map_err(|err| err.to_string())
+        });
+        match outcome {
+            Ok(version) => setup.update(|progress| {
+                progress.finished.push(format!("{} {version}", item.id));
+                progress.stage = "installed".to_string();
+            }),
+            Err(err) => {
+                setup.update(|progress| {
+                    progress.running = false;
+                    progress.error = Some(format!("{}: {err}", item.id));
+                });
+                return;
+            }
+        }
+    }
+
+    setup.update(|progress| {
+        progress.running = false;
+        progress.stage = "done".to_string();
+        progress.component.clear();
+    });
+}
+
+#[tauri::command]
+pub fn setup_start(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+    let setup = app.state::<SetupState>();
+    if setup.snapshot().running {
         return Err("a setup run is already in progress".to_string());
     }
-    update(&setup, |progress| {
+    setup.update(|progress| {
         *progress = SetupProgress {
             running: true,
             stage: "starting".to_string(),
@@ -189,78 +260,22 @@ pub async fn setup_start(app: AppHandle, ids: Vec<String>) -> Result<(), String>
         };
     });
 
-    tauri::async_runtime::spawn_blocking(move || {
-        let setup = app.state::<SetupState>();
-        let app_state = app.state::<AppState>();
-        let fetcher = ProgressFetcher { state: &setup };
-
-        let plan = app_state.with(|core| core.bootstrap_items(&fetcher).map_err(|e| e.to_string()));
-        let items = match plan {
-            Ok(items) => items,
-            Err(err) => {
-                update(&setup, |progress| {
-                    progress.running = false;
-                    progress.error = Some(err);
-                });
-                return;
-            }
-        };
-
-        for item in items {
-            if !ids.is_empty() && !ids.contains(&item.id) {
-                continue;
-            }
-            update(&setup, |progress| {
-                progress.component = item.id.clone();
-                progress.stage = "preparing".to_string();
-                progress.downloaded = 0;
-                progress.total = None;
-            });
-            let outcome = app_state.with(|core| {
-                core.bootstrap_install(&item, &fetcher)
-                    .map(|report| report.version)
-                    .map_err(|err| err.to_string())
-            });
-            match outcome {
-                Ok(version) => update(&setup, |progress| {
-                    progress.finished.push(format!("{} {version}", item.id));
-                    progress.stage = "installed".to_string();
-                }),
-                Err(err) => {
-                    update(&setup, |progress| {
-                        progress.running = false;
-                        progress.error = Some(format!("{}: {err}", item.id));
-                    });
-                    return;
-                }
-            }
-        }
-
-        update(&setup, |progress| {
-            progress.running = false;
-            progress.stage = "done".to_string();
-            progress.component.clear();
-        });
-    })
-    .await
-    .map_err(|err| err.to_string())?;
+    let handle = app.clone();
+    std::thread::spawn(move || run_setup(handle, ids));
     Ok(())
 }
 
 #[tauri::command]
 pub fn setup_progress(state: State<'_, SetupState>) -> Result<SetupView, String> {
-    let progress = state
-        .0
-        .lock()
-        .map_err(|_| "the setup state is locked".to_string())?;
+    let progress = state.snapshot();
     Ok(SetupView {
         running: progress.running,
-        component: progress.component.clone(),
-        stage: progress.stage.clone(),
+        component: progress.component,
+        stage: progress.stage,
         downloaded: progress.downloaded,
         total: progress.total,
-        finished: progress.finished.clone(),
-        error: progress.error.clone(),
+        finished: progress.finished,
+        error: progress.error,
     })
 }
 

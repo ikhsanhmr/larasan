@@ -115,6 +115,6 @@ pub fn update_progress(state: State<'_, UpdateState>) -> Result<UpdateProgressVi
 }
 
 #[tauri::command]
-pub fn restart_app(app: AppHandle) {
-    app.restart();
+pub fn restart_app(app: AppHandle) -> Result<(), String> {
+    app.restart()
 }

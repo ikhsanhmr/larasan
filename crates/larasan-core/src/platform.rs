@@ -27,24 +27,24 @@ pub fn hide_console(command: &mut Command) -> &mut Command {
 }
 
 /// Apakah proses ini running dengan hak Administrator (Windows) atau root.
+#[cfg(windows)]
 pub fn is_elevated() -> bool {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("net");
-        cmd.arg("session")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        hide_console(&mut cmd);
-        return cmd.status().map(|status| status.success()).unwrap_or(false);
-    }
-    #[cfg(not(windows))]
-    {
-        let mut cmd = Command::new("id");
-        cmd.arg("-u");
-        match cmd.output() {
-            Ok(out) => String::from_utf8_lossy(&out.stdout).trim() == "0",
-            Err(_) => false,
-        }
+    let mut cmd = Command::new("net");
+    cmd.arg("session")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut cmd);
+    cmd.status().map(|status| status.success()).unwrap_or(false)
+}
+
+/// Apakah proses ini running dengan hak Administrator (Windows) atau root.
+#[cfg(not(windows))]
+pub fn is_elevated() -> bool {
+    let mut cmd = Command::new("id");
+    cmd.arg("-u");
+    match cmd.output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim() == "0",
+        Err(_) => false,
     }
 }
 
