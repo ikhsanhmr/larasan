@@ -77,40 +77,155 @@ pub fn default_profiles() -> Vec<Profile> {
     ]
 }
 
-/// Profil bawaan versi sebelumnya, apa adanya.
+/// Satu profil bawaan dari versi Larasan sebelumnya, beserta namanya sekarang.
+struct BawaanHistoris {
+    profil: Profile,
+    /// Nama profil pengganti sekarang. `None` berarti profil itu dihapus.
+    tujuan: Option<&'static str>,
+    /// Alasan penghapusan, untuk catatan yang dibaca pengguna.
+    alasan: &'static str,
+}
+
+/// Semua bentuk profil bawaan yang pernah ditulis Larasan.
 ///
-/// Dipakai migrasi: hanya profil yang isinya masih persis seperti bawaan lama
-/// yang diganti. Profil yang sudah disunting pengguna tidak disentuh.
+/// Pembaruan Tauri melompat langsung ke versi terbaru, jadi pengguna bisa
+/// datang dari 0.1.3 atau 0.1.4 (profilnya masih menyebut PostgreSQL) maupun
+/// dari 0.1.5 atau 0.1.6 (tanpa PostgreSQL). Keduanya harus dikenali; kalau
+/// hanya satu bentuk yang dikenali, pengguna dari versi lain akan menyimpan
+/// profil bawaan lama yang menyebut layanan yang tidak bisa dinyalakan lagi.
+fn bentuk_bawaan_historis() -> Vec<BawaanHistoris> {
+    let mut hasil: Vec<BawaanHistoris> = Vec::new();
+    // 0.1.3 (aa19152) dan 0.1.4 (908e53e): profil bawaan masih memuat postgres.
+    for (profil, tujuan) in [
+        (
+            Profile::new(
+                "Web klasik",
+                "Apache, PHP, MySQL",
+                vec!["apache".into(), "php".into(), "mysql".into()],
+            )
+            .with_web_server("apache")
+            .with_php(DEFAULT_PHP_BRANCH),
+            Some("Web classic"),
+        ),
+        (
+            Profile::new(
+                "Web modern",
+                "Nginx, PHP, PostgreSQL",
+                vec!["nginx".into(), "php".into(), "postgres".into()],
+            )
+            .with_web_server("nginx")
+            .with_php(DEFAULT_PHP_BRANCH),
+            Some("Web modern"),
+        ),
+        (
+            Profile::new(
+                "Node",
+                "Nginx sebagai proxy, Node.js, PostgreSQL",
+                vec!["nginx".into(), "node".into(), "postgres".into()],
+            )
+            .with_web_server("nginx"),
+            None,
+        ),
+        (
+            Profile::new(
+                "Python",
+                "Nginx sebagai proxy, Python, PostgreSQL",
+                vec!["nginx".into(), "python".into(), "postgres".into()],
+            )
+            .with_web_server("nginx"),
+            None,
+        ),
+        (
+            Profile::new("Minimal", "MySQL saja", vec!["mysql".into()]),
+            Some("Minimal"),
+        ),
+    ] {
+        hasil.push(BawaanHistoris {
+            alasan: alasan_hapus(&profil.name),
+            profil,
+            tujuan,
+        });
+    }
+    // 0.1.5 dan 0.1.6: postgres sudah hilang, deskripsi masih Indonesia.
+    for (profil, tujuan) in [
+        (
+            Profile::new(
+                "Web klasik",
+                "Apache, PHP, MySQL",
+                vec!["apache".into(), "php".into(), "mysql".into()],
+            )
+            .with_web_server("apache")
+            .with_php(DEFAULT_PHP_BRANCH),
+            Some("Web classic"),
+        ),
+        (
+            Profile::new(
+                "Web modern",
+                "Nginx, PHP",
+                vec!["nginx".into(), "php".into()],
+            )
+            .with_web_server("nginx")
+            .with_php(DEFAULT_PHP_BRANCH),
+            Some("Web modern"),
+        ),
+        (
+            Profile::new(
+                "Node",
+                "Nginx sebagai proxy, Node.js",
+                vec!["nginx".into(), "node".into()],
+            )
+            .with_web_server("nginx"),
+            None,
+        ),
+        (
+            Profile::new(
+                "Python",
+                "Nginx sebagai proxy, Python",
+                vec!["nginx".into(), "python".into()],
+            )
+            .with_web_server("nginx"),
+            None,
+        ),
+        (
+            Profile::new("Minimal", "MySQL saja", vec!["mysql".into()]),
+            Some("Minimal"),
+        ),
+    ] {
+        hasil.push(BawaanHistoris {
+            alasan: alasan_hapus(&profil.name),
+            profil,
+            tujuan,
+        });
+    }
+    hasil
+}
+
+/// Alasan sebuah profil bawaan dihapus, dalam satu kalimat untuk pengguna.
+fn alasan_hapus(nama: &str) -> &'static str {
+    match nama {
+        "Node" => "Larasan cannot start Node.js",
+        "Python" => "Larasan cannot start Python",
+        _ => "Larasan no longer ships it",
+    }
+}
+
+/// Profil bawaan versi sebelumnya, apa adanya. Dipakai tes.
+#[cfg(test)]
 fn profil_bawaan_lama() -> Vec<Profile> {
-    vec![
-        Profile::new(
-            "Web klasik",
-            "Apache, PHP, MySQL",
-            vec!["apache".into(), "php".into(), "mysql".into()],
-        )
-        .with_web_server("apache")
-        .with_php(DEFAULT_PHP_BRANCH),
-        Profile::new(
-            "Web modern",
-            "Nginx, PHP",
-            vec!["nginx".into(), "php".into()],
-        )
-        .with_web_server("nginx")
-        .with_php(DEFAULT_PHP_BRANCH),
-        Profile::new(
-            "Node",
-            "Nginx sebagai proxy, Node.js",
-            vec!["nginx".into(), "node".into()],
-        )
-        .with_web_server("nginx"),
-        Profile::new(
-            "Python",
-            "Nginx sebagai proxy, Python",
-            vec!["nginx".into(), "python".into()],
-        )
-        .with_web_server("nginx"),
-        Profile::new("Minimal", "MySQL saja", vec!["mysql".into()]),
-    ]
+    bentuk_bawaan_historis()
+        .into_iter()
+        .map(|bentuk| bentuk.profil)
+        .collect()
+}
+
+/// Profil bawaan 0.1.3 dan 0.1.4 (masih menyebut postgres), untuk tes migrasi.
+#[cfg(test)]
+pub(crate) fn profil_bawaan_013_014_uji() -> Vec<Profile> {
+    bentuk_bawaan_historis()
+        .into_iter()
+        .take(5)
+        .map(|bentuk| bentuk.profil)
+        .collect()
 }
 
 /// Profil bawaan versi 2: isinya sudah bahasa Inggris, tetapi namanya masih
@@ -145,7 +260,10 @@ fn profil_bawaan_v2() -> Vec<Profile> {
 /// profil yang disunting pengguna dibiarkan. Kalau nama tujuan sudah dipakai
 /// profil lain, profil lama dibiarkan apa adanya: menimpa profil pengguna demi
 /// kerapian nama bukan pertukaran yang sepadan.
-pub fn segarkan_nama_profil_bawaan(profiles: &mut std::collections::BTreeMap<String, Profile>) {
+pub fn segarkan_nama_profil_bawaan(
+    profiles: &mut std::collections::BTreeMap<String, Profile>,
+) -> Vec<String> {
+    let mut catatan = Vec::new();
     for lama in profil_bawaan_v2() {
         let Some(ada) = profiles.get(&lama.name).cloned() else {
             continue;
@@ -153,10 +271,13 @@ pub fn segarkan_nama_profil_bawaan(profiles: &mut std::collections::BTreeMap<Str
         if ada != lama {
             continue;
         }
-        let Some(baru) = default_profiles()
-            .into_iter()
-            .find(|baru| baru.services == lama.services)
-        else {
+        // Dicocokkan lewat isi, bukan hanya daftar layanan: dua profil bawaan
+        // yang kebetulan memakai layanan sama tidak boleh saling tertukar.
+        let Some(baru) = default_profiles().into_iter().find(|baru| {
+            baru.services == lama.services
+                && baru.web_server == lama.web_server
+                && baru.php_version == lama.php_version
+        }) else {
             continue;
         };
         if baru.name == lama.name {
@@ -166,9 +287,14 @@ pub fn segarkan_nama_profil_bawaan(profiles: &mut std::collections::BTreeMap<Str
             continue;
         }
         profiles.remove(&lama.name);
+        catatan.push(format!(
+            "the default profile '{}' is now called '{}'; your own profiles were not changed",
+            lama.name, baru.name
+        ));
         let kunci = baru.name.clone();
         profiles.insert(kunci, baru);
     }
+    catatan
 }
 
 /// Mengganti profil bawaan lama dengan yang sekarang, tanpa menyentuh profil
@@ -178,31 +304,50 @@ pub fn segarkan_nama_profil_bawaan(profiles: &mut std::collections::BTreeMap<Str
 /// kalau isinya masih persis bawaan lama: keduanya menyebut layanan yang tidak
 /// pernah bisa dinyalakan Larasan, jadi membiarkannya berarti pengguna terus
 /// melihat "not installed" untuk komponen yang sudah dia pasang.
-pub fn segarkan_profil_bawaan(profiles: &mut std::collections::BTreeMap<String, Profile>) {
-    for lama in profil_bawaan_lama() {
+pub fn segarkan_profil_bawaan(
+    profiles: &mut std::collections::BTreeMap<String, Profile>,
+) -> Vec<String> {
+    let mut catatan = Vec::new();
+    let bawaan_sekarang = default_profiles();
+    for bentuk in bentuk_bawaan_historis() {
+        let lama = bentuk.profil;
         let Some(ada) = profiles.get(&lama.name) else {
             continue;
         };
         if *ada != lama {
+            // Profil yang disunting pengguna tidak disentuh, sekalipun namanya
+            // sama dengan nama bawaan lama.
             continue;
         }
-        // Dicocokkan lewat daftar layanannya, bukan namanya: nama bawaan bisa
-        // berubah antar versi, dan mencocokkan nama akan menghapus profil yang
-        // sebenarnya masih ada.
-        match default_profiles()
-            .into_iter()
-            .find(|baru| baru.services == lama.services)
-        {
-            Some(baru) => {
+        match bentuk.tujuan {
+            Some(nama_baru) => {
+                let Some(baru) = bawaan_sekarang.iter().find(|baru| baru.name == nama_baru) else {
+                    continue;
+                };
+                // Nama adalah kunci penyimpanan: kalau nama tujuan sudah dipakai
+                // profil lain, profil pengguna itu yang dipertahankan.
+                if profiles.contains_key(nama_baru) && nama_baru != lama.name {
+                    continue;
+                }
+                if nama_baru != lama.name {
+                    catatan.push(format!(
+                        "the default profile '{}' is now called '{}'; your own profiles were not changed",
+                        lama.name, nama_baru
+                    ));
+                }
                 profiles.remove(&lama.name);
-                let kunci = baru.name.clone();
-                profiles.insert(kunci, baru);
+                profiles.insert(nama_baru.to_string(), baru.clone());
             }
             None => {
                 profiles.remove(&lama.name);
+                catatan.push(format!(
+                    "the default profile '{}' was removed because {}; your own profiles were not changed",
+                    lama.name, bentuk.alasan
+                ));
             }
         }
     }
+    catatan
 }
 
 pub fn validate_profile(profile: &Profile) -> Result<()> {
@@ -373,6 +518,98 @@ mod tes_profil_bawaan {
     }
 
     #[test]
+    fn catatan_muncul_untuk_profil_yang_dihapus_dan_diganti_nama() {
+        let mut profiles = peta(profil_bawaan_lama());
+        let catatan = segarkan_profil_bawaan(&mut profiles);
+        assert_eq!(
+            catatan.len(),
+            3,
+            "satu penggantian nama dan dua penghapusan: {catatan:?}"
+        );
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("'Web klasik'") && baris.contains("'Web classic'")),
+            "{catatan:?}"
+        );
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("'Node'") && baris.contains("Node.js")),
+            "{catatan:?}"
+        );
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("'Python'") && baris.contains("Python")),
+            "{catatan:?}"
+        );
+        assert!(
+            catatan
+                .iter()
+                .all(|baris| baris.contains("your own profiles were not changed")),
+            "{catatan:?}"
+        );
+
+        // Penggantian nama sudah terjadi di langkah pertama, jadi langkah
+        // kedua tidak punya apa pun untuk dicatat.
+        assert!(
+            segarkan_nama_profil_bawaan(&mut profiles).is_empty(),
+            "tidak ada nama yang tersisa untuk diganti"
+        );
+
+        // Sesudah dimigrasikan, tidak ada yang tersisa untuk dicatat: catatan
+        // tidak boleh muncul setiap kali aplikasi dibuka.
+        assert!(
+            segarkan_profil_bawaan(&mut profiles).is_empty(),
+            "tidak ada yang dihapus lagi"
+        );
+        assert!(
+            segarkan_nama_profil_bawaan(&mut profiles).is_empty(),
+            "tidak ada yang diganti nama lagi"
+        );
+    }
+
+    #[test]
+    fn tanpa_perubahan_tidak_ada_catatan() {
+        let mut profiles = peta(default_profiles());
+        assert!(segarkan_profil_bawaan(&mut profiles).is_empty());
+        assert!(segarkan_nama_profil_bawaan(&mut profiles).is_empty());
+    }
+
+    #[test]
+    fn migrasi_v1_tidak_menimpa_profil_pengguna_bernama_sama() {
+        let mut profiles = peta(profil_bawaan_lama());
+        // Pengguna sudah punya profil sendiri bernama "Web classic".
+        let mut milik_pengguna = profiles.get("Web klasik").cloned().expect("Web klasik");
+        milik_pengguna.name = "Web classic".to_string();
+        milik_pengguna.description = "milik saya".to_string();
+        profiles.insert(milik_pengguna.name.clone(), milik_pengguna);
+
+        let catatan = segarkan_profil_bawaan(&mut profiles);
+
+        assert_eq!(
+            profiles
+                .get("Web classic")
+                .map(|profile| profile.description.as_str()),
+            Some("milik saya"),
+            "profil pengguna tidak boleh tertimpa"
+        );
+        assert!(
+            profiles.contains_key("Web klasik"),
+            "kalau nama tujuan sudah dipakai, profil lama dibiarkan apa adanya"
+        );
+        assert!(
+            !catatan
+                .iter()
+                .any(|baris| baris.contains("'Web klasik' is now called")),
+            "tidak ada penggantian nama yang terjadi, jadi tidak ada catatannya: {catatan:?}"
+        );
+        // Node dan Python tetap dibersihkan karena tidak ada benturan nama.
+        assert!(!profiles.contains_key("Node") && !profiles.contains_key("Python"));
+    }
+
+    #[test]
     fn migrasi_v2_mengganti_nama_bawaan_tanpa_membuat_entri_ganda() {
         let mut profiles = peta(profil_bawaan_v2());
         // Satu profil disunting pengguna: namanya tidak boleh ikut diganti.
@@ -380,7 +617,7 @@ mod tes_profil_bawaan {
         suntingan.description = "MariaDB only, punya saya".to_string();
         profiles.insert(suntingan.name.clone(), suntingan);
 
-        segarkan_nama_profil_bawaan(&mut profiles);
+        let _catatan = segarkan_nama_profil_bawaan(&mut profiles);
 
         assert!(
             !profiles.contains_key("Web klasik"),
@@ -416,7 +653,7 @@ mod tes_profil_bawaan {
         milik_pengguna.description = "milik saya".to_string();
         profiles.insert(milik_pengguna.name.clone(), milik_pengguna);
 
-        segarkan_nama_profil_bawaan(&mut profiles);
+        let _catatan = segarkan_nama_profil_bawaan(&mut profiles);
 
         assert_eq!(
             profiles
@@ -439,7 +676,7 @@ mod tes_profil_bawaan {
         suntingan.description = "MariaDB saja, punya saya".to_string();
         profiles.insert(suntingan.name.clone(), suntingan);
 
-        segarkan_profil_bawaan(&mut profiles);
+        let _catatan = segarkan_profil_bawaan(&mut profiles);
 
         assert!(
             !profiles.contains_key("Node") && !profiles.contains_key("Python"),

@@ -20,6 +20,13 @@ pub enum Error {
     #[error("invalid configuration: {0}")]
     Config(String),
 
+    /// Berkas state ditulis Larasan yang lebih baru, atau memakai nomor schema
+    /// yang tidak dikenal versi ini. Dibedakan dari galat lain karena
+    /// pemulihannya bukan "mulai dari pengaturan bawaan": berkasnya benar, yang
+    /// salah adalah versi aplikasinya.
+    #[error("{0}")]
+    Schema(String),
+
     #[error("port {port} is already in use (PID: {pid})")]
     PortInUse { port: u16, pid: String },
 
@@ -59,6 +66,11 @@ pub enum Error {
 }
 
 impl Error {
+    /// Apakah galat ini soal versi/schema berkas state.
+    pub fn soal_schema(&self) -> bool {
+        matches!(self, Error::Schema(_))
+    }
+
     pub fn io(path: impl AsRef<Path>, source: std::io::Error) -> Self {
         Error::Io {
             path: path.as_ref().to_path_buf(),
