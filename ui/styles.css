@@ -65,6 +65,12 @@
   --banner-error-border: #f3c9c9;
   --banner-error-fg: #7a1f1f;
 
+  /* Peringatan (misalnya PHP satu situs gagal): latar lembut, teks gelap
+     yang lolos kontras di latar itu. */
+  --warn-bg: #fff4dd;
+  --warn-border: #e0b463;
+  --warn-fg: #6b4400;
+
   /* Keadaan service: warna hanya penguat, teksnya tetap ada di baris. */
   --status-ok: #1f8a55;
   --status-failed: #c42b1c;
@@ -137,6 +143,10 @@ html[data-theme="dark"] {
   --banner-error-border: #5a3a3a;
   --banner-error-fg: #f3d6d6;
 
+  --warn-bg: #3a3320;
+  --warn-border: #6d5a2c;
+  --warn-fg: #f6e2b0;
+
   --status-ok: #45c07a;
   --status-failed: #f87171;
   --status-idle: #6b7280;
@@ -203,6 +213,10 @@ html[data-theme="blue"] {
   --banner-error-bg: #fdecec;
   --banner-error-border: #f3c9c9;
   --banner-error-fg: #7a1f1f;
+
+  --warn-bg: #fdf0d6;
+  --warn-border: #dfbd7c;
+  --warn-fg: #6b4400;
 
   --status-ok: #1f7a4d;
   --status-failed: #b3261e;
@@ -399,7 +413,20 @@ html, body {
   font-size: 12px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.site-php { font-size: 12px; color: var(--muted); }
+.site-php { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+/* Lencana peringatan PHP: kecil dan tidak menambah tinggi baris (41 px). */
+.site-badge-warn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.site-badge-warn svg { width: 9px; height: 9px; }
 .site-https { font-size: 12px; }
 .site-off { color: var(--muted); }
 .badge {
@@ -916,6 +943,22 @@ select:focus-visible,
 .site-card-value { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .site-card-hint { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 .site-card .panel-btn { justify-self: start; margin-top: 6px; }
+/* Peringatan satu situs di panel detail: satu baris, tidak menutupi tombol. */
+.site-detail-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.site-detail-warning-icon { display: inline-flex; flex: none; margin-top: 2px; }
+.site-detail-warning-icon svg { width: 13px; height: 13px; }
 /* Berkas dan catatan: dua kartu berdampingan di jendela lebar, menumpuk
    (Berkas dulu) di jendela sempit. */
 .site-detail-columns {

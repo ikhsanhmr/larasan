@@ -23,7 +23,31 @@ type ServiceStatus = {
 
 type PortInfo = { port: number; free: boolean; state: string };
 
-type SiteView = { name: string; url: string; root: string; paused: boolean; tls: boolean; php: boolean };
+// Satu situs di daftar situs. `php_masalah` berisi satu kalimat siap tampil
+// kalau PHP versi situs ini gagal dinyalakan; null atau tidak ada berarti
+// situs ini sehat. Field-nya opsional supaya UI tetap jalan dengan backend
+// yang belum mengirimnya.
+type SiteView = {
+  name: string;
+  url: string;
+  root: string;
+  paused: boolean;
+  tls: boolean;
+  php: boolean;
+  php_masalah?: string | null;
+};
+
+// Kalimat masalah PHP satu situs, atau null kalau tidak ada. Backend lama
+// belum mengirim field ini: tidak ada field, null, dan string kosong semuanya
+// berarti sehat, dan tidak ada apa pun yang ditampilkan.
+function siteProblem(site: SiteView): string | null {
+  const raw = (site as { php_masalah?: unknown }).php_masalah;
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const text = raw.trim();
+  return text === "" ? null : text;
+}
 
 type ComponentView = { id: string; display: string; installed: string[]; active: string | null };
 
@@ -178,6 +202,7 @@ const ICONS: Record<string, string> = {
   m_stop: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
   m_restart: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>',
   m_help: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7"/><path d="M12 17h.01"/></svg>',
+  warn: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l9 16H3z"/><path d="M12 9v5M12 17h.01"/></svg>',
   m_prefs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
 };
 
@@ -1725,6 +1750,21 @@ function renderSites(sites: SiteView[]): void {
     php.className = "site-php";
     php.textContent = phpVersion;
     php.title = "Every site uses the installed PHP version";
+    const problem = siteProblem(site);
+    if (problem !== null) {
+      // Lencana kecil di kolom PHP: kalimatnya sendiri ada di tooltip dan di
+      // panel detail, jadi kolom 52 px tidak perlu melebar dan tata letak
+      // baris tidak bergeser.
+      php.textContent = "";
+      const version = document.createElement("span");
+      version.textContent = phpVersion;
+      const badge = document.createElement("span");
+      badge.className = "site-badge-warn";
+      badge.innerHTML = ICONS.warn;
+      badge.title = problem;
+      badge.setAttribute("aria-label", `PHP problem: ${problem}`);
+      php.append(version, badge);
+    }
     row.appendChild(php);
 
     const httpsCell = document.createElement("span");
@@ -1832,6 +1872,22 @@ function openSiteDetail(name: string): void {
     main.append(title, address);
     head.append(crumb, main, actions);
     body.appendChild(head);
+
+    // Masalah PHP milik situs ini saja: satu baris peringatan, dan tidak ada
+    // apa pun kalau situsnya sehat.
+    const detailProblem = siteProblem(site);
+    if (detailProblem !== null) {
+      const warning = document.createElement("p");
+      warning.className = "site-detail-warning";
+      warning.setAttribute("role", "status");
+      const iconSpan = document.createElement("span");
+      iconSpan.className = "site-detail-warning-icon";
+      iconSpan.innerHTML = ICONS.warn;
+      const textSpan = document.createElement("span");
+      textSpan.textContent = detailProblem;
+      warning.append(iconSpan, textSpan);
+      body.appendChild(warning);
+    }
 
     const cards = document.createElement("div");
     cards.className = "site-cards";
