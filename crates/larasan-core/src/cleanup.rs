@@ -240,7 +240,11 @@ pub fn bersihkan_sekali(layout: &Layout) -> Option<CleanupReport> {
     if marker.is_file() {
         return None;
     }
-    let berkas_percobaan = layout.data().join(PERCOBAAN);
+    // Penghitung disimpan di logs/, bukan di data/: kalau folder data sendiri
+    // tidak bisa ditulisi (justru keadaan yang membuat pembersihan gagal),
+    // penghitung di sana tidak akan tersimpan dan batas tiga tidak pernah
+    // tercapai.
+    let berkas_percobaan = layout.logs().join(PERCOBAAN);
     let percobaan = baca_percobaan(&berkas_percobaan);
     if percobaan >= BATAS_PERCOBAAN {
         return None;
@@ -260,7 +264,7 @@ pub fn bersihkan_sekali(layout: &Layout) -> Option<CleanupReport> {
     }
 
     let percobaan = percobaan.saturating_add(1);
-    tulis_percobaan(&berkas_percobaan, percobaan);
+    tulis_percobaan(&berkas_percobaan, percobaan, layout);
     if percobaan >= BATAS_PERCOBAAN {
         catat(
             layout,
@@ -325,11 +329,22 @@ fn baca_percobaan(path: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-fn tulis_percobaan(path: &Path, jumlah: u32) {
+/// Menulis jumlah percobaan. Gagal menulis tidak boleh diam: tanpa berkas ini
+/// batas tiga percobaan tidak pernah tercapai dan pembersihan dicoba lagi
+/// setiap aplikasi dibuka.
+fn tulis_percobaan(path: &Path, jumlah: u32, layout: &Layout) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, format!("{jumlah}\n"));
+    if let Err(err) = std::fs::write(path, format!("{jumlah}\n")) {
+        catat(
+            layout,
+            &format!(
+                "the cleanup attempt count could not be saved to {} ({err}), so the automatic cleanup will run again on every start",
+                path.display()
+            ),
+        );
+    }
 }
 
 /// Apakah berkas ini `postgres-*.txt` di `data/secrets`.
@@ -753,7 +768,7 @@ mod tests {
         std::fs::write(layout.data().join("postgres").join("PG_VERSION"), "16\n").expect("versi");
         // Sisa percobaan dari pembukaan sebelumnya tidak boleh tersisa setelah
         // pembersihan berhasil.
-        std::fs::write(layout.data().join(PERCOBAAN), "2\n").expect("percobaan");
+        std::fs::write(layout.logs().join(PERCOBAAN), "2\n").expect("percobaan");
 
         let report = bersihkan_sekali(&layout).expect("pembersihan harus berjalan");
         assert!(report.removed);
@@ -762,7 +777,7 @@ mod tests {
             "penanda harus ditulis setelah pembersihan benar-benar bersih"
         );
         assert!(
-            !layout.data().join(PERCOBAAN).exists(),
+            !layout.logs().join(PERCOBAAN).exists(),
             "hitungan percobaan harus hilang setelah bersih"
         );
     }
@@ -790,7 +805,7 @@ mod tests {
             "penanda tidak boleh ditulis kalau sisa masih ada"
         );
         assert_eq!(
-            baca_percobaan(&layout.data().join(PERCOBAAN)),
+            baca_percobaan(&layout.logs().join(PERCOBAAN)),
             1,
             "percobaan pertama harus tercatat"
         );
@@ -823,7 +838,7 @@ mod tests {
             "sesudah batas, percobaan otomatis harus berhenti"
         );
         assert_eq!(
-            baca_percobaan(&layout.data().join(PERCOBAAN)),
+            baca_percobaan(&layout.logs().join(PERCOBAAN)),
             BATAS_PERCOBAAN
         );
 
