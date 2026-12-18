@@ -488,6 +488,9 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
   height: 28px;
   padding: 0 4px;
   border-radius: 4px;
+  /* Baris tidak boleh memaksa lebar: kalau kolomnya sempit, isinya menyusut
+     (teks memakai elipsis) alih-alih mendorong sakelar keluar jendela. */
+  min-width: 0;
 }
 .svc:hover { background: var(--hover-bg); }
 /* Titik keadaan: hijau menyala, kelabu berhenti, merah gagal. */
@@ -498,7 +501,7 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
 }
 .svc-running .svc-dot { background: var(--status-ok); }
 .svc-failed .svc-dot { background: var(--status-failed); }
-.svc-ports { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 78px; }
+.svc-ports { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 78px; min-width: 54px; }
 .svc-noport { color: var(--muted); }
 .port-chip {
   font: inherit;
@@ -522,10 +525,10 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.link-btn.svc-address, .svc-address-gap { flex: 0 0 92px; }
+.link-btn.svc-address, .svc-address-gap { flex: 0 1 92px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-btn.svc-address { font-size: 12px; color: var(--accent); }
 .link-btn.svc-address[disabled] { color: var(--muted); }
-.link-btn.svc-log { flex: 0 0 66px; font-size: 12px; color: var(--muted); }
+.link-btn.svc-log { flex: 0 1 66px; min-width: 52px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .svc-log:hover { color: var(--fg); }
 /* Sakelar harus muat di baris 28 px: 34x18 tanpa padding, kenop di tengah. */
 .toggle {
@@ -560,8 +563,8 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
 }
 .toggle.on { background: var(--toggle-track-on); border-color: var(--toggle-track-on); }
 .toggle.on::after { left: 18px; background: var(--toggle-knob-on); }
-.svc-name { flex: 0 0 132px; display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; }
-.svc-version { flex: 0 0 62px; font-size: 12px; color: var(--fg); }
+.svc-name { flex: 0 1 132px; min-width: 92px; display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; overflow: hidden; }
+.svc-version { flex: 0 1 62px; min-width: 48px; font-size: 12px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .svc-flag { font-size: 12px; color: var(--flag); }
 .svc-idle .svc-name { color: var(--fg); }
 .svc-stopped .svc-name { color: var(--muted); }
@@ -1226,7 +1229,10 @@ select:focus-visible,
 @media (min-width: 1200px) {
   .dashboard {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(340px, 460px);
+    /* Kolom kanan harus memuat satu baris service utuh, termasuk tombol
+       "Set token..." dan "no token" pada baris ngrok; 340-460 px membuat
+       sakelar terdorong keluar jendela dan dashboard bisa digeser. */
+    grid-template-columns: minmax(0, 1fr) minmax(560px, 700px);
     grid-template-areas:
       "head head"
       "sites services";
@@ -1238,14 +1244,9 @@ select:focus-visible,
   .services-block { grid-area: services; }
 }
 
-/* Di jendela sempit (di bawah 1200 px) daftar situs yang panjang menenggelamkan
-   blok Services ke bawah lipatan. Ringkasan layanan ditaruh di atas daftar
-   supaya tetap terlihat tanpa menggulir; judul halaman tetap paling atas. */
-@media (max-width: 1199px) {
-  .page-head { order: -2; }
-  .services-block { order: -1; }
-  .sites-block { order: 0; }
-}
+/* Di jendela sempit blok Services memang sudah berada sebelum daftar situs di
+   DOM, jadi tidak perlu aturan order: urutan fokus, urutan baca pembaca layar,
+   dan urutan visual sama. */
 
 /* Dua tautan aksi di kotak kegagalan (Show full log, Open Apache folder)
    perlu jarak supaya tidak terbaca sebagai satu kalimat. */

@@ -56,7 +56,9 @@ pub fn run() -> Result<(), String> {
             tray.on_menu_event(|app_handle, event| match event.id.as_ref() {
                 "start_all" => {
                     let state = app_handle.state::<AppState>();
-                    let _ = state.with(|core| Ok(core.start_all()));
+                    let _ = state.with(|core| {
+                        Ok(core.start_all(&larasan_core::download::CurlFetcher::system()))
+                    });
                 }
                 "stop_all" => {
                     let state = app_handle.state::<AppState>();

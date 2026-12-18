@@ -1098,6 +1098,27 @@ const openPath = async (doc, labels) => {
     repairBanner ? repairBanner.textContent.slice(0, 120) : "tidak ada banner");
   repairFrame.remove();
 
+  // Tata letak lebar: kolom Services harus memuat sakelar per service, dan
+  // dashboard tidak boleh bisa digeser mendatar.
+  const lebarFrame = document.createElement("iframe");
+  lebarFrame.width = 1440;
+  lebarFrame.height = 900;
+  lebarFrame.src = location.pathname + "?mysql=1&sites=12";
+  document.body.appendChild(lebarFrame);
+  await new Promise((resolve) => { lebarFrame.onload = resolve; });
+  await wait(1100);
+  const lebarDoc = lebarFrame.contentWindow.document;
+  const lebarDe = lebarDoc.documentElement;
+  const sakelar = [...lebarDoc.querySelectorAll("#service-list .toggle")];
+  const semuaDiDalam = sakelar.length > 0 && sakelar.every((node) => {
+    const kotak = node.getBoundingClientRect();
+    return kotak.right <= lebarFrame.contentWindow.innerWidth && kotak.width > 0;
+  });
+  ok("tata letak lebar: tidak ada gulir mendatar dan semua sakelar service terlihat",
+    lebarDe.scrollWidth === lebarDe.clientWidth && semuaDiDalam,
+    "scroll " + lebarDe.scrollWidth + "/" + lebarDe.clientWidth + ", sakelar " + sakelar.length);
+  lebarFrame.remove();
+
   const merekFrame = await frame("nosites=1");
   const merekDoc = merekFrame.contentWindow.document;
   const merekLogo = merekDoc.querySelector(".first-logo");
