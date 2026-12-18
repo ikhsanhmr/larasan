@@ -5,6 +5,7 @@
 //! tanpa membuka jendela aplikasi.
 
 pub mod backup;
+pub mod bootstrap;
 pub mod catalog;
 pub mod checksum;
 pub mod download;

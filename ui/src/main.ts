@@ -28,6 +28,8 @@ type Settings = {
   hosts_path: string | null;
   backup_keep: number;
   autostart_on_launch: boolean;
+  system_php_dir: string | null;
+  theme: string;
 };
 
 type Snapshot = {
@@ -313,6 +315,31 @@ function openSettings(): void {
     webWrap.appendChild(web);
     grid.appendChild(webWrap);
 
+    const themeWrap = document.createElement("label");
+    themeWrap.textContent = "Theme";
+    const themeSelect = document.createElement("select");
+    for (const [value, label] of THEMES) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      themeSelect.appendChild(option);
+    }
+    themeSelect.value = current.theme;
+    themeSelect.addEventListener("change", () => {
+      applyTheme(themeSelect.value);
+      void (async () => {
+        try {
+          await call("save_settings", { settings: { ...current, theme: themeSelect.value } });
+          banner(`Theme saved: ${themeSelect.value}.`);
+          await refresh();
+        } catch {
+          banner("The theme could not be saved.", "error");
+        }
+      })();
+    });
+    themeWrap.appendChild(themeSelect);
+    grid.appendChild(themeWrap);
+
     const actions = document.createElement("div");
     actions.className = "full";
     const save = document.createElement("button");
@@ -329,6 +356,8 @@ function openSettings(): void {
         php_fastcgi_port: Number(inputs.get("php_fastcgi_port")?.value ?? current.php_fastcgi_port),
         backup_keep: Number(inputs.get("backup_keep")?.value ?? current.backup_keep),
         web_server: web.value,
+        system_php_dir: current.system_php_dir,
+        theme: themeSelect.value,
       };
       await call("save_settings", { settings });
       banner("Settings saved. Restart the services for the new ports to take effect.");
@@ -482,6 +511,7 @@ function menuNodes(): MenuNode[] {
       submenu: [
         { label: "Quick add components", action: () => void openPanel("Quick add", (body) => { body.textContent = "Install components from the Components panel."; }) },
         { label: "Log", action: () => void openLog() },
+        { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
       ],
     },
@@ -567,9 +597,12 @@ function reportText(report: ActionReport): string {
   return parts.join("\n");
 }
 
+let setupPrompted = false;
+
 async function refresh(): Promise<void> {
   const next = await call<Snapshot>("snapshot");
   snapshot = next;
+  applyTheme(next.settings.theme);
 
   const phpVersion = next.components.find((item) => item.id === "php")?.active ?? "";
   el("window-title").textContent = `Larasan 2026 v0.1.0 [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
@@ -582,6 +615,14 @@ async function refresh(): Promise<void> {
   const toggleIcon = toggleButton.querySelector(".ico");
   if (toggleIcon) {
     toggleIcon.innerHTML = running > 0 ? ICONS.stop : ICONS.start;
+  }
+
+  if (!setupPrompted) {
+    const installed = (id: string): boolean => (next.components.find((item) => item.id === id)?.installed.length ?? 0) > 0;
+    if (!installed("apache") || !installed("php") || !installed("mariadb")) {
+      setupPrompted = true;
+      openSetup();
+    }
   }
 
   const notes = [...next.notes];
@@ -827,6 +868,198 @@ function wireUpdates(): void {
         await invoke("restart_app");
       } catch (error) {
         status.textContent = `Could not restart: ${String(error)}`;
+      }
+    })();
+  });
+}
+
+type SetupItem = {
+  id: string;
+  display: string;
+  version: string;
+  url: string;
+  checksum: string;
+  checksum_source: string;
+};
+
+type SetupPlan = {
+  missing: string[];
+  items: SetupItem[];
+  system_php: string | null;
+  error: string | null;
+};
+
+type SetupProgress = {
+  running: boolean;
+  component: string;
+  stage: string;
+  downloaded: number;
+  total: number | null;
+  finished: string[];
+  error: string | null;
+};
+
+const THEMES: Array<[string, string]> = [
+  ["light", "Light"],
+  ["dark", "Dark"],
+  ["blue", "Blue"],
+];
+
+function applyTheme(name: string): void {
+  const chosen = THEMES.some(([value]) => value === name) ? name : "light";
+  document.documentElement.dataset.theme = chosen;
+}
+
+function megabytes(bytes: number): string {
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+function openSetup(): void {
+  openPanel("Set up components", (body) => {
+    const box = document.createElement("div");
+    box.className = "grid full";
+    const intro = document.createElement("p");
+    intro.className = "full";
+    intro.textContent = "Larasan does not ship Apache, PHP or MariaDB. This panel downloads the newest official Windows build of each one, checks the SHA256 published by the vendor, and unpacks it into the portable folder.";
+    const list = document.createElement("div");
+    list.className = "full setup-list";
+    const status = document.createElement("p");
+    status.className = "full";
+    status.textContent = "Reading the vendor manifests...";
+    const bar = document.createElement("progress");
+    bar.className = "full";
+    bar.max = 100;
+    bar.value = 0;
+    bar.hidden = true;
+    const row = document.createElement("div");
+    row.className = "full setup-actions";
+    const installAll = document.createElement("button");
+    installAll.className = "link-btn";
+    installAll.textContent = "Install all";
+    installAll.hidden = true;
+    const useSystem = document.createElement("button");
+    useSystem.className = "link-btn";
+    useSystem.textContent = "Use the PHP already on this PC";
+    useSystem.hidden = true;
+    row.append(installAll, useSystem);
+    box.append(intro, list, status, bar, row);
+    body.appendChild(box);
+
+    let timer = 0;
+    const stopPolling = (): void => {
+      if (timer !== 0) {
+        window.clearInterval(timer);
+        timer = 0;
+      }
+    };
+
+    const renderPlan = (plan: SetupPlan): void => {
+      list.innerHTML = "";
+      if (plan.error !== null) {
+        status.textContent = `Could not read the vendor manifests: ${plan.error}`;
+        return;
+      }
+      if (plan.items.length === 0) {
+        status.textContent = "No components to install.";
+        return;
+      }
+      for (const item of plan.items) {
+        const line = document.createElement("div");
+        line.className = "setup-row";
+        const name = document.createElement("span");
+        name.className = "setup-name";
+        name.textContent = `${item.display} ${item.version}`;
+        const state = document.createElement("span");
+        state.className = "setup-state";
+        const missing = plan.missing.includes(item.id);
+        state.textContent = missing ? "not installed" : "installed";
+        line.append(name, state);
+        list.appendChild(line);
+      }
+      installAll.hidden = plan.missing.length === 0;
+      status.textContent = plan.missing.length === 0
+        ? "Every component is installed. Press Start when you are ready."
+        : `${plan.missing.length} component(s) still missing. The download runs from the vendor's own server.`;
+      useSystem.hidden = plan.system_php === null;
+      if (plan.system_php !== null) {
+        useSystem.textContent = `Use the PHP at ${plan.system_php}`;
+      }
+    };
+
+    const poll = (): void => {
+      void (async () => {
+        try {
+          const progress = await invoke<SetupProgress>("setup_progress");
+          if (progress.total !== null && progress.total > 0) {
+            bar.hidden = false;
+            const percent = Math.round((progress.downloaded / progress.total) * 100);
+            bar.value = percent;
+            status.textContent = `${progress.component}: ${progress.stage} ${percent}% (${megabytes(progress.downloaded)} of ${megabytes(progress.total)})`;
+          } else if (progress.downloaded > 0) {
+            bar.hidden = false;
+            status.textContent = `${progress.component}: ${progress.stage} ${megabytes(progress.downloaded)}`;
+          } else if (progress.component !== "") {
+            status.textContent = `${progress.component}: ${progress.stage}`;
+          }
+          if (progress.error !== null) {
+            stopPolling();
+            bar.hidden = true;
+            status.textContent = `Setup failed: ${progress.error}`;
+            installAll.hidden = false;
+            return;
+          }
+          if (!progress.running && progress.stage === "done") {
+            stopPolling();
+            bar.value = 100;
+            status.textContent = `Done: ${progress.finished.join(", ")}. Press Start to run the services.`;
+            await refresh();
+          }
+        } catch (error) {
+          stopPolling();
+          status.textContent = `Could not read setup progress: ${String(error)}`;
+        }
+      })();
+    };
+
+    installAll.addEventListener("click", () => {
+      void (async () => {
+        installAll.hidden = true;
+        bar.hidden = false;
+        bar.value = 0;
+        status.textContent = "Starting the download...";
+        timer = window.setInterval(poll, 500);
+        try {
+          await invoke("setup_start", { ids: [] });
+        } catch (error) {
+          stopPolling();
+          status.textContent = `Setup failed: ${String(error)}`;
+          installAll.hidden = false;
+        }
+      })();
+    });
+
+    useSystem.addEventListener("click", () => {
+      void (async () => {
+        try {
+          const plan = await invoke<SetupPlan>("setup_plan");
+          if (plan.system_php === null) {
+            return;
+          }
+          await invoke("setup_use_system_php", { path: plan.system_php });
+          status.textContent = `PHP from ${plan.system_php} will be used. Apache and MariaDB still need to be installed.`;
+          await refresh();
+        } catch (error) {
+          status.textContent = `Could not use the system PHP: ${String(error)}`;
+        }
+      })();
+    });
+
+    void (async () => {
+      try {
+        const plan = await invoke<SetupPlan>("setup_plan");
+        renderPlan(plan);
+      } catch (error) {
+        status.textContent = `Could not read the vendor manifests: ${String(error)}`;
       }
     })();
   });

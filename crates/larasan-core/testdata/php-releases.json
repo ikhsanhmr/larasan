@@ -1,0 +1,44 @@
+{
+  "8.4": {
+    "version": "8.4.29",
+    "nts-vs17-x64": {
+      "mtime": "2026-12-17T14:22:15+00:00",
+      "zip": {
+        "path": "php-8.4.29-nts-Win32-vs17-x64.zip",
+        "size": "33.73MB",
+        "sha256": "ed349675f2a8d34dd19867285465ee594e24157c4969c1fe7538366892f0eaa6"
+      },
+      "debug_pack": {
+        "path": "php-debug-pack-8.4.29-nts-Win32-vs17-x64.zip",
+        "size": "39.79MB",
+        "sha256": "95a6515418ad0b11e8af0fd98bf96b61ae3fa7d9a575d4f6829cf069fc0669cf"
+      },
+      "devel_pack": {
+        "path": "php-devel-pack-8.4.29-nts-Win32-vs17-x64.zip",
+        "size": "1.36MB",
+        "sha256": "590f8b9f19ebb64f8b5680fc0cb4b0c7d1d85aeb19c1172b1e953b8910e0d2a0"
+      }
+    }
+  },
+  "8.3": {
+    "version": "8.3.38",
+    "nts-vs16-x64": {
+      "mtime": "2026-12-17T14:20:56+00:00",
+      "zip": {
+        "path": "php-8.3.38-nts-Win32-vs16-x64.zip",
+        "size": "32.65MB",
+        "sha256": "609140c75d5a7af995ab350be3f5a0013940b9c36bfb5d7396ce11c94a50ca03"
+      },
+      "debug_pack": {
+        "path": "php-debug-pack-8.3.38-nts-Win32-vs16-x64.zip",
+        "size": "31.33MB",
+        "sha256": "ce87e645030cb8763140c2777faf90fd7595e3d1f7b4d1214e0b6d433b0fc13c"
+      },
+      "devel_pack": {
+        "path": "php-devel-pack-8.3.38-nts-Win32-vs16-x64.zip",
+        "size": "1.27MB",
+        "sha256": "6e4b97d261ca88e39babe9c5d617e99949e50bcf05ce2f53581c7de3d9669f21"
+      }
+    }
+  }
+}

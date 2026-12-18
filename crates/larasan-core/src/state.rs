@@ -27,6 +27,16 @@ pub struct Settings {
     pub hosts_path: Option<PathBuf>,
     pub backup_keep: usize,
     pub autostart_on_launch: bool,
+    /// Folder PHP yang sudah terpasang di Windows, kalau pengguna memilihnya.
+    #[serde(default)]
+    pub system_php_dir: Option<PathBuf>,
+    /// Tema antarmuka: light, dark, atau blue.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+pub fn default_theme() -> String {
+    "light".to_string()
 }
 
 impl Default for Settings {
@@ -42,6 +52,8 @@ impl Default for Settings {
             hosts_path: None,
             backup_keep: 7,
             autostart_on_launch: false,
+            system_php_dir: None,
+            theme: default_theme(),
         }
     }
 }

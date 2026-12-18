@@ -198,7 +198,14 @@ impl Larasan {
             )),
         }
 
-        match self.component_exe("php", "php-cgi.exe") {
+        let php_exe = self.component_exe("php", "php-cgi.exe").or_else(|| {
+            settings
+                .system_php_dir
+                .as_ref()
+                .map(|dir| dir.join("php-cgi.exe"))
+                .filter(|path| path.exists())
+        });
+        match php_exe {
             Some(exe) => {
                 let ini = self.ensure_php_ini().unwrap_or_else(|_| self.layout.etc().join("php.ini"));
                 specs.push(
@@ -429,6 +436,11 @@ impl Larasan {
     }
 
     /// Menyimpan pengaturan baru dan menyiapkan ulang service serta vhost.
+    /// Salinan pengaturan saat ini.
+    pub fn settings(&self) -> Settings {
+        self.state.settings.clone()
+    }
+
     pub fn apply_settings(&mut self, settings: Settings) -> Result<()> {
         if settings.tld.trim().is_empty() {
             return Err(Error::config("TLD must not be empty"));
@@ -500,6 +512,79 @@ impl Larasan {
         self.save()?;
         self.rebuild_specs();
         Ok(())
+    }
+
+    /// Komponen yang belum punya satu versi pun terpasang.
+    pub fn missing_components(&self) -> Vec<String> {
+        ["apache", "php", "mariadb"]
+            .iter()
+            .filter(|id| {
+                version::installed_versions(&self.layout, id)
+                    .map(|list| list.is_empty())
+                    .unwrap_or(true)
+            })
+            .map(|id| id.to_string())
+            .collect()
+    }
+
+    /// Ambil versi terbaru dan checksum resmi dari manifes vendor.
+    pub fn bootstrap_items(&self, fetcher: &dyn crate::download::Fetcher) -> Result<Vec<crate::bootstrap::BootstrapItem>> {
+        use crate::bootstrap as bs;
+        let apache_url = bs::parse_apache_index(&fetcher.fetch_text(bs::APACHE_INDEX_URL)?)?;
+        let apache_file = apache_url.rsplit('/').next().unwrap_or_default().to_string();
+        let apache_sums = fetcher.fetch_text(&bs::apache_checksum_url(&apache_url))?;
+        let apache_sha = bs::parse_apache_checksum(&apache_sums, &apache_file)?;
+        let php = bs::parse_php_manifest(
+            &fetcher.fetch_text(bs::PHP_MANIFEST_URL)?,
+            bs::DEFAULT_PHP_BRANCH,
+        )?;
+        let maria_version = bs::DEFAULT_MARIADB_VERSION;
+        let maria_file = format!("mariadb-{maria_version}-winx64.zip");
+        let maria_sha = bs::parse_mariadb_sums(
+            &fetcher.fetch_text(&bs::mariadb_sums_url(maria_version))?,
+            &maria_file,
+        )?;
+        Ok(bs::items(apache_url, apache_sha, php, maria_version, maria_sha))
+    }
+
+    /// Pasang satu komponen hasil penyiapan, memakai checksum vendor yang sudah diambil.
+    pub fn bootstrap_install(
+        &mut self,
+        item: &crate::bootstrap::BootstrapItem,
+        fetcher: &dyn crate::download::Fetcher,
+    ) -> Result<InstallReport> {
+        use crate::catalog::{Component, ComponentKind};
+        let kind = match item.id.as_str() {
+            "apache" | "nginx" => ComponentKind::WebServer,
+            "php" => ComponentKind::Php,
+            "mariadb" | "postgres" => ComponentKind::Database,
+            _ => ComponentKind::Tool,
+        };
+        let component = Component {
+            id: item.id.clone(),
+            display: item.display.clone(),
+            kind,
+            version: item.version.clone(),
+            url: item.url.clone(),
+            checksum_url: None,
+            checksum: Some(item.checksum.clone()),
+            install: item.install,
+            strip_prefix: item.strip_prefix.clone(),
+            homepage: String::new(),
+        };
+        let report = download::install_component(&component, &self.layout, fetcher)?;
+        let entry = self.state.components.entry(component.id.clone()).or_default();
+        if !entry.versions.iter().any(|v| v == &report.version) {
+            entry.versions.push(report.version.clone());
+        }
+        version::sort_versions(&mut entry.versions);
+        if entry.active.is_none() {
+            entry.active = Some(report.version.clone());
+        }
+        self.save()?;
+        let _ = self.prepare_component_config(&component.id);
+        self.rebuild_specs();
+        Ok(report)
     }
 
     pub fn components(&self) -> Vec<ComponentView> {
@@ -832,6 +917,23 @@ mod tests {
         assert_eq!(snapshot.root, dir.path());
         assert!(snapshot.notes.iter().any(|note| note.contains("not installed")));
         assert!(!snapshot.components.is_empty());
+    }
+
+    #[test]
+    fn tema_dan_php_sistem_tersimpan_setelah_dibuka_ulang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut engine = engine_di(dir.path());
+        let mut settings = engine.settings();
+        settings.theme = "dark".to_string();
+        settings.system_php_dir = Some(std::path::PathBuf::from("C:\\php83"));
+        engine.apply_settings(settings).expect("apply");
+
+        let reopened = Larasan::open(Layout::new(dir.path())).expect("reopen");
+        assert_eq!(reopened.settings().theme, "dark");
+        assert_eq!(
+            reopened.settings().system_php_dir,
+            Some(std::path::PathBuf::from("C:\\php83"))
+        );
     }
 
     #[test]

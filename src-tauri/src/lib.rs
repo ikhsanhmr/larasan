@@ -1,6 +1,7 @@
 //! Lapisan Tauri: jendela, tray, dan jembatan ke `larasan-core`.
 
 mod commands;
+mod setup;
 mod state;
 mod update;
 
@@ -16,6 +17,7 @@ pub fn run() -> Result<(), String> {
         .plugin(tauri_plugin_process::init())
         .manage(AppState::open())
         .manage(update::UpdateState::default())
+        .manage(setup::SetupState::default())
         .setup(|app| {
             let start = MenuItem::with_id(app, "start_all", "Start All", true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop_all", "Stop All", true, None::<&str>)?;
@@ -123,7 +125,11 @@ pub fn run() -> Result<(), String> {
             update::check_update,
             update::install_update,
             update::update_progress,
-            update::restart_app
+            update::restart_app,
+            setup::setup_plan,
+            setup::setup_start,
+            setup::setup_progress,
+            setup::setup_use_system_php
         ])
         .build(tauri::generate_context!())
         .map_err(|e| format!("could not build the application: {e}"))?;

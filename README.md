@@ -46,6 +46,14 @@ Catatan jujur: langkah di atas menghilangkan dialog di komputer yang mengunduhny
 
 Installer dibangun otomatis oleh GitHub Actions setiap kali ada tag `v*` (workflow `.github/workflows/build-windows.yml`). Kalau rilis gagal, hasil build tetap tersimpan sebagai artifact di tab Actions. Cara membangun sendiri ada di bagian Mulai cepat di bawah.
 
+## Komponen Apache, PHP, dan MariaDB
+
+Installer tidak membawa binary pihak ketiga. Saat pertama dijalankan, Larasan mendeteksi komponen yang belum ada dan membuka panel **Set up components**: aplikasi mengambil versi terbaru dari manifes resmi vendor (Apache Lounge, windows.php.net, archive.mariadb.org), mengunduh build Windows resminya, memeriksa SHA256 yang diterbitkan vendor, lalu mengekstraknya ke folder portable. Total unduhan sekitar 147 MB (Apache 14,8 MB, PHP 35,4 MB, MariaDB 97,2 MB).
+
+Kalau `php-cgi.exe` sudah ada di PATH, panel juga menawarkan untuk memakai PHP yang sudah terpasang itu.
+
+Rincian sumber versi, sumber checksum, dan batasannya ada di `docs/SETUP.md`.
+
 ## Pembaruan dari dalam aplikasi
 
 Larasan bisa memeriksa dan memasang versi baru sendiri. Tombolnya ikon kecil di pojok kanan atas jendela, di deretan `[default]`, `h`, `?`, dan gear. Klik, dan popover kecil muncul di bawahnya: aplikasi menanyakan versi terbaru ke GitHub, menampilkan nomor versi baru, mengunduh dengan progres, memasang, lalu meminta restart. Kalau sudah versi terbaru, muncul satu baris singkat.
@@ -53,6 +61,10 @@ Larasan bisa memeriksa dan memasang versi baru sendiri. Tombolnya ikon kecil di 
 Ada satu syarat penting: **updater tidak bisa membaca rilis dari repo privat**. GitHub hanya mengizinkan unduhan aset rilis privat dengan kredensial, jadi aplikasi akan menerima 404. Selama repo ini privat, tombol Update akan melaporkan galat dan tidak memasang apa pun. Pilihannya: jadikan repo publik (lisensinya MIT, tidak ada rahasia di dalamnya), atau pakai repo rilis terpisah yang publik. Rincian dan langkahnya ada di `docs/UPDATE.md`.
 
 Kunci penandatangan updater sudah dibuat untuk repo ini dengan generator resmi Tauri, tanpa kata sandi. Yang ada di repo hanya public key di `tauri.conf.json`; kunci privatnya disimpan sebagai secret GitHub `TAURI_SIGNING_PRIVATE_KEY`, tidak pernah di repo. Rinciannya di `docs/UPDATE.md`.
+
+## Tema
+
+Preferences punya pilihan tema **Light**, **Dark**, dan **Blue**. Tema berlaku langsung tanpa restart, tersimpan di berkas pengaturan, dan dipakai lagi saat aplikasi dibuka berikutnya. Yang berubah bukan hanya latar: jendela, daftar service, kolom port, menu popup, popover update, panel, dialog, tombol bawah, dan kotak isian ikut berganti.
 
 ## Yang sudah jalan dan yang belum
 

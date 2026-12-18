@@ -57,3 +57,13 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 Workflow `.github/workflows/build-windows.yml` membangun `Larasan_<versi>_x64-setup.exe` (NSIS, target `x86_64-pc-windows-msvc`) di runner Windows milik GitHub, menghitung SHA256, menyimpannya sebagai artifact, dan melampirkannya ke rilis saat ada tag `v*`.
 
 Kejujuran soal status: workflow ini **belum pernah dijalankan**. Repo GitHub masih kosong dan tidak ada satu pun run CI, jadi tidak ada installer yang bisa diunduh sekarang. Yang sudah diperiksa di mesin Linux: YAML-nya valid, perintah `cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis` sesuai CLI Tauri 2, dan path hasil build cocok dengan `src-tauri/target/<triple>/release/bundle/nsis`. Angka ukuran installer dan RAM idle tetap harus diukur setelah build pertama berhasil.
+
+## Penyiapan komponen, tema, dan pembaruan
+
+| Bagian | Status |
+| --- | --- |
+| Membaca manifes vendor (Apache Lounge, releases.json PHP, sha256sums MariaDB) | teruji dengan berkas contoh asli di `crates/larasan-core/testdata`, 104 tes lulus |
+| Mengunduh dan mengekstrak komponen | belum pernah dijalankan di Windows; butuh `curl.exe` dan internet |
+| Memakai PHP dari PATH | logika pencarian PATH teruji; jalur service belum diuji di Windows |
+| Tema Light, Dark, Blue | teruji lewat render UI; penyimpanan tema teruji di `larasan-core` |
+| Tombol Check for updates | UI teruji lewat render; jalur unduh dan pasang belum diuji karena butuh rilis nyata |
