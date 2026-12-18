@@ -40,7 +40,7 @@ impl AppState {
                 // yang tadi menyala. Sebelum ini nilainya tidak dibaca siapa
                 // pun, jadi centangnya tidak berpengaruh.
                 if core.settings().autostart_on_launch {
-                    let laporan = core.start_all();
+                    let laporan = core.start_all(&larasan_core::download::CurlFetcher::system());
                     notes.extend(laporan.notes);
                     notes.extend(
                         laporan

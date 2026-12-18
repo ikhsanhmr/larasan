@@ -416,6 +416,10 @@ pub fn write_vhosts(
 /// dilaporkan pemanggil adalah paket Apache yang tidak lengkap, bukan modul
 /// satu per satu.
 fn modul_ada(path: &str, server_root: &Path) -> bool {
+    // httpd.conf boleh menulis path modul dengan tanda kutip:
+    // LoadModule foo_module "modules/mod_foo.so". Tanpa dibuang, kutipnya
+    // dianggap bagian nama berkas dan modul yang ada dilaporkan hilang.
+    let path = path.trim().trim_matches('"');
     let berkas = Path::new(path);
     if berkas.is_absolute() {
         return berkas.exists();
@@ -446,6 +450,51 @@ fn baris_loadmodule(line: &str, server_root: &Path) -> String {
     format!(
         "#LoadModule {nama} {path}   # not loaded: the file is not in this Apache folder, so Apache would stop before it opens a port"
     )
+}
+
+/// Menulis ulang baris `Listen` di berkas include (mis. conf/extra/httpd-ssl.conf)
+/// supaya hanya mengikat loopback.
+///
+/// httpd.conf yang ditambal Larasan hanya mendengarkan 127.0.0.1, tetapi berkas
+/// include yang diaktifkan pengguna membawa `Listen 443` sendiri, dan baris itu
+/// mengikat SEMUA antarmuka. Larasan adalah server lokal: mengubahnya menjadi
+/// 127.0.0.1 mempertahankan fungsinya (SSL tetap dilayani di localhost) tanpa
+/// membuka port ke jaringan. Mengembalikan `Some(isi_baru)` kalau ada yang
+/// berubah, `None` kalau tidak ada yang perlu diubah.
+pub fn loopback_kan_listen(text: &str) -> Option<String> {
+    let mut berubah = false;
+    let mut baris_baru: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Listen") {
+            let spec = rest.trim();
+            let alamat = spec.rsplit_once(':').map(|(alamat, _)| alamat);
+            let perlu = match alamat {
+                // "Listen 443" tanpa alamat mengikat semua antarmuka.
+                None => true,
+                Some(alamat) => {
+                    !(alamat == "127.0.0.1" || alamat.eq_ignore_ascii_case("localhost"))
+                }
+            };
+            if perlu && !spec.is_empty() {
+                let port = match spec.rsplit_once(':') {
+                    Some((_, port)) => port.to_string(),
+                    None => spec.to_string(),
+                };
+                let indent = &line[..line.len() - line.trim_start().len()];
+                baris_baru.push(format!("{indent}Listen 127.0.0.1:{port}"));
+                berubah = true;
+                continue;
+            }
+        }
+        baris_baru.push(line.to_string());
+    }
+    if !berubah {
+        return None;
+    }
+    let mut hasil = baris_baru.join("\n");
+    hasil.push('\n');
+    Some(hasil)
 }
 
 /// Daftar modul yang diminta sebuah httpd.conf tetapi berkasnya tidak ada di
@@ -869,6 +918,38 @@ mod tests {
             "mod_proxy_fcgi harus aktif, isinya: {patched}"
         );
         assert!(!patched.contains("# LoadModule rewrite_module"));
+    }
+
+    #[test]
+    fn modul_dengan_tanda_kutip_tetap_dikenali() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("modules")).expect("modules");
+        std::fs::write(root.join("modules").join("mod_ssl.so"), "stub").expect("modul");
+        let layout = layout_for(root);
+        let sample = "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module \"modules/mod_ssl.so\"\nLoadModule rewrite_module \"modules/mod_rewrite.so\"\n";
+        let patched = patch_httpd_conf(sample, &Settings::default(), &layout, root);
+        assert!(
+            patched.contains("LoadModule ssl_module \"modules/mod_ssl.so\""),
+            "modul yang ada tidak boleh dinonaktifkan hanya karena dikutip, isinya: {patched}"
+        );
+        assert!(
+            patched.contains("#LoadModule rewrite_module"),
+            "modul yang benar-benar hilang tetap dinonaktifkan, isinya: {patched}"
+        );
+    }
+
+    #[test]
+    fn loopback_kan_listen_mengubah_baris_yang_mengikat_semua_antarmuka() {
+        let sample = "Listen 443\nListen 0.0.0.0:8443\nListen 127.0.0.1:9443\nListen localhost:10443\nSSLEngine on\n";
+        let hasil = loopback_kan_listen(sample).expect("ada yang berubah");
+        assert!(hasil.contains("Listen 127.0.0.1:443"));
+        assert!(hasil.contains("Listen 127.0.0.1:8443"));
+        assert!(hasil.contains("Listen 127.0.0.1:9443"));
+        // localhost sudah loopback: tidak diubah.
+        assert!(hasil.contains("Listen localhost:10443"));
+        assert!(hasil.contains("SSLEngine on"));
+        assert_eq!(loopback_kan_listen("Listen 127.0.0.1:443\n"), None);
     }
 
     #[test]

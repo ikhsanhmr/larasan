@@ -120,7 +120,7 @@ fn perbaiki_apache_kalau_perlu(state: &State<'_, AppState>) -> Result<Option<Str
 #[tauri::command]
 pub async fn start_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
     let catatan = perbaiki_apache_kalau_perlu(&state)?;
-    let mut report = state.with(|core| Ok(core.start_all()))?;
+    let mut report = state.with(|core| Ok(core.start_all(&CurlFetcher::system())))?;
     if let Some(note) = catatan {
         report.notes.insert(0, note);
     }
@@ -259,7 +259,10 @@ pub async fn start_profile(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
-    state.with(|core| core.start_profile(&name).map_err(error_text))
+    state.with(|core| {
+        core.start_profile(&name, &CurlFetcher::system())
+            .map_err(error_text)
+    })
 }
 
 #[tauri::command]

@@ -1115,11 +1115,24 @@ impl Larasan {
         Ok(())
     }
 
-    pub fn start_all(&mut self) -> ActionReport {
+    pub fn start_all(&mut self, fetcher: &dyn crate::download::Fetcher) -> ActionReport {
         let notes = self.rebuild_specs();
         let mut report = ActionReport {
             notes,
             ..Default::default()
+        };
+        // Pemeriksaan paket Apache ada di sini, bukan di lapisan command,
+        // supaya tray dan autostart mendapat jalur yang sama.
+        let apache_siap = match self.siapkan_apache(fetcher) {
+            Ok(Some(catatan)) => {
+                report.notes.push(catatan);
+                true
+            }
+            Ok(None) => true,
+            Err(err) => {
+                report.failed.push(format!("apache: {err}"));
+                false
+            }
         };
         let ids: Vec<String> = self
             .manager
@@ -1128,6 +1141,9 @@ impl Larasan {
             .map(|spec| spec.id)
             .collect();
         for id in ids {
+            if id == "apache" && !apache_siap {
+                continue;
+            }
             // Port yang dipegang program lain tidak pernah dipakai: Larasan
             // pindah ke port bebas dan melaporkannya, bukan gagal setengah
             // jalan lalu meninggalkan proses yatim.
@@ -1185,7 +1201,11 @@ impl Larasan {
         report
     }
 
-    pub fn start_profile(&mut self, name: &str) -> Result<ActionReport> {
+    pub fn start_profile(
+        &mut self,
+        name: &str,
+        fetcher: &dyn crate::download::Fetcher,
+    ) -> Result<ActionReport> {
         let profile = self
             .state
             .profiles
@@ -1214,7 +1234,21 @@ impl Larasan {
             notes,
             ..Default::default()
         };
+        let apache_siap = match self.siapkan_apache(fetcher) {
+            Ok(Some(catatan)) => {
+                report.notes.push(catatan);
+                true
+            }
+            Ok(None) => true,
+            Err(err) => {
+                report.failed.push(format!("apache: {err}"));
+                false
+            }
+        };
         for service in plan.services {
+            if service == "apache" && !apache_siap {
+                continue;
+            }
             if let Err(err) = self.ensure_database_initialised(&service) {
                 report.failed.push(format!("{service}: {err}"));
                 continue;
@@ -1750,6 +1784,42 @@ impl Larasan {
             jumlah_so,
             modul_hilang: hilang,
         }
+    }
+
+    /// Memeriksa paket Apache dan memasang ulangnya sekali kalau tidak
+    /// lengkap, dengan mengunduh lewat fetcher. Dipakai jalur start yang tidak
+    /// lewat lapisan command: start_all (tray, autostart) dan start_profile.
+    pub fn siapkan_apache(
+        &mut self,
+        fetcher: &dyn crate::download::Fetcher,
+    ) -> Result<Option<String>> {
+        let (versi, jumlah_so, modul_hilang) = match self.periksa_apache() {
+            ApacheSiap::Siap | ApacheSiap::TidakBisaDiperbaiki { .. } => return Ok(None),
+            ApacheSiap::PerluPerbaikan {
+                jumlah_so,
+                modul_hilang,
+                ..
+            } => (
+                self.versi_aktif("apache")
+                    .ok_or_else(|| Error::config("Apache is not installed".to_string()))?,
+                jumlah_so,
+                modul_hilang,
+            ),
+        };
+        let _ = (jumlah_so, modul_hilang);
+        let checksum = self.checksum_perbaikan("apache", &versi).ok_or_else(|| {
+            Error::config(format!(
+                "Apache {versi} was installed by an older Larasan that did not record the SHA-256 of its download, and this version has no checksum built into the app, so it cannot be reinstalled automatically without verifying it. Open Components, press Repair on Apache and paste the SHA-256 from the vendor's page."
+            ))
+        })?;
+        let template = crate::catalog::find_template("apache")
+            .ok_or_else(|| Error::config("component 'apache' is not in the catalog".to_string()))?;
+        let mut component = crate::catalog::resolve(&template, &versi, Some(&checksum))?;
+        if let Some(url) = self.url_tersimpan("apache", &versi) {
+            component.url = url;
+        }
+        let prepared = crate::download::prepare_component(&component, &self.layout, fetcher)?;
+        self.perbaiki_apache_dengan(&component, &prepared)
     }
 
     /// Memeriksa paket Apache dan, kalau tidak lengkap, memasang ulangnya
@@ -2410,7 +2480,51 @@ impl Larasan {
         let patched =
             vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout, &server_root);
         crate::paths::write_atomic(&target, patched.as_bytes())?;
+        // Berkas include yang diaktifkan pengguna (mis. conf/extra/httpd-ssl.conf)
+        // membawa Listen sendiri yang mengikat semua antarmuka. Larasan adalah
+        // server lokal, jadi baris itu diubah menjadi 127.0.0.1.
+        self.loopbackkan_include(&patched, &server_root, 0);
         Ok(target)
+    }
+
+    /// Menelusuri berkas `Include`/`IncludeOptional` yang aktif di sebuah
+    /// httpd.conf dan memastikan tidak ada `Listen` yang mengikat antarmuka
+    /// selain loopback. Mengembalikan berkas yang diubah.
+    fn loopbackkan_include(
+        &self,
+        conf_text: &str,
+        server_root: &std::path::Path,
+        kedalaman: usize,
+    ) -> Vec<std::path::PathBuf> {
+        let mut diubah = Vec::new();
+        if kedalaman > 2 {
+            return diubah;
+        }
+        for baris in conf_text.lines() {
+            let trimmed = baris.trim();
+            let Some(sisa) = trimmed
+                .strip_prefix("IncludeOptional ")
+                .or_else(|| trimmed.strip_prefix("Include "))
+            else {
+                continue;
+            };
+            let pola = sisa.trim().trim_matches('"');
+            if pola.is_empty() || pola.starts_with("http://") || pola.starts_with("https://") {
+                continue;
+            }
+            for berkas in berkas_include(server_root, pola) {
+                let Ok(isi) = std::fs::read_to_string(&berkas) else {
+                    continue;
+                };
+                if let Some(baru) = vhost::loopback_kan_listen(&isi) {
+                    if crate::paths::write_atomic(&berkas, baru.as_bytes()).is_ok() {
+                        diubah.push(berkas.clone());
+                    }
+                    let _ = self.loopbackkan_include(&baru, server_root, kedalaman + 1);
+                }
+            }
+        }
+        diubah
     }
 
     fn ensure_nginx_conf(&self) -> Result<PathBuf> {
@@ -3471,6 +3585,52 @@ mod tests {
             pesan.contains("ServerRoot") && pesan.contains("Module files found"),
             "galat harus menyebut ServerRoot dan jumlah berkas modul, isinya: {pesan}"
         );
+    }
+
+    /// Berkas include yang diaktifkan pengguna tidak boleh membuat Apache
+    /// mendengarkan di luar loopback.
+    #[test]
+    fn listen_di_berkas_include_diubah_ke_loopback() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf").join("extra")).expect("extra");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\nInclude conf/extra/httpd-ssl.conf\n",
+        )
+        .expect("conf");
+        std::fs::write(
+            versi.join("conf").join("extra").join("httpd-ssl.conf"),
+            "Listen 443\n<VirtualHost *:443>\nSSLEngine on\n</VirtualHost>\n",
+        )
+        .expect("ssl conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        engine.ensure_apache_conf().expect("conf");
+        let ssl = std::fs::read_to_string(versi.join("conf").join("extra").join("httpd-ssl.conf"))
+            .expect("ssl conf");
+        assert!(
+            ssl.contains("Listen 127.0.0.1:443"),
+            "Listen di berkas include harus loopback, isinya: {ssl}"
+        );
+        assert!(
+            !ssl.lines().any(|l| l.trim() == "Listen 443"),
+            "tidak boleh ada Listen tanpa alamat, isinya: {ssl}"
+        );
+        assert!(ssl.contains("SSLEngine on"), "isi lain tidak boleh berubah");
     }
 
     #[test]
@@ -5610,6 +5770,53 @@ pub struct RepairReport {
     pub dihapus: bool,
     /// Service komponen ini dihentikan dulu karena sedang menyala.
     pub dihentikan: bool,
+}
+
+/// Berkas yang cocok dengan satu baris Include. Path relatif dihitung dari
+/// ServerRoot, sama seperti Apache. Pola `*` hanya didukung di nama berkas.
+fn berkas_include(server_root: &std::path::Path, pola: &str) -> Vec<std::path::PathBuf> {
+    let path = std::path::Path::new(pola);
+    let absolut = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        server_root.join(path)
+    };
+    let teks = absolut.to_string_lossy().to_string();
+    if !teks.contains('*') {
+        return if absolut.is_file() {
+            vec![absolut]
+        } else {
+            Vec::new()
+        };
+    }
+    let Some(folder) = absolut.parent() else {
+        return Vec::new();
+    };
+    let Some(nama) = absolut.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return Vec::new();
+    };
+    let (awal, akhir) = match nama.split_once('*') {
+        Some((awal, akhir)) => (awal.to_string(), akhir.to_string()),
+        None => return Vec::new(),
+    };
+    let Ok(isi) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut hasil: Vec<std::path::PathBuf> = isi
+        .filter_map(|item| item.ok())
+        .map(|item| item.path())
+        .filter(|path| path.is_file())
+        .filter(|path| {
+            path.file_name()
+                .map(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with(&awal) && n.ends_with(&akhir)
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    hasil.sort();
+    hasil
 }
 
 /// Jumlah berkas .so di folder modules sebuah paket Apache.
