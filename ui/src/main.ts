@@ -524,13 +524,18 @@ function countError(raw: string): string | null {
   return null;
 }
 
+// Aturan TLD harus sama dengan aturan nama situs di engine: huruf kecil,
+// angka dan tanda hubung, tanpa titik. "co.uk" bukan TLD yang sah di sini.
 function tldError(raw: string): string | null {
   const text = raw.trim();
   if (text === "") {
     return "Enter a top-level domain such as test.";
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(text)) {
-    return "Use letters, digits, dots and hyphens.";
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(text)) {
+    return "Use lowercase letters, digits and hyphens, without dots.";
+  }
+  if (text.endsWith("-")) {
+    return "Do not end with a hyphen.";
   }
   return null;
 }
@@ -769,18 +774,22 @@ function openSettings(): void {
 
 // ---------------------------------------------------------------- dialog
 
-type TextPrompt = {
+type DialogField = {
+  key: string;
   label: string;
   hint?: string;
+  placeholder?: string;
   validate: (raw: string) => string | null;
 };
 
-// Satu kolom teks dengan validasi. Enter menjalankan Run karena Run satu-satunya
-// tombol submit di form; Cancel adalah tombol biasa.
-function askText(title: string, prompt: TextPrompt): Promise<string | null> {
+// Form dialog sederhana dengan validasi per kolom. Run adalah satu-satunya
+// tombol submit (Enter menjalankan Run) dan nonaktif selama ada kolom yang
+// belum valid; Cancel tombol biasa.
+function askForm(title: string, fields: DialogField[]): Promise<Record<string, string> | null> {
   const dialog = el<HTMLDialogElement>("dialog");
   const form = el<HTMLFormElement>("dialog-form");
   const body = el<HTMLDivElement>("dialog-body");
+  const ok = el<HTMLButtonElement>("dialog-ok");
   const cancel = el<HTMLButtonElement>("dialog-cancel");
 
   // Dialog yang tertinggal terbuka tidak boleh membuat showModal() gagal.
@@ -789,36 +798,49 @@ function askText(title: string, prompt: TextPrompt): Promise<string | null> {
   }
 
   el("dialog-title").textContent = title;
+  ok.textContent = "Run";
   body.innerHTML = "";
-  const wrap = document.createElement("label");
-  wrap.appendChild(document.createTextNode(prompt.label));
-  const input = document.createElement("input");
-  input.type = "text";
-  input.name = "name";
-  input.autofocus = true;
-  input.required = true;
-  input.spellcheck = false;
-  wrap.appendChild(input);
-  if (prompt.hint) {
-    const hint = document.createElement("span");
-    hint.className = "panel-note";
-    hint.textContent = prompt.hint;
-    wrap.appendChild(hint);
-  }
-  const error = document.createElement("span");
-  error.className = "field-error";
-  error.setAttribute("role", "alert");
-  wrap.appendChild(error);
-  body.appendChild(wrap);
+  const inputs = new Map<string, HTMLInputElement>();
+  const errors = new Map<string, HTMLSpanElement>();
 
-  return new Promise<string | null>((resolve) => {
+  fields.forEach((field, index) => {
+    const wrap = document.createElement("label");
+    wrap.appendChild(document.createTextNode(field.label));
+    const input = document.createElement("input");
+    input.type = "text";
+    input.name = field.key;
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    if (field.placeholder) {
+      input.placeholder = field.placeholder;
+    }
+    if (index === 0) {
+      input.autofocus = true;
+      input.required = true;
+    }
+    wrap.appendChild(input);
+    if (field.hint) {
+      const hint = document.createElement("span");
+      hint.className = "panel-note";
+      hint.textContent = field.hint;
+      wrap.appendChild(hint);
+    }
+    const error = document.createElement("span");
+    error.className = "field-error";
+    error.setAttribute("role", "alert");
+    wrap.appendChild(error);
+    body.appendChild(wrap);
+    inputs.set(field.key, input);
+    errors.set(field.key, error);
+  });
+
+  return new Promise<Record<string, string> | null>((resolve) => {
     let settled = false;
-    const finish = (value: string | null): void => {
+    const finish = (value: Record<string, string> | null): void => {
       if (settled) {
         return;
       }
       settled = true;
-      input.removeEventListener("input", onInput);
       form.removeEventListener("submit", onSubmit);
       cancel.removeEventListener("click", onCancel);
       dialog.removeEventListener("cancel", onCancel);
@@ -828,14 +850,34 @@ function askText(title: string, prompt: TextPrompt): Promise<string | null> {
       resolve(value);
     };
     const validate = (): boolean => {
-      const message = prompt.validate(input.value);
-      error.textContent = message ?? "";
-      if (message === null) {
-        input.removeAttribute("aria-invalid");
-      } else {
-        input.setAttribute("aria-invalid", "true");
+      let valid = true;
+      for (const field of fields) {
+        const input = inputs.get(field.key);
+        const message = field.validate(input?.value ?? "");
+        const error = errors.get(field.key);
+        if (error) {
+          error.textContent = message ?? "";
+        }
+        if (input) {
+          if (message === null) {
+            input.removeAttribute("aria-invalid");
+          } else {
+            input.setAttribute("aria-invalid", "true");
+          }
+        }
+        if (message !== null) {
+          valid = false;
+        }
       }
-      return message === null;
+      ok.disabled = !valid;
+      return valid;
+    };
+    const collect = (): Record<string, string> => {
+      const values: Record<string, string> = {};
+      for (const field of fields) {
+        values[field.key] = (inputs.get(field.key)?.value ?? "").trim();
+      }
+      return values;
     };
     const onInput = (): void => {
       validate();
@@ -843,24 +885,25 @@ function askText(title: string, prompt: TextPrompt): Promise<string | null> {
     const onSubmit = (event: SubmitEvent): void => {
       event.preventDefault();
       if (!validate()) {
-        input.focus();
+        inputs.get(fields[0].key)?.focus();
         return;
       }
-      finish(input.value.trim());
+      finish(collect());
     };
     const onCancel = (): void => {
       finish(null);
     };
-    input.addEventListener("input", onInput);
+    for (const input of inputs.values()) {
+      input.addEventListener("input", onInput);
+    }
     form.addEventListener("submit", onSubmit);
     cancel.addEventListener("click", onCancel);
     // Escape membatalkan lewat kejadian cancel. Kejadian close tidak dipakai:
-    // dialog yang ditutup paksa (misalnya sisa dialog sebelumnya) tidak boleh
-    // membatalkan permintaan yang baru.
+    // dialog yang ditutup paksa tidak boleh membatalkan permintaan yang baru.
     dialog.addEventListener("cancel", onCancel);
     validate();
     dialog.showModal();
-    input.focus();
+    inputs.get(fields[0].key)?.focus();
   });
 }
 
@@ -881,17 +924,45 @@ function projectNameError(raw: string): string | null {
   return null;
 }
 
+// Jenis Quick App yang mengunduh arsip wajib menyertakan SHA-256: engine
+// menolak memasang tanpa checksum. Daftar ini harus sama dengan
+// crates/larasan-core/src/quicksite.rs (WordPress memakai latest.zip).
+const QUICK_APP_ARCHIVE: Record<string, { url: string; help: string }> = {
+  wordpress: {
+    url: "https://wordpress.org/latest.zip",
+    help: "wordpress.org lists the SHA-256 for latest.zip on its release page. Paste the 64-character value here; Larasan will not unpack the archive without it.",
+  },
+};
+
 async function openQuickApp(kind: string, title: string): Promise<void> {
-  const name = await askText(title, {
-    label: "Project name (lowercase letters, digits, hyphens)",
-    hint: "The folder is created in www with this name.",
-    validate: projectNameError,
-  });
-  if (name === null) {
+  const archive = QUICK_APP_ARCHIVE[kind];
+  const fields: DialogField[] = [
+    {
+      key: "name",
+      label: "Project name (lowercase letters, digits, hyphens)",
+      hint: "The folder is created in www with this name.",
+      validate: projectNameError,
+    },
+  ];
+  if (archive) {
+    fields.push({
+      key: "checksum",
+      label: "SHA-256 checksum of the archive",
+      hint: archive.help,
+      placeholder: "64 hexadecimal characters",
+      validate: (raw: string) => checksumError(raw, true, "Paste the SHA-256 for latest.zip from wordpress.org."),
+    });
+  }
+  const values = await askForm(title, fields);
+  if (values === null) {
     return;
   }
+  const args: Record<string, unknown> = { kind, name: values.name };
+  if (archive) {
+    args.checksum = (values.checksum ?? "").toLowerCase();
+  }
   try {
-    const plan = await call<{ name: string; dir: string }>("quick_app", { kind, name });
+    const plan = await call<{ name: string; dir: string }>("quick_app", args);
     banner(`Project ${plan.name} created at ${plan.dir}`, "success");
   } catch {
     // call() sudah menampilkan galatnya di banner.
@@ -2186,10 +2257,14 @@ function versionError(raw: string): string | null {
   return null;
 }
 
-function checksumError(raw: string, required: boolean): string | null {
+function checksumError(
+  raw: string,
+  required: boolean,
+  emptyMessage = "Paste the SHA256 you trust; this vendor publishes none.",
+): string | null {
   const text = raw.trim();
   if (text === "") {
-    return required ? "Paste the SHA256 you trust; this vendor publishes none." : null;
+    return required ? emptyMessage : null;
   }
   if (!/^[A-Fa-f0-9]{64}$/.test(text)) {
     return "A SHA256 is 64 hexadecimal characters.";
