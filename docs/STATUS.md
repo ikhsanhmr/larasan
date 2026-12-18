@@ -8,7 +8,7 @@ Tanggal: 17 Desember 2026.
 
 _Diperbarui 18 Desember 2026._
 
-Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **229 tes lulus**.
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **250 tes lulus**.
 
 | Bagian | Yang diuji |
 | --- | --- |
@@ -25,7 +25,7 @@ Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p laras
 | `backup` | rotasi backup, menolak hasil dump kosong |
 | `ssl`, `ngrok`, `quicksite`, `profiles` | rencana perintah, validasi, penyimpanan token |
 | `secret` | kata sandi 32 byte dari CSPRNG, berkas rahasia berizin 600, tanpa berkas sementara tertinggal |
-| `dbinit` | SQL user/database awal MySQL dan PostgreSQL, penanda selesai, galat yang menyebut klien yang hilang |
+| `dbinit` | SQL user/database awal MySQL dan PostgreSQL, penanda selesai yang dibuktikan dengan koneksi, kata sandi root MariaDB acak, `pg_hba.conf` datadir lama diperketat ke `scram-sha-256` lewat klien tiruan, galat yang menyebut klien yang hilang |
 
 ## Sudah ditulis, belum bisa diuji di sini
 
@@ -48,7 +48,9 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 
 ## Sudah ada, belum diuji di Windows
 
-- Pembuatan user dan database awal: setelah service database menyala, Larasan membuat database `larasan` dan user `larasan` dengan kata sandi acak di `data/secrets/`, lalu menandainya selesai di `data/<engine>/.larasan-app-user-ok`. Verifikasi di Windows: Start All, lalu `mariadb -u larasan -p larasan` dan `psql -U larasan -d larasan`.
+- Pembuatan user dan database awal: setelah service database menyala, Larasan membuat database `larasan` dan user `larasan` dengan kata sandi acak di `data/secrets/`, lalu menandainya selesai di `data/<engine>/.larasan-app-user-ok`. Penanda itu tidak dipercaya begitu saja: setiap kali service dinyalakan, Larasan mencoba masuk sebagai `larasan`, dan kalau gagal penandanya dibuang lalu langkahnya diulang sekali. Verifikasi di Windows: Start All, lalu `mariadb -u larasan -p larasan` dan `psql -U larasan -d larasan` dengan kata sandi dari `data/secrets/`.
+- Kata sandi root MariaDB: dibuat acak di `data/secrets/mysql-root-password.txt` dan disetel di akhir skrip SQL, lalu dipakai `mysqldump` dan restore lewat `MYSQL_PWD`. Verifikasi di Windows: `mariadb -u root -p` tanpa kata sandi harus ditolak, dan Backup tetap berhasil.
+- `pg_hba.conf` datadir lama: data directory PostgreSQL yang dibuat versi lama memakai `trust` untuk koneksi host. Saat service dinyalakan, Larasan menyetel kata sandi superuser lewat koneksi trust yang masih ada, menulis `pg_hba.conf` baru secara atomik (`trust` menjadi `scram-sha-256`), lalu meminta server membaca ulang lewat `psql`. Verifikasi di Windows: pasang PostgreSQL, ganti `pg_hba.conf` ke `trust`, Start, lalu `psql -h 127.0.0.1 -U postgres` tanpa kata sandi harus ditolak.
 
 ## Belum ada sama sekali
 

@@ -463,14 +463,30 @@ impl Larasan {
             _ => return None,
         };
         let base = self.active_dir(component)?;
+        let mut catatan: Vec<String> = Vec::new();
+        if engine == "postgres" {
+            // Data directory dari versi lama masih memakai `trust` untuk
+            // koneksi host: siapa pun di mesin ini bisa masuk sebagai
+            // superuser. Berkasnya diperbaiki setiap kali service dinyalakan;
+            // fungsi itu tidak melakukan apa pun kalau sudah benar.
+            let data = self.layout.data().join("postgres");
+            match dbinit::harden_postgres(&self.layout, &base, port, &data) {
+                Ok(Some(note)) => catatan.push(note),
+                Ok(None) => {}
+                // Gagal memperbaiki bukan alasan menyembunyikan keadaan: service
+                // tetap jalan, tetapi koneksi tanpa kata sandi masih terbuka.
+                Err(err) => catatan.push(format!("pg_hba.conf could not be tightened: {err}")),
+            }
+        }
         Some(
             dbinit::ensure(&self.layout, engine, &base, port).map(|access| {
-                format!(
+                catatan.push(format!(
                     "database {} and user {} are ready, the password is in {}",
                     access.database,
                     access.user,
                     access.password_path.display()
-                )
+                ));
+                catatan.join("; ")
             }),
         )
     }
@@ -1666,7 +1682,7 @@ impl Larasan {
                 let root = self
                     .active_dir("mariadb")
                     .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
-                backup::mysql_restore(&root, &self.state.settings, &plan)
+                backup::mysql_restore(&self.layout, &root, &self.state.settings, &plan)
             }
             _ => {
                 let root = self

@@ -70,6 +70,15 @@ pub fn postgres_env(layout: &Layout) -> Vec<(String, String)> {
     }
 }
 
+/// Kata sandi root MariaDB untuk `mysqldump` dan restore.
+///
+/// Sejak kata sandi root dibuat acak oleh `dbinit`, kedua perintah itu tidak
+/// bisa lagi masuk tanpa kata sandi. Nilainya lewat environment, bukan
+/// argumen perintah.
+pub fn mysql_env(layout: &Layout) -> Vec<(String, String)> {
+    crate::dbinit::mysql_env(layout)
+}
+
 /// Berkas sementara di sebelah nama akhir. Dump tidak pernah ditulis langsung
 /// ke nama akhir, jadi dump yang terputus tidak pernah terlihat seperti backup
 /// yang sah.
@@ -160,7 +169,7 @@ pub fn mysql_dump(
             format!("--result-file={}", partial.to_string_lossy()),
             database.to_string(),
         ],
-        env: Vec::new(),
+        env: mysql_env(layout),
         dest,
         database: database.to_string(),
         kind: DumpKind::MySql,
@@ -607,9 +616,14 @@ pub fn plan_restore(
     })
 }
 
-pub fn mysql_restore(mysql_root: &Path, settings: &Settings, plan: &RestorePlan) -> RestoreCommand {
+pub fn mysql_restore(
+    layout: &Layout,
+    mysql_root: &Path,
+    settings: &Settings,
+    plan: &RestorePlan,
+) -> RestoreCommand {
     RestoreCommand {
-        env: Vec::new(),
+        env: mysql_env(layout),
         program: mysql_root.join("bin").join(platform::exe_name("mysql")),
         args: vec![
             "--host=127.0.0.1".to_string(),
@@ -1073,6 +1087,7 @@ mod tests {
         let plan = plan_restore(&layout, "postgres", "toko", &dump, true).expect("rencana");
 
         let mysql = mysql_restore(
+            &layout,
             dir.path(),
             &Settings::default(),
             &RestorePlan {
