@@ -141,6 +141,68 @@ const openQuick = async (kind) => {
   ok("teks log memakai warna terang di tema gelap", getComputedStyle(pre).color !== "rgb(0, 0, 0)", getComputedStyle(pre).color);
   ok("panel log punya tombol Refresh", [...document.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Refresh"));
 
+  // Banner Sync sites untuk setiap bentuk SyncReport.
+  const frame = async (query) => {
+    const frameNode = document.createElement("iframe");
+    frameNode.width = 1024;
+    frameNode.height = 700;
+    frameNode.src = location.pathname + "?" + query;
+    document.body.appendChild(frameNode);
+    await new Promise((resolve) => { frameNode.onload = resolve; });
+    await wait(950);
+    return frameNode;
+  };
+  const syncBanner = async (query) => {
+    const frameNode = await frame(query);
+    const doc = frameNode.contentDocument;
+    const button = [...doc.querySelectorAll("#port-list .link-btn")].find((node) => node.textContent === "Sync sites");
+    button.click();
+    await wait(450);
+    const node = doc.getElementById("banner");
+    const result = { text: node.textContent, title: node.title, kind: node.className };
+    frameNode.remove();
+    return result;
+  };
+
+  const reloaded = await syncBanner("sync=reloaded");
+  ok("sync: Apache reloaded disebut", reloaded.text === "3 vhost files written, hosts updated, Apache reloaded.", reloaded.text);
+  const notRunning = await syncBanner("sync=notrunning");
+  ok("sync: web server berhenti disebut apa adanya",
+    notRunning.text === "3 vhost files written, hosts unchanged. Apache is not running, so the change applies the next time it starts.",
+    notRunning.text);
+  const notInstalled = await syncBanner("sync=notinstalled");
+  ok("sync: tanpa web server terpasang disebut",
+    notInstalled.text === "3 vhost files written. No web server is installed yet, so nothing was reloaded.",
+    notInstalled.text);
+  const skipped = await syncBanner("sync=skipped");
+  ok("sync: folder terlewat dihitung dan dinamai",
+    skipped.text === "3 vhost files written, hosts updated, Apache reloaded, 1 folder in www was skipped." && skipped.title.includes("shop"),
+    skipped.text + " / " + skipped.title);
+  const legacy = await syncBanner("sync=legacy");
+  ok("sync: laporan tanpa field reload tidak menebak",
+    legacy.text === "3 vhost files written, hosts unchanged.", legacy.text);
+  const failed = await syncBanner("sync=fail");
+  ok("sync: galat engine ditampilkan apa adanya",
+    failed.kind.includes("banner--error") && failed.text.includes("could not write") && failed.text.includes("shop.conf"),
+    failed.text);
+
+  // Pause di panel Sites memakai laporan sync yang sama.
+  const sitesFrame = await frame("sync=notrunning");
+  const sitesDoc = sitesFrame.contentDocument;
+  sitesDoc.getElementById("menu-button").click();
+  await wait(160);
+  const wwwItem = [...sitesDoc.querySelectorAll("#menu .menu-item")].find((node) => node.querySelector(".label")?.textContent === "www");
+  wwwItem.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  await wait(90);
+  [...sitesDoc.querySelectorAll("#menu .menu-item")].find((node) => node.querySelector(".label")?.textContent === "Sites...").click();
+  await wait(320);
+  [...sitesDoc.querySelectorAll("#panel-body .link-btn")].find((node) => node.textContent === "Pause").click();
+  await wait(500);
+  const pauseBanner = sitesDoc.getElementById("banner").textContent;
+  ok("Sites: Pause menyertakan hasil sync",
+    pauseBanner.startsWith("laravel-app paused.") && pauseBanner.includes("Apache is not running"), pauseBanner);
+  sitesFrame.remove();
+
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {
   document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);

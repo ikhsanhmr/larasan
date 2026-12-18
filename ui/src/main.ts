@@ -51,6 +51,16 @@ type Snapshot = {
 };
 
 type ActionReport = { started: string[]; failed: string[]; skipped: string[]; notes: string[] };
+
+// Bentuk SyncReport dari engine. reload_skipped baru dikirim engine versi
+// berikutnya; kalau tidak ada, diperlakukan null (tidak ditebak dari snapshot).
+type SyncReport = {
+  files_written: number;
+  hosts_changed: boolean;
+  skipped_folders?: string[];
+  reloaded?: "apache" | "nginx" | null;
+  reload_skipped?: "not-running" | "not-installed" | null;
+};
 type Extension = { name: string; enabled: boolean };
 
 type MenuNode = {
@@ -126,7 +136,7 @@ function syncBannerSpace(): void {
   document.documentElement.style.setProperty("--banner-space", `${Math.round(height)}px`);
 }
 
-function banner(message: string, kind: BannerKind = "info"): void {
+function banner(message: string, kind: BannerKind = "info", detail = ""): void {
   const node = el<HTMLDivElement>("banner");
   if (!message) {
     clearBanner();
@@ -134,6 +144,7 @@ function banner(message: string, kind: BannerKind = "info"): void {
   }
   el("banner-text").textContent = message;
   node.className = `banner banner--${kind}`;
+  node.title = detail;
   node.hidden = false;
   syncBannerSpace();
 }
@@ -142,8 +153,62 @@ function clearBanner(): void {
   const node = el<HTMLDivElement>("banner");
   node.hidden = true;
   node.className = "banner";
+  node.title = "";
   el("banner-text").textContent = "";
   syncBannerSpace();
+}
+
+// Folder www yang tidak bisa ditulis pada sync terakhir, ditampilkan lagi di
+// panel Sites.
+let lastSkippedFolders: string[] = [];
+
+function webServerLabel(id: string | null | undefined): string {
+  if (id === "nginx") {
+    return "Nginx";
+  }
+  if (id === "apache") {
+    return "Apache";
+  }
+  return "The web server";
+}
+
+// Satu kalimat yang menyebut apa yang benar-benar terjadi: berkas ditulis,
+// hosts diubah atau tidak, dan apakah web server dimuat ulang.
+function syncReportText(report: SyncReport): string {
+  const files = `${report.files_written} vhost file${report.files_written === 1 ? "" : "s"} written`;
+  const skipped = report.skipped_folders ?? [];
+  const reloaded = report.reloaded ?? null;
+  const reloadSkipped = report.reload_skipped ?? null;
+  const hosts = `hosts ${report.hosts_changed ? "updated" : "unchanged"}`;
+
+  let text: string;
+  if (reloaded !== null) {
+    text = `${files}, ${hosts}, ${webServerLabel(reloaded)} reloaded`;
+  } else if (reloadSkipped === "not-running") {
+    const server = webServerLabel(snapshot?.settings.web_server ?? null);
+    text = `${files}, ${hosts}. ${server} is not running, so the change applies the next time it starts`;
+  } else if (reloadSkipped === "not-installed") {
+    text = `${files}. No web server is installed yet, so nothing was reloaded`;
+  } else {
+    text = `${files}, ${hosts}`;
+  }
+
+  if (skipped.length > 0) {
+    const noun = skipped.length === 1 ? "folder" : "folders";
+    const verb = skipped.length === 1 ? "was" : "were";
+    text += `, ${skipped.length} ${noun} in www ${verb} skipped`;
+  }
+  return `${text}.`;
+}
+
+function syncReportDetail(report: SyncReport): string {
+  const skipped = report.skipped_folders ?? [];
+  return skipped.length > 0 ? `Skipped in www: ${skipped.join(", ")}` : "";
+}
+
+function showSyncReport(report: SyncReport, prefix = ""): void {
+  lastSkippedFolders = report.skipped_folders ?? [];
+  banner(`${prefix}${syncReportText(report)}`, "success", syncReportDetail(report));
 }
 
 // ---------------------------------------------------------------- helpers
@@ -259,10 +324,10 @@ function renderServices(services: ServiceStatus[]): void {
       sync.addEventListener("click", async () => {
         sync.disabled = true;
         try {
-          const report = await call<{ files_written: number; hosts_changed: boolean }>("sync_sites");
-          banner(`${report.files_written} vhost files written, hosts ${report.hosts_changed ? "updated" : "unchanged"}`, "success");
+          const report = await call<SyncReport>("sync_sites");
+          showSyncReport(report);
         } catch {
-          // call() sudah menampilkan galatnya di banner.
+          // Galat dari engine ditampilkan apa adanya oleh call().
         } finally {
           sync.disabled = false;
         }
@@ -1486,11 +1551,19 @@ function openSites(): void {
       actions.appendChild(
         actionButton(site.paused ? "Resume" : "Pause", () => {
           void (async () => {
+            const change = `${site.name} ${site.paused ? "resumed" : "paused"}. `;
             try {
-              await call("set_site_paused", { name: site.name, paused: !site.paused });
-              banner(`${site.name} ${site.paused ? "resumed" : "paused"}.`, "success");
+              const report = await call<SyncReport>("set_site_paused", {
+                name: site.name,
+                paused: !site.paused,
+              });
+              if (report && typeof report.files_written === "number") {
+                showSyncReport(report, change);
+              } else {
+                banner(change.trim(), "success");
+              }
             } catch {
-              // call() sudah menampilkan galatnya di banner.
+              // Galat dari engine ditampilkan apa adanya oleh call().
             }
             await refresh();
             openSites();
@@ -1502,6 +1575,12 @@ function openSites(): void {
       list.appendChild(row);
     }
     body.appendChild(list);
+    if (lastSkippedFolders.length > 0) {
+      const note = document.createElement("p");
+      note.className = "panel-note";
+      note.textContent = `Skipped in the last sync: ${lastSkippedFolders.join(", ")}. A folder needs an index file (index.php or index.html) to become a site.`;
+      body.appendChild(note);
+    }
   });
 }
 

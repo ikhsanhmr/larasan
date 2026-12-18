@@ -50,6 +50,17 @@
   };
 
   const PARAMS = new URLSearchParams(location.search);
+  // ?sync=reloaded|notrunning|notinstalled|skipped|legacy|fail memilih bentuk
+  // SyncReport yang dikembalikan sync_sites dan set_site_paused.
+  const SYNC = PARAMS.get("sync") || "reloaded";
+  const syncReport = () => {
+    if (SYNC === "fail") throw "could not write C:\\laragon\\etc\\apache2\\sites\\shop.conf: access is denied";
+    if (SYNC === "notrunning") return { sites: [], files_written: 3, hosts_changed: false, skipped_folders: [], reloaded: null, reload_skipped: "not-running" };
+    if (SYNC === "notinstalled") return { sites: [], files_written: 3, hosts_changed: false, skipped_folders: [], reloaded: null, reload_skipped: "not-installed" };
+    if (SYNC === "skipped") return { sites: [], files_written: 3, hosts_changed: true, skipped_folders: ["shop"], reloaded: "apache", reload_skipped: null };
+    if (SYNC === "legacy") return { sites: [], files_written: 3, hosts_changed: false };
+    return { sites: [], files_written: 3, hosts_changed: true, skipped_folders: [], reloaded: "apache", reload_skipped: null };
+  };
   const FAIL = PARAMS.get("fail") === "1";
   const FAILONCE = PARAMS.get("failonce") === "1";
   const SAVEAPPLY = PARAMS.get("nosaveapply") !== "1"; // snapshot memakai pengaturan yang terakhir disimpan
@@ -78,6 +89,8 @@
         return snap;
       }
       if (cmd === "service_status") return SNAPSHOT.services;
+      if (cmd === "sync_sites") return syncReport();
+      if (cmd === "set_site_paused") return syncReport();
       if (cmd === "tail_log") {
         if (LOGFAIL) throw "could not read C:\\laragon\\logs\\apache.log: access is denied";
         return [
