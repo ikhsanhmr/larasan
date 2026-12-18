@@ -23,7 +23,11 @@ pub async fn repair_component(
 ) -> Result<RepairReport, String> {
     let template = catalog::find_template(&id)
         .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
-    let component = catalog::resolve(&template, &version, Some(&checksum)).map_err(error_text)?;
+    let mut component =
+        catalog::resolve(&template, &version, Some(&checksum)).map_err(error_text)?;
+    if let Some(url) = state.with(|core| Ok(core.url_tersimpan(&id, &version)))? {
+        component.url = url;
+    }
     // Unduhan tanpa memegang kunci state (B-32).
     let layout = state.layout()?;
     let prepared =
@@ -97,7 +101,12 @@ fn perbaiki_apache_kalau_perlu(state: &State<'_, AppState>) -> Result<Option<Str
         .ok_or_else(|| format!(
             "Apache {versi} was installed by an older Larasan that did not record the SHA-256 of its download, and this version has no checksum built into the app, so it cannot be reinstalled automatically without verifying it. Open Components, press Repair on Apache and paste the SHA-256 from the vendor's page."
         ))?;
-    let component = catalog::resolve(&template, &versi, Some(&checksum)).map_err(error_text)?;
+    let mut component = catalog::resolve(&template, &versi, Some(&checksum)).map_err(error_text)?;
+    // Arsip yang dulu dipakai mungkin sudah dipindahkan vendor; pakai URL yang
+    // tercatat supaya tidak bergantung pada tebakan.
+    if let Some(url) = state.with(|core| Ok(core.url_tersimpan("apache", &versi)))? {
+        component.url = url;
+    }
     let layout = state.layout()?;
     let prepared =
         larasan_core::download::prepare_component(&component, &layout, &CurlFetcher::system())

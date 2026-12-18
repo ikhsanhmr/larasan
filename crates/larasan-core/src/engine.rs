@@ -1808,6 +1808,11 @@ impl Larasan {
         self.active_dir(id)
     }
 
+    /// URL arsip yang berhasil dipakai saat versi itu dipasang.
+    pub fn url_tersimpan(&self, id: &str, version: &str) -> Option<String> {
+        self.state.component(id).urls.get(version).cloned()
+    }
+
     /// Checksum yang dipakai untuk memasang ulang: yang dicatat saat versi itu
     /// dipasang, atau yang ditanam di aplikasi untuk versi yang didukung.
     /// `None` berarti unduhan tidak bisa diverifikasi, dan pemasangan ulang
@@ -1868,6 +1873,11 @@ impl Larasan {
                 .checksums
                 .insert(report.version.clone(), prepared.checksum.clone());
         }
+        if !prepared.url.is_empty() {
+            entry
+                .urls
+                .insert(report.version.clone(), prepared.url.clone());
+        }
         self.save()?;
         let _ = self.prepare_component_config(&component.id);
         self.rebuild_specs();
@@ -1917,6 +1927,11 @@ impl Larasan {
             entry
                 .checksums
                 .insert(report.version.clone(), prepared.checksum.clone());
+        }
+        if !prepared.url.is_empty() {
+            entry
+                .urls
+                .insert(report.version.clone(), prepared.url.clone());
         }
         self.save()?;
         let _ = self.prepare_component_config(&component.id);
@@ -3323,6 +3338,14 @@ mod tests {
         std::fs::write(situs.join("index.php"), "<?php echo 1;").expect("index");
         let hosts = dir.path().join("hosts-uji");
         std::fs::write(&hosts, "127.0.0.1 laravel-app.test\n").expect("hosts");
+        // Konfigurasi PHP pengguna dan data MariaDB: keduanya di luar folder
+        // versi Apache dan tidak boleh tersentuh repair.
+        let php_ini = engine.layout().etc().join("php").join("php.ini");
+        std::fs::create_dir_all(php_ini.parent().expect("folder php")).expect("folder php");
+        std::fs::write(&php_ini, "memory_limit = 512M\n").expect("php.ini");
+        let datadir = engine.layout().data().join("mariadb");
+        std::fs::create_dir_all(&datadir).expect("datadir");
+        std::fs::write(datadir.join("ibdata1"), "data").expect("ibdata1");
 
         assert!(
             matches!(engine.periksa_apache(), ApacheSiap::PerluPerbaikan { .. }),
@@ -3371,6 +3394,15 @@ mod tests {
             std::fs::read_to_string(&hosts).expect("hosts"),
             "127.0.0.1 laravel-app.test\n",
             "hosts tidak boleh berubah"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&php_ini).expect("php.ini"),
+            "memory_limit = 512M\n",
+            "php.ini pengguna tidak boleh berubah"
+        );
+        assert!(
+            datadir.join("ibdata1").is_file(),
+            "data MariaDB tidak boleh hilang"
         );
         assert!(
             engine
