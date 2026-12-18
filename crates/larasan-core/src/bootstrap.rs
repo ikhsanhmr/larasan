@@ -11,10 +11,13 @@
 //! - windows.php.net: `releases.json` memuat SHA256 untuk setiap build.
 //! - archive.mariadb.org: `sha256sums.txt` di folder versi.
 
+use std::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::InstallKind;
 use crate::error::{Error, Result};
+use crate::version::compare_versions;
 
 pub const APACHE_INDEX_URL: &str = "https://www.apachelounge.com/download/";
 pub const APACHE_BINARIES_BASE: &str = "https://www.apachelounge.com";
@@ -50,35 +53,64 @@ fn normalize_hash(value: &str) -> String {
 }
 
 /// Ambil alamat ZIP Apache terbaru dari halaman unduhan Apache Lounge.
+///
+/// Nama berkas Apache Lounge memuat tanggal build dan folder toolkit
+/// (`/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip`), jadi URL
+/// diambil dari tautan di halaman itu sendiri, bukan disusun dari nomor versi
+/// dengan folder toolkit yang dihardcode. Versi dibandingkan sebagai angka,
+/// bukan sebagai teks, supaya 2.4.72 menang atas 2.4.9.
 pub fn parse_apache_index(html: &str) -> Result<String> {
     let mut best: Option<(String, String)> = None;
     for (index, _) in html.match_indices("httpd-") {
-        let rest = &html[index..];
-        let end = match rest.find('"') {
-            Some(value) => value,
+        let path = match link_path(html, index) {
+            Some(path) => path,
             None => continue,
         };
-        let name = &rest[..end];
-        if !name.ends_with(".zip") || !name.contains("Win64") {
+        if !path.ends_with(".zip") || !path.contains("Win64") {
             continue;
         }
-        let version = name
-            .trim_start_matches("httpd-")
-            .split('-')
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        match &best {
-            Some((current, _)) if current >= &version => {}
-            _ => best = Some((version, name.to_string())),
+        let version = apache_build_version(&path);
+        if version.is_empty() {
+            continue;
+        }
+        let newer = match &best {
+            None => true,
+            Some((current, _)) => compare_versions(&version, current) == Ordering::Greater,
+        };
+        if newer {
+            best = Some((version, path));
         }
     }
-    let (_, name) = best.ok_or_else(|| {
+    let (_, path) = best.ok_or_else(|| {
         Error::config("the Apache Lounge page did not list any Win64 httpd archive")
     })?;
-    Ok(format!(
-        "{APACHE_BINARIES_BASE}/download/VS18/binaries/{name}"
-    ))
+    if path.starts_with("http") {
+        return Ok(path);
+    }
+    Ok(format!("{APACHE_BINARIES_BASE}{path}"))
+}
+
+/// Path tautan yang memuat `httpd-` pada posisi `at`, supaya folder toolkit
+/// ikut terbaca dari halaman. Teks tautan (bukan nilai href) tidak punya
+/// kutip penutup di dekatnya, jadi otomatis dilewati.
+fn link_path(html: &str, at: usize) -> Option<String> {
+    let start = html[..at].rfind('"')? + 1;
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    let path = &rest[..end];
+    if path.contains("httpd-") && !path.contains([' ', '<', '>']) {
+        Some(path.to_string())
+    } else {
+        None
+    }
+}
+
+/// `…/httpd-2.4.72-261209-Win64-VS18.zip` -> `2.4.72-261209`.
+fn apache_build_version(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let rest = name.strip_prefix("httpd-").unwrap_or(name);
+    let cut = rest.to_ascii_lowercase().find("-win").unwrap_or(rest.len());
+    rest[..cut].to_string()
 }
 
 /// Ambil SHA256 dari berkas checksum Apache Lounge (format GPGHash).
@@ -359,5 +391,31 @@ mod tests {
         assert!(found.is_some());
         assert!(find_in_path("php.exe", "C:\\kosong").is_none());
         let _ = std::fs::remove_file(&file);
+    }
+}
+
+#[cfg(test)]
+mod temuan_review {
+    use super::*;
+
+    #[test]
+    fn versi_apache_dibandingkan_numerik() {
+        let html = concat!(
+            r#"<a href="/download/VS18/binaries/httpd-2.4.9-241231-Win64-VS18.zip">a</a>"#,
+            r#"<a href="/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip">b</a>"#,
+        );
+        assert_eq!(
+            parse_apache_index(html).expect("url"),
+            "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
+        );
+    }
+
+    #[test]
+    fn folder_toolkit_mengikuti_halaman() {
+        let html = r#"<a href="/download/VS17/binaries/httpd-2.4.66-250101-Win64-VS17.zip">a</a>"#;
+        assert_eq!(
+            parse_apache_index(html).expect("url"),
+            "https://www.apachelounge.com/download/VS17/binaries/httpd-2.4.66-250101-Win64-VS17.zip"
+        );
     }
 }
