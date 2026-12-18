@@ -126,6 +126,12 @@ fn php_aktif(layout: &Layout) -> Result<String> {
 
 /// Menjalankan Composer untuk satu situs dan menulis seluruh keluarannya ke
 /// `logs/<situs>.log`.
+///
+/// Composer yang berjalan lalu gagal (kode keluar bukan nol) bukan penolakan:
+/// ia mengembalikan `ComposerReport` dengan `success: false`, kode keluar, dan
+/// berkas lognya, supaya UI bisa menampilkan apa yang sebenarnya terjadi.
+/// `Err` hanya untuk keadaan yang membuat Composer tidak bisa dijalankan sama
+/// sekali (belum terpasang, tidak ada composer.json, PHP belum ada).
 pub fn jalankan(
     layout: &Layout,
     situs: &str,
@@ -200,19 +206,7 @@ pub fn jalankan(
         exit_code: keluaran.status.code(),
         log_path: log_path.to_string_lossy().to_string(),
     };
-    if report.success {
-        Ok(report)
-    } else {
-        Err(Error::process(format!(
-            "composer {} failed (exit {}). The full output is in {}",
-            aksi.nama(),
-            report
-                .exit_code
-                .map(|kode| kode.to_string())
-                .unwrap_or_else(|| "unknown".to_string()),
-            report.log_path
-        )))
-    }
+    Ok(report)
 }
 
 /// Satu baris di log sebelum Composer dijalankan.
@@ -465,10 +459,20 @@ mod tests {
         std::fs::create_dir_all(&situs).expect("situs");
         std::fs::write(situs.join("composer.json"), "{}").expect("json");
 
-        let pesan = jalankan(&layout, "blog", &situs, Aksi::Install, None)
-            .expect_err("harus dilaporkan gagal")
-            .to_string();
-        assert!(pesan.contains("exit 1"), "{pesan}");
+        // Kegagalan Composer bukan penolakan: laporannya tetap kembali, dengan
+        // success=false dan kode keluarnya, supaya UI menyebut apa yang terjadi.
+        let report = jalankan(&layout, "blog", &situs, Aksi::Install, None)
+            .expect("kegagalan proses harus kembali sebagai laporan");
+        assert!(
+            !report.success,
+            "laporan harus menyebut kegagalan: {report:?}"
+        );
+        assert_eq!(
+            report.exit_code,
+            Some(1),
+            "kode keluar harus terisi: {report:?}"
+        );
+        assert_eq!(report.action, "install", "aksi ikut terlapor: {report:?}");
         let log = std::fs::read_to_string(layout.logs().join("blog.log")).expect("log");
         assert!(
             log.contains("could not be resolved"),
