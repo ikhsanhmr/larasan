@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use larasan_core::bootstrap::{self, BootstrapItem};
 use larasan_core::download::Fetcher;
-use larasan_core::error::{Error, Result};
+use larasan_core::error::Error;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -88,7 +88,7 @@ impl ProgressFetcher {
 }
 
 impl Fetcher for ProgressFetcher {
-    fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+    fn fetch(&self, url: &str, dest: &Path) -> larasan_core::error::Result<()> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
         }
@@ -132,7 +132,7 @@ impl Fetcher for ProgressFetcher {
         }
     }
 
-    fn fetch_text(&self, url: &str) -> Result<String> {
+    fn fetch_text(&self, url: &str) -> larasan_core::error::Result<String> {
         let output = Command::new("curl.exe")
             .args(["-sSL", "--fail", "--max-time", "60", url])
             .output()
