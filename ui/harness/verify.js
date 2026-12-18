@@ -898,6 +898,26 @@ const openPath = async (doc, labels) => {
     s2First.map((node) => node.querySelector("strong").textContent).join(" | "));
   s2EmptyFrame.remove();
 
+  // Backup dari panel Database: tombol Back up now memakai database yang
+  // dilaporkan engine, bukan nama yang diketik ulang.
+  await openPath(document, ["Tools", "Database..."]);
+  const backupButton = [...document.querySelectorAll("#panel-body .link-btn")].find((node) => node.textContent === "Back up now");
+  const backupBefore = window.__CALLS__.filter((call) => call.cmd === "backup_now").length;
+  if (backupButton) {
+    backupButton.click();
+    await wait(400);
+  }
+  const backupCall = window.__CALLS__.filter((call) => call.cmd === "backup_now").pop();
+  ok("Database: tombol Back up now membuat backup database yang dipakai",
+    !!backupButton && backupCall && backupCall.args.engine === "mysql" && backupCall.args.database === "larasan" &&
+      window.__CALLS__.filter((call) => call.cmd === "backup_now").length === backupBefore + 1,
+    JSON.stringify(backupCall && backupCall.args));
+  ok("Database: hasil backup disebut di banner",
+    document.getElementById("banner").textContent.includes("Backup written"),
+    document.getElementById("banner").textContent.slice(0, 60));
+  document.getElementById("panel-close").click();
+  await wait(150);
+
   // Bar bawah hilang; aksinya pindah ke menu.
   ok("bar bawah diganti ringkasan halaman",
     !document.getElementById("btn-web") && !document.getElementById("btn-terminal") &&
