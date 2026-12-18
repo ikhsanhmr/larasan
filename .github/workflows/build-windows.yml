@@ -152,8 +152,15 @@ jobs:
           # Daftar tunggal berkas yang benar-benar akan diunggah. Job publish
           # memakai daftar ini, jadi manifest tidak mungkin menunjuk berkas di
           # luar daftar.
-          @($nama, "$nama.sig", "$nama.sha256", "latest.json") |
-            Out-File -Encoding ascii -NoNewline:$false "dist-aset/ASSETS.txt"
+          # Akhir baris LF, bukan CRLF. Daftar ini dibaca bash di job publish,
+          # dan `read -r` tidak membuang \r: nama berkas menjadi
+          # "Larasan_..._setup.exe\r" dan test -f selalu gagal.
+          $daftarAset = @($nama, "$nama.sig", "$nama.sha256", "latest.json") -join "`n"
+          [IO.File]::WriteAllText(
+            (Join-Path $PWD "dist-aset/ASSETS.txt"),
+            $daftarAset + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
 
           $file = Get-Item "dist-aset/$nama"
           "exe=dist-aset/$nama" >> $env:GITHUB_OUTPUT
@@ -200,6 +207,22 @@ jobs:
 
           Write-Host "Verifikasi lolos: latest.json -> $nama (sha256 $actual, tanda tangan cocok)"
 
+      # Meniru persis cara job publish membaca daftar ini di Linux. Tanpa
+      # langkah ini, kesalahan akhir baris hanya ketahuan saat rilis sungguhan.
+      - name: Daftar aset bisa dibaca bash
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f dist-aset/ASSETS.txt || { echo "::error::dist-aset/ASSETS.txt tidak ada"; exit 1; }
+          tr -d '\r' < dist-aset/ASSETS.txt > /tmp/assets.txt
+          while IFS= read -r f; do
+            f="${f%$'\r'}"
+            [ -z "$f" ] && continue
+            echo "memeriksa: $f"
+            test -f "dist-aset/$f" || { echo "::error::Aset $f hilang dari dist-aset"; exit 1; }
+          done < /tmp/assets.txt
+          echo "Daftar aset bisa dibaca bash dan semua berkasnya ada."
+
       - name: Simpan artifact
         uses: actions/upload-artifact@v4
         with:
@@ -237,19 +260,26 @@ jobs:
           set -euo pipefail
           ls -l dist
           test -f dist/ASSETS.txt || { echo "::error::ASSETS.txt tidak ada di artifact"; exit 1; }
-          echo "Daftar aset:"; cat dist/ASSETS.txt
+          # CR dibuang lebih dulu. Berkas ini ditulis PowerShell, dan kalau
+          # akhir barisnya CRLF, `read -r` menyisakan \r di ujung nama berkas
+          # sehingga setiap test -f gagal walau berkasnya ada.
+          tr -d '\r' < dist/ASSETS.txt > /tmp/assets.txt
+          echo "Daftar aset:"; cat /tmp/assets.txt
 
           # Setiap berkas di daftar harus ada di artifact.
           while IFS= read -r f; do
+            f="${f%$'\r'}"
             [ -z "$f" ] && continue
+            echo "memeriksa: $f"
             test -f "dist/$f" || { echo "::error::Aset $f ada di daftar tetapi tidak ada di artifact"; exit 1; }
-          done < dist/ASSETS.txt
+          done < /tmp/assets.txt
 
           # Setiap URL di latest.json harus menunjuk berkas yang ada di daftar.
           fail=0
           while IFS= read -r u; do
-            base=$(basename "$u")
-            if ! grep -qxF "$base" dist/ASSETS.txt; then
+            base=$(basename "$u" | tr -d '\r')
+            echo "memeriksa url: $base"
+            if ! grep -qxF "$base" /tmp/assets.txt; then
               echo "::error::latest.json menunjuk $base yang tidak ada di daftar aset"
               fail=1
             fi
