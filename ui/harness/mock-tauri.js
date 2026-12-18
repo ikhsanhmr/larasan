@@ -37,7 +37,7 @@
     ],
     sites: [
       { name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app", paused: false, tls: false, php: true },
-      { name: "wordpress", url: "http://wordpress.test", root: "C:\\laragon\\www\\wordpress", paused: true, tls: false, php: true }
+      { name: "blog", url: "http://blog.test", root: "C:\\laragon\\www\\blog", paused: true, tls: false, php: true }
     ],
     components: [
       { id: "apache", display: "Apache", installed: ["2.4.62"], active: "2.4.62" },
