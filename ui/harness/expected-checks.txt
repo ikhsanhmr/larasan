@@ -95,6 +95,11 @@ service: klik alamat membuka peramban
 service: tautan View log membuka log service itu, 200 baris, dengan tombol muat ulang
 service: yang gagal menyala ditandai gagal dan menjelaskan dirinya di barisnya
 service: baris gagal menyediakan jalan ke log penuh
+Stop all: layanan yang dihentikan disebut stopped, bukan started
+Start all: layanan yang dinyalakan disebut started
+service: keterangan dari backend tampil di bawah baris layanannya
+service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali
+service: keterangan kosong tidak menampilkan apa pun
 Preferences: bagian bernama, bukan satu daftar datar
 Preferences: TLD, Port PHP FastCGI dan Keep backups punya penjelasan satu baris
 Preferences: tiap bagian yang punya aksi menampilkan tombolnya sendiri
