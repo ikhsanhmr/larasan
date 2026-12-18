@@ -60,7 +60,7 @@ impl Profile {
 pub fn default_profiles() -> Vec<Profile> {
     vec![
         Profile::new(
-            "Web klasik",
+            "Web classic",
             "Apache, PHP and MariaDB",
             vec!["apache".into(), "php".into(), "mysql".into()],
         )
@@ -113,6 +113,64 @@ fn profil_bawaan_lama() -> Vec<Profile> {
     ]
 }
 
+/// Profil bawaan versi 2: isinya sudah bahasa Inggris, tetapi namanya masih
+/// bahasa Indonesia.
+///
+/// Dipakai migrasi v2 -> v3 yang mengganti nama profil bawaan. Nama adalah
+/// kunci penyimpanan profil, jadi penggantiannya harus hati-hati: kunci lama
+/// dihapus dan kunci baru diisi, bukan keduanya.
+fn profil_bawaan_v2() -> Vec<Profile> {
+    vec![
+        Profile::new(
+            "Web klasik",
+            "Apache, PHP and MariaDB",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        )
+        .with_web_server("apache")
+        .with_php(DEFAULT_PHP_BRANCH),
+        Profile::new(
+            "Web modern",
+            "Nginx and PHP",
+            vec!["nginx".into(), "php".into()],
+        )
+        .with_web_server("nginx")
+        .with_php(DEFAULT_PHP_BRANCH),
+        Profile::new("Minimal", "MariaDB only", vec!["mysql".into()]),
+    ]
+}
+
+/// Mengganti nama profil bawaan versi 2 menjadi nama versi sekarang.
+///
+/// Hanya profil yang isinya persis sama dengan bawaan v2 yang diganti namanya;
+/// profil yang disunting pengguna dibiarkan. Kalau nama tujuan sudah dipakai
+/// profil lain, profil lama dibiarkan apa adanya: menimpa profil pengguna demi
+/// kerapian nama bukan pertukaran yang sepadan.
+pub fn segarkan_nama_profil_bawaan(profiles: &mut std::collections::BTreeMap<String, Profile>) {
+    for lama in profil_bawaan_v2() {
+        let Some(ada) = profiles.get(&lama.name).cloned() else {
+            continue;
+        };
+        if ada != lama {
+            continue;
+        }
+        let Some(baru) = default_profiles()
+            .into_iter()
+            .find(|baru| baru.services == lama.services)
+        else {
+            continue;
+        };
+        if baru.name == lama.name {
+            continue;
+        }
+        if profiles.contains_key(&baru.name) {
+            continue;
+        }
+        profiles.remove(&lama.name);
+        let kunci = baru.name.clone();
+        profiles.insert(kunci, baru);
+    }
+}
+
 /// Mengganti profil bawaan lama dengan yang sekarang, tanpa menyentuh profil
 /// yang sudah disunting pengguna.
 ///
@@ -128,12 +186,17 @@ pub fn segarkan_profil_bawaan(profiles: &mut std::collections::BTreeMap<String, 
         if *ada != lama {
             continue;
         }
+        // Dicocokkan lewat daftar layanannya, bukan namanya: nama bawaan bisa
+        // berubah antar versi, dan mencocokkan nama akan menghapus profil yang
+        // sebenarnya masih ada.
         match default_profiles()
             .into_iter()
-            .find(|baru| baru.name == lama.name)
+            .find(|baru| baru.services == lama.services)
         {
             Some(baru) => {
-                profiles.insert(baru.name.clone(), baru);
+                profiles.remove(&lama.name);
+                let kunci = baru.name.clone();
+                profiles.insert(kunci, baru);
             }
             None => {
                 profiles.remove(&lama.name);
@@ -310,6 +373,65 @@ mod tes_profil_bawaan {
     }
 
     #[test]
+    fn migrasi_v2_mengganti_nama_bawaan_tanpa_membuat_entri_ganda() {
+        let mut profiles = peta(profil_bawaan_v2());
+        // Satu profil disunting pengguna: namanya tidak boleh ikut diganti.
+        let mut suntingan = profiles.get("Minimal").cloned().expect("Minimal");
+        suntingan.description = "MariaDB only, punya saya".to_string();
+        profiles.insert(suntingan.name.clone(), suntingan);
+
+        segarkan_nama_profil_bawaan(&mut profiles);
+
+        assert!(
+            !profiles.contains_key("Web klasik"),
+            "kunci lama harus hilang, bukan tertinggal bersama kunci baru"
+        );
+        assert_eq!(
+            profiles.len(),
+            3,
+            "jumlah profil tidak boleh bertambah: {:?}",
+            profiles.keys().collect::<Vec<_>>()
+        );
+        assert!(profiles.contains_key("Web classic"));
+        assert!(profiles.contains_key("Web modern"));
+        assert_eq!(
+            profiles
+                .get("Minimal")
+                .map(|profile| profile.description.as_str()),
+            Some("MariaDB only, punya saya"),
+            "profil yang disunting pengguna tidak boleh diubah namanya"
+        );
+        // Isi profil yang diganti nama tetap sama; hanya namanya yang berubah.
+        let klasik = profiles.get("Web classic").expect("Web classic");
+        assert_eq!(klasik.services, vec!["apache", "php", "mysql"]);
+        assert_eq!(klasik.web_server.as_deref(), Some("apache"));
+    }
+
+    #[test]
+    fn migrasi_v2_tidak_menimpa_profil_pengguna_bernama_sama() {
+        let mut profiles = peta(profil_bawaan_v2());
+        // Pengguna sudah punya profil sendiri bernama "Web classic".
+        let mut milik_pengguna = profiles.get("Web klasik").cloned().expect("Web klasik");
+        milik_pengguna.name = "Web classic".to_string();
+        milik_pengguna.description = "milik saya".to_string();
+        profiles.insert(milik_pengguna.name.clone(), milik_pengguna);
+
+        segarkan_nama_profil_bawaan(&mut profiles);
+
+        assert_eq!(
+            profiles
+                .get("Web classic")
+                .map(|profile| profile.description.as_str()),
+            Some("milik saya"),
+            "profil pengguna tidak boleh tertimpa"
+        );
+        assert!(
+            profiles.contains_key("Web klasik"),
+            "kalau nama tujuan sudah dipakai, profil lama dibiarkan apa adanya"
+        );
+    }
+
+    #[test]
     fn migrasi_menghapus_profil_bawaan_lama_tapi_tidak_menyentuh_profil_pengguna() {
         let mut profiles = peta(profil_bawaan_lama());
         // Pengguna menyunting satu profil: isinya berbeda dari bawaan lama.
@@ -325,7 +447,7 @@ mod tes_profil_bawaan {
         );
         assert_eq!(
             profiles
-                .get("Web klasik")
+                .get("Web classic")
                 .map(|profile| profile.description.as_str()),
             Some("Apache, PHP and MariaDB"),
             "deskripsi bawaan harus disegarkan"

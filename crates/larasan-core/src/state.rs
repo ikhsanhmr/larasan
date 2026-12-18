@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::profiles::{default_profiles, Profile};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// `#[serde(default)]` di tingkat struct: payload parsial dari webview (mis.
 /// hanya `theme`) tetap sah, dan field yang tidak dikirim memakai nilai bawaan
@@ -303,6 +303,7 @@ impl State {
             match self.schema_version {
                 0 => self.migrate_v0_to_v1(),
                 1 => self.migrate_v1_to_v2(),
+                2 => self.migrate_v2_to_v3(),
                 lain => {
                     return Err(Error::config(format!(
                         "there is no migration from state schema {lain}"
@@ -340,6 +341,15 @@ impl State {
     fn migrate_v1_to_v2(&mut self) {
         crate::profiles::segarkan_profil_bawaan(&mut self.profiles);
         self.schema_version = 2;
+    }
+
+    /// Schema 3: nama profil bawaan diseragamkan ke bahasa Inggris. Profil
+    /// adalah peta berkunci nama, jadi kunci lama dihapus dan kunci baru diisi.
+    /// Tidak ada situs yang menyimpan nama profil, sehingga tidak ada rujukan
+    /// yang perlu diperbarui.
+    fn migrate_v2_to_v3(&mut self) {
+        crate::profiles::segarkan_nama_profil_bawaan(&mut self.profiles);
+        self.schema_version = 3;
     }
 
     /// TLD yang tidak sah tidak boleh membuat aplikasi tidak bisa dibuka.
@@ -440,7 +450,7 @@ mod tests {
     #[test]
     fn state_default_punya_profil_bawaan() {
         let state = State::default();
-        assert!(state.profiles.contains_key("Web klasik"));
+        assert!(state.profiles.contains_key("Web classic"));
         assert_eq!(state.settings.tld, "test");
     }
 
