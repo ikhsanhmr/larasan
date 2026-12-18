@@ -795,7 +795,8 @@ impl Larasan {
         if let Some(dir) = self.active_dir("php") {
             let template = dir.join("php.ini-development");
             if template.exists() {
-                std::fs::copy(&template, &target).map_err(|e| Error::io(&target, e))?;
+                let isi = std::fs::read(&template).map_err(|e| Error::io(&template, e))?;
+                crate::paths::write_atomic(&target, &isi)?;
                 return Ok(target);
             }
         }
@@ -804,17 +805,29 @@ impl Larasan {
         ))
     }
 
+    /// Membaca php.ini sebagai teks. Berkas yang bukan UTF-8 ditolak dengan
+    /// pesan yang jelas: menulis ulang berkas seperti itu akan merusak isinya.
+    fn read_php_ini_text(&self, path: &Path) -> Result<String> {
+        let isi = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+        String::from_utf8(isi).map_err(|_| {
+            Error::config(format!(
+                "{} is not valid UTF-8, so it will not be overwritten. Convert the file to UTF-8 or edit it manually.",
+                path.display()
+            ))
+        })
+    }
+
     pub fn read_php_ini(&self) -> Result<String> {
         let path = self.ensure_php_ini()?;
-        std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))
+        self.read_php_ini_text(&path)
     }
 
     pub fn set_php_directive(&self, key: &str, value: &str) -> Result<()> {
         phpini::validate_directive(key, value)?;
         let path = self.ensure_php_ini()?;
-        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let text = self.read_php_ini_text(&path)?;
         let updated = phpini::set_directive(&text, key, value);
-        std::fs::write(&path, updated).map_err(|e| Error::io(&path, e))
+        crate::paths::write_atomic(&path, updated.as_bytes())
     }
 
     pub fn php_extensions(&self) -> Result<Vec<Extension>> {
@@ -824,9 +837,9 @@ impl Larasan {
 
     pub fn set_php_extension(&self, name: &str, enabled: bool) -> Result<()> {
         let path = self.ensure_php_ini()?;
-        let text = std::fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        let text = self.read_php_ini_text(&path)?;
         let updated = phpini::set_extension(&text, name, enabled)?;
-        std::fs::write(&path, updated).map_err(|e| Error::io(&path, e))
+        crate::paths::write_atomic(&path, updated.as_bytes())
     }
 
     fn ensure_mysql_conf(&self) -> Result<PathBuf> {

@@ -217,8 +217,7 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn count_files(dir: &Path) -> usize {
-    let mut total = 0;
+fn count_files(dir: &Path) -> usize {    let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -230,6 +229,69 @@ fn count_files(dir: &Path) -> usize {
         }
     }
     total
+}
+
+/// Memindahkan hasil ekstrak ke folder versi lewat nama `.part`. Nama akhir
+/// hanya muncul setelah isinya lengkap, jadi kegagalan di tengah penyalinan
+/// tidak pernah terlihat sebagai komponen yang sudah terpasang.
+fn install_tree(source: &Path, target: &Path) -> Result<()> {
+    let mut nama = target
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    nama.push(".part");
+    let part = target.with_file_name(nama);
+    if part.exists() {
+        std::fs::remove_dir_all(&part).map_err(|e| Error::io(&part, e))?;
+    }
+
+    let hasil = (|| -> Result<()> {
+        if std::fs::rename(source, &part).is_err() {
+            copy_dir_recursive(source, &part)?;
+            verify_tree(source, &part)?;
+        }
+        std::fs::rename(&part, target).map_err(|e| Error::io(target, e))
+    })();
+
+    if hasil.is_err() {
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    hasil
+}
+
+/// Membandingkan jumlah berkas dan total ukuran antara sumber dan salinan,
+/// supaya salinan yang berhenti di tengah tidak pernah dianggap lengkap.
+fn verify_tree(source: &Path, copy: &Path) -> Result<()> {
+    let (jumlah_asli, ukuran_asli) = tree_stats(source)?;
+    let (jumlah_salin, ukuran_salin) = tree_stats(copy)?;
+    if jumlah_asli != jumlah_salin || ukuran_asli != ukuran_salin {
+        return Err(Error::Archive {
+            path: source.to_path_buf(),
+            reason: format!(
+                "copy is incomplete: {jumlah_salin} of {jumlah_asli} files, {ukuran_salin} of {ukuran_asli} bytes"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn tree_stats(dir: &Path) -> Result<(usize, u64)> {
+    let mut jumlah = 0;
+    let mut ukuran = 0u64;
+    let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(dir, e))?;
+        let path = entry.path();
+        if path.is_dir() {
+            let (sub_jumlah, sub_ukuran) = tree_stats(&path)?;
+            jumlah += sub_jumlah;
+            ukuran += sub_ukuran;
+        } else {
+            jumlah += 1;
+            ukuran += entry.metadata().map_err(|e| Error::io(&path, e))?.len();
+        }
+    }
+    Ok((jumlah, ukuran))
 }
 
 /// Memasang satu komponen: unduh, verifikasi checksum, ekstrak, pindahkan ke
@@ -320,9 +382,7 @@ pub fn install_component(
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     }
-    if std::fs::rename(&source, &target).is_err() {
-        copy_dir_recursive(&source, &target)?;
-    }
+    install_tree(&source, &target)?;
 
     let files = count_files(&target);
     let _ = std::fs::remove_file(&download_path);
