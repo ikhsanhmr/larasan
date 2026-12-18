@@ -1776,6 +1776,34 @@ const openPath = async (doc, labels) => {
       : "tidak ada tombol");
   matiFrame.remove();
 
+  // C-06: sebelum backup dijalankan, panel menyebut database dan tujuannya;
+  // sesudahnya, nama berkas dan ukurannya, plus aturan rotasi yang dipakai.
+  const backupC06Frame = await frame("mysql=1");
+  const bkDoc = backupC06Frame.contentWindow.document;
+  await openPath(bkDoc, ["Tools", "Database..."]);
+  await wait(450);
+  const bkStatus = () => [...bkDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((node) => node.textContent).find((text) => text.includes("Backs up") || text.includes("Backup written")) ?? "";
+  const bkSebelum = bkStatus();
+  const bkTombol = [...bkDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
+    .find((node) => node.textContent === "Back up now");
+  if (bkTombol) {
+    bkTombol.click();
+    await wait(700);
+  }
+  const bkSesudah = bkStatus();
+  ok("Database: sebelum backup, database dan tujuannya disebut",
+    bkSebelum.includes("Backs up larasan to data/backups") &&
+      bkSebelum.includes("keeps the newest 7 backups") &&
+      !!bkTombol && bkTombol.title.includes("larasan"),
+    bkSebelum.slice(0, 150) + " / title: " + (bkTombol ? bkTombol.title : "-"));
+  ok("Database: hasil backup menyebut nama berkas dan ukurannya",
+    bkSesudah.includes("Backup written: mysql-2026-12-18.sql") &&
+      bkSesudah.includes("1.0 MB") &&
+      bkSesudah.includes("keeps the newest 7 backups"),
+    bkSesudah.slice(0, 160));
+  backupC06Frame.remove();
+
   // Teks UI harus cocok dengan yang sebenarnya dilakukan backend.
   // (a) Folder dilewati karena namanya, bukan karena tidak punya index file.
   const skipFrame = await frame("sync=skipped");

@@ -3608,9 +3608,15 @@ function openDatabase(): void {
     // Selama database bawaan belum dibuat, tidak ada yang bisa di-dump.
     // Menulis "Writes a .sql dump of ..." di keadaan itu menjanjikan berkas
     // yang tidak akan pernah dibuat.
+    // Rotasi tidak bisa dimatikan: pengaturan dan backend sama-sama menolak
+    // "keep 0 backup", dan prune() menyimpan paling sedikit satu. Jadi yang
+    // ditulis adalah angka yang benar-benar dipakai, bukan tawaran mematikan
+    // yang tidak ada.
+    const simpanBerapa = Math.max(1, Number(snapshot?.settings.backup_keep ?? 1));
+    const rotasi = `Larasan keeps the newest ${simpanBerapa} backup${simpanBerapa === 1 ? "" : "s"} and deletes older ones only if Larasan made them.`;
     backupStatus.textContent = access
       ? access.ready
-        ? `Writes a .sql dump of ${access.database} to data/backups.`
+        ? `Backs up ${access.database} to data/backups as a .sql file. ${rotasi}`
         : "The default database has not been created yet. Start MariaDB once, then come back to make a backup."
       : "Larasan has not created its database yet, so there is nothing to back up.";
     const backupRow = document.createElement("div");
@@ -3624,8 +3630,24 @@ function openDatabase(): void {
         backupStatus.textContent = "Writing the backup...";
         try {
           const path = await call<string>("backup_now", { engine: "mysql", database: access.database });
-          banner(`Backup written: ${path}`, "success", path);
-          backupStatus.textContent = `Backup written: ${path}`;
+          // Nama berkas dan ukurannya diambil dari daftar backup, bukan disusun
+          // dari path: ukuran hanya diketahui backend, dan nama berkas di
+          // manifest adalah yang benar-benar tercatat.
+          const berkas = path.split(/[\\/]/).pop() ?? path;
+          let ukuran = "";
+          try {
+            const daftar = await invoke<BackupEntry[]>("list_backups");
+            const entri = (Array.isArray(daftar) ? daftar : []).find((item) => item.file === berkas);
+            if (entri && typeof entri.byte_size === "number") {
+              ukuran = ` (${formatBytes(entri.byte_size)})`;
+            }
+          } catch {
+            // Daftar backup yang tidak terbaca tidak boleh menghapus kabar
+            // bahwa backup-nya sendiri berhasil.
+          }
+          const kabar = `Backup written: ${berkas}${ukuran}`;
+          banner(kabar, "success", path);
+          backupStatus.textContent = `${kabar}. ${rotasi}`;
           await load();
         } catch {
           backupStatus.textContent = "The backup was not written; see the message below.";
@@ -3637,6 +3659,8 @@ function openDatabase(): void {
     if (!access || !access.ready) {
       backupButton.disabled = true;
       backupButton.title = "Start MariaDB once so Larasan creates its database";
+    } else {
+      backupButton.title = `Write a .sql dump of ${access.database} to data/backups`;
     }
     // phpMyAdmin dibuka dari sini karena di panel inilah pengguna sedang
     // mengurus database. Tombolnya selalu aktif: "belum terpasang" dan
