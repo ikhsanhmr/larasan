@@ -51,7 +51,13 @@ function siteProblem(site: SiteView): string | null {
   return text === "" ? null : text;
 }
 
-type ComponentView = { id: string; display: string; installed: string[]; active: string | null };
+type ComponentView = {
+  id: string;
+  display: string;
+  installed: string[];
+  active: string | null;
+  repair_checksum: string | null;
+};
 
 type Settings = {
   tld: string;
@@ -653,7 +659,11 @@ function renderServices(services: ServiceStatus[]): void {
           tokenState.textContent = ada ? "token set" : "no token";
         })
         .catch(() => {
-          tokenState.textContent = "";
+          // "Tidak tahu" bukan "belum ada token": keduanya menentukan apakah
+          // tunnel bisa dinyalakan, jadi keadaannya harus terbaca beda.
+          tokenState.textContent = "token state unknown";
+          tokenState.title =
+            "Larasan could not read whether an ngrok token is saved. Press Set token... to save one, or reopen this panel to ask again.";
         });
 
       if (service.running) {
@@ -4327,7 +4337,15 @@ function renderFatalError(message: string): void {
     let boleh = false;
     try {
       boleh = (await invoke<boolean>("can_start_with_defaults")) === true;
-    } catch {
+    } catch (error) {
+      // Perintah yang tidak ada di build lama bukan urusan pengguna: tombolnya
+      // cukup tidak ditawarkan. Kegagalan backend yang sebenarnya tidak boleh
+      // hilang diam-diam, jadi sebabnya ditulis di baris status layar ini.
+      const teks = String(error);
+      if (!/not found|unknown command|not recognized/i.test(teks)) {
+        reason.textContent = `The recovery option could not be checked: ${teks}`;
+        reason.hidden = false;
+      }
       boleh = false;
     }
     if (!boleh || !box.contains(actions)) {
@@ -4735,7 +4753,14 @@ function wireUpdates(): void {
     const next = await readStatus();
     if (next) {
       render(next);
+      return;
     }
+    // Status tidak terbaca: katakan itu. Panel yang diam membuat pengguna tidak
+    // bisa membedakan "tidak ada pembaruan" dari "tidak tahu".
+    status.textContent =
+      "Update status could not be read, so it is unknown right now. Press Check for updates to ask GitHub again.";
+    bar.hidden = true;
+    setAction(null);
   }
 
   // Pemberitahuan bahwa unduhan sudah siap, tanpa membuka popover.
@@ -5171,8 +5196,13 @@ function openComponents(): void {
 
         const versionInput = document.createElement("input");
         versionInput.placeholder = "version";
-        versionInput.title = `Version of ${template.display} to install`;
+        versionInput.title = `Version of ${template.display} to install or repair`;
         versionInput.setAttribute("aria-label", `Version for ${template.display}`);
+        // Versi yang sudah terpasang diisi lebih dulu: pengguna yang menekan
+        // Repair tidak perlu mengetik ulang versinya.
+        if (view?.active) {
+          versionInput.value = view.active;
+        }
 
         const checksumInput = document.createElement("input");
         checksumInput.placeholder = "sha256";
@@ -5180,6 +5210,12 @@ function openComponents(): void {
           ? "Leave empty to read the SHA256 from the vendor's checksum file."
           : "This vendor publishes no checksum file, so paste the SHA256 you trust.";
         checksumInput.setAttribute("aria-label", `SHA256 for ${template.display}`);
+        // Checksum untuk versi terpasang sudah diketahui aplikasi (dicatat saat
+        // dipasang, atau ditanam di aplikasi), jadi kolomnya diisi lebih dulu:
+        // Repair jadi satu klik, bukan menyalin hash dari halaman vendor.
+        if (view?.repair_checksum) {
+          checksumInput.value = view.repair_checksum;
+        }
 
         const install = document.createElement("button");
         install.className = "link-btn";
@@ -5260,21 +5296,29 @@ function openComponents(): void {
         repair.addEventListener("click", () => {
           void (async () => {
             touched = true;
-            if (!validate()) {
-              hint.textContent =
-                "Fill in the version and checksum first. Repair downloads the package again and verifies it.";
+            // Repair hanya butuh versi. Checksum boleh kosong: backend memakai
+            // checksum yang dicatat saat dipasang atau yang ditanam di
+            // aplikasi, dan menolak kalau tidak ada keduanya.
+            const version = versionInput.value.trim();
+            if (version === "") {
+              hint.textContent = "Fill in the version to repair first.";
               return;
             }
             repair.disabled = true;
             repair.textContent = "Repairing...";
-            const version = versionInput.value.trim();
             try {
-              await invoke("repair_component", {
+              // Checksum kosong berarti "tidak diisi", bukan string kosong:
+              // backend membandingkan dengan string kosong dan melaporkan
+              // ChecksumMismatch yang menyesatkan.
+              const checksum = checksumInput.value.trim();
+              // Backend mengembalikan kalimat hasilnya: bisa "dipasang ulang",
+              // bisa juga "sudah lengkap, tidak ada yang dipasang ulang".
+              const pesan = await invoke<string>("repair_component", {
                 id: template.id,
                 version,
-                checksum: checksumInput.value.trim(),
+                checksum: checksum === "" ? null : checksum,
               });
-              status.textContent = `${template.display} ${version} reinstalled.`;
+              status.textContent = pesan;
               await refresh();
               renderRows(templates);
             } catch (error) {

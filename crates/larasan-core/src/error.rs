@@ -66,6 +66,20 @@ pub enum Error {
 }
 
 impl Error {
+    /// Teks galat tanpa awalan jenisnya ("process error:", "invalid
+    /// configuration:", "download failed:"). Dipakai tempat yang menampilkan
+    /// sebabnya saja kepada pengguna, mis. catatan Apache di layar; awalan itu
+    /// menerangkan galat ke pengembang, bukan ke pengguna.
+    pub fn pesan_murni(&self) -> String {
+        match self {
+            Error::Process(teks)
+            | Error::Config(teks)
+            | Error::Schema(teks)
+            | Error::Message(teks) => teks.clone(),
+            lain => lain.to_string(),
+        }
+    }
+
     /// Apakah galat ini soal versi/schema berkas state.
     pub fn soal_schema(&self) -> bool {
         matches!(self, Error::Schema(_))

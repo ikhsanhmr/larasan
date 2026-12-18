@@ -103,7 +103,15 @@
     components: [
       { id: "apache", display: "Apache", installed: ["2.4.62"], active: "2.4.62" },
       { id: "nginx", display: "Nginx", installed: [], active: null },
-      { id: "php", display: "PHP", installed: ["8.3.14"], active: "8.3.14" },
+      {
+        id: "php",
+        display: "PHP",
+        installed: ["8.3.14"],
+        active: "8.3.14",
+        // Checksum yang ditanam di aplikasi untuk PHP 8.3.14: UI harus mengisi
+        // kolom checksum dari nilai ini supaya Repair cukup satu klik.
+        repair_checksum: "4377fb0c1a7f0e2d9c5b1a3e6f8091b2c3d4e5f60718293a4b5c6d7e8f901234"
+      },
       { id: "mariadb", display: "MariaDB", installed: ["11.4.4"], active: "11.4.4" },
       { id: "ngrok", display: "ngrok", installed: [], active: null }
     ]
@@ -238,12 +246,9 @@
         return SNAPSHOT.services;
       }
       if (cmd === "repair_component") {
-        return {
-          version: args.version,
-          folder: "C:\\larasan\\bin\\" + args.id + "\\" + args.version,
-          dihapus: true,
-          dihentikan: true,
-        };
+        // Backend mengembalikan kalimat hasilnya, dan UI menampilkannya apa
+        // adanya: "dipasang ulang" atau "sudah lengkap".
+        return args.id + " " + args.version + " was reinstalled from a verified download, so its folder has the package's files again.";
       }
       if (cmd === "sync_sites") {
         catatAksi();

@@ -118,12 +118,27 @@ impl Fetcher for ProgressFetcher {
                         return Ok(());
                     }
                     let mut message = String::new();
-                    if let Some(mut stderr) = child.stderr.take() {
-                        let _ = std::io::Read::read_to_string(&mut stderr, &mut message);
-                    }
+                    // Kegagalan membaca stderr tidak boleh menghasilkan pesan
+                    // tanpa sebab ("download failed (exit status: 1): ").
+                    // Kalau curl tidak meninggalkan keterangan, katakan itu,
+                    // supaya pengguna tahu yang hilang adalah keterangannya,
+                    // bukan sebabnya.
+                    let terbaca = match child.stderr.take() {
+                        Some(mut stderr) => {
+                            std::io::Read::read_to_string(&mut stderr, &mut message).is_ok()
+                        }
+                        None => false,
+                    };
+                    let sebab = message.trim();
+                    let sebab = if !terbaca {
+                        "curl.exe left no error text (its stderr could not be read)"
+                    } else if sebab.is_empty() {
+                        "curl.exe left no error text, so the cause is not known from curl; check the network, the download URL, and free disk space"
+                    } else {
+                        sebab
+                    };
                     return Err(Error::config(format!(
-                        "download failed ({status}): {}",
-                        message.trim()
+                        "download failed ({status}): {sebab}"
                     )));
                 }
                 Ok(None) => {}

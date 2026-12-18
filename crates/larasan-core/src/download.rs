@@ -421,9 +421,6 @@ pub fn install_prepared(
     layout: &Layout,
     prepared: &Prepared,
 ) -> Result<InstallReport> {
-    let download_path = prepared.path.clone();
-    let file_name = prepared.file_name.clone();
-    let expected = prepared.checksum.clone();
     let target = layout.component_version_dir(&component.id, &component.version);
     if target.exists() {
         return Err(Error::msg(format!(
@@ -433,6 +430,31 @@ pub fn install_prepared(
             target.display()
         )));
     }
+    install_ke(component, layout, prepared, &target)
+}
+
+/// Fase pasang ke folder tujuan yang belum ada.
+///
+/// Dipakai pemasangan biasa dan jalur repair: repair memasang ke folder
+/// sementara dulu, memeriksa hasilnya (`verifikasi_paket`), baru menukarnya
+/// dengan folder versi lama. Folder tujuan yang sudah ada ditolak, supaya
+/// pemanggil yang lupa menyiapkan folder kosong tidak menimpa apa pun.
+pub fn install_ke(
+    component: &Component,
+    layout: &Layout,
+    prepared: &Prepared,
+    target: &Path,
+) -> Result<InstallReport> {
+    let download_path = prepared.path.clone();
+    let file_name = prepared.file_name.clone();
+    let expected = prepared.checksum.clone();
+    if target.exists() {
+        return Err(Error::msg(format!(
+            "the folder {} already exists, so nothing can be installed into it",
+            target.display()
+        )));
+    }
+    let target = target.to_path_buf();
 
     let staging = layout
         .tmp()
@@ -493,6 +515,105 @@ pub fn install_prepared(
     let _ = std::fs::remove_dir_all(&staging);
     let _ = std::fs::remove_file(&download_path);
     hasil
+}
+
+/// Jumlah berkas `.so` di folder `modules/` sebuah arsip zip.
+///
+/// `None` kalau arsipnya bukan zip yang bisa dibaca (tar.gz, satu berkas) atau
+/// tidak punya folder modules: di situ tidak ada angka pembanding yang jujur.
+pub fn hitung_so_arsip(arsip: &Path) -> Option<usize> {
+    let file = File::open(arsip).ok()?;
+    let mut zip = zip::ZipArchive::new(BufReader::new(file)).ok()?;
+    let mut jumlah = 0usize;
+    for index in 0..zip.len() {
+        let Ok(entry) = zip.by_index_raw(index) else {
+            continue;
+        };
+        let nama = entry.name().replace('\\', "/").to_ascii_lowercase();
+        if nama.contains("/modules/") && nama.ends_with(".so") {
+            jumlah += 1;
+        }
+    }
+    if jumlah == 0 {
+        None
+    } else {
+        Some(jumlah)
+    }
+}
+
+/// Memeriksa bahwa hasil pasang benar-benar lengkap sebelum folder versi lama
+/// ditukar dengan folder baru.
+///
+/// Pemeriksaan ini yang mencegah keadaan paling buruk: folder versi lama sudah
+/// dihapus, lalu pemasangan penggantinya ternyata tidak lengkap, sehingga
+/// pengguna kehilangan komponen yang tadinya masih bisa dipakai. Karena itu
+/// setiap galat di sini berbunyi bahwa folder lama tidak disentuh.
+///
+/// `harapan_so` adalah jumlah `.so` di arsip sumber (`hitung_so_arsip`);
+/// `None` berarti tidak ada pembanding, dan pemeriksaan jumlah dilewati.
+pub fn verifikasi_paket(
+    component: &Component,
+    dir: &Path,
+    harapan_so: Option<usize>,
+) -> Result<()> {
+    let tidak_dipakai = "so it was not swapped in; the previous installation is unchanged";
+    if !dir.is_dir() {
+        return Err(Error::msg(format!(
+            "the new {} folder {} was not created, {tidak_dipakai}",
+            component.display,
+            dir.display()
+        )));
+    }
+    if count_files(dir) == 0 {
+        return Err(Error::msg(format!(
+            "the new {} folder {} is empty, {tidak_dipakai}",
+            component.display,
+            dir.display()
+        )));
+    }
+    if component.id != "apache" {
+        return Ok(());
+    }
+    if !dir.join("bin").join("httpd.exe").is_file() {
+        return Err(Error::msg(format!(
+            "the new Apache folder {} has no bin/httpd.exe, so Apache would not start from it; {tidak_dipakai}",
+            dir.display()
+        )));
+    }
+    let jumlah_so = jumlah_so_folder(&dir.join("modules"));
+    if jumlah_so == 0 {
+        return Err(Error::msg(format!(
+            "the new Apache folder {} has no module files in modules/, {tidak_dipakai}",
+            dir.display()
+        )));
+    }
+    if let Some(harapan) = harapan_so {
+        if jumlah_so != harapan {
+            return Err(Error::msg(format!(
+                "the new Apache folder {} has {jumlah_so} of {harapan} module files, so the extraction stopped early; {tidak_dipakai}",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn jumlah_so_folder(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().is_file())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with(".so")
+                })
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

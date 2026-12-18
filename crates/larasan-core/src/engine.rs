@@ -75,6 +75,12 @@ pub struct ComponentView {
     pub display: String,
     pub installed: Vec<String>,
     pub active: Option<String>,
+    /// SHA-256 yang akan dipakai Repair untuk versi aktif: yang tercatat saat
+    /// versi itu dipasang, atau yang ditanam di aplikasi. UI memakainya untuk
+    /// mengisi kolom checksum, jadi pengguna yang menekan Repair tidak perlu
+    /// menyalin nilai yang sudah ada di dalam aplikasi.
+    #[serde(default)]
+    pub repair_checksum: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1748,12 +1754,37 @@ impl Larasan {
             };
         }
         let jumlah_so = jumlah_modul(&server_root);
+        // Folder modules yang hilang seluruhnya (atau kosong) adalah paket
+        // tidak lengkap, dan repair bisa mengembalikannya: pemasangan ulang
+        // membuat folder itu lagi. Dulu pemeriksaan konfigurasi menolak lebih
+        // dulu, hasilnya TidakBisaDiperbaiki, dan perbaikan otomatis tidak
+        // pernah dijalankan sehingga pengguna berhenti di galat Apache mentah.
+        if !server_root.join("modules").is_dir() || jumlah_so == 0 {
+            return ApacheSiap::PerluPerbaikan {
+                server_root,
+                jumlah_so,
+                modul_hilang: Vec::new(),
+            };
+        }
+        // Conf vendor (conf/httpd.conf di folder versi) yang hilang bukan
+        // "Apache tidak terpasang": folder versinya ada, httpd.exe ada, dan
+        // repair mengembalikan berkas itu. Dulu keadaan ini berakhir sebagai
+        // TidakBisaDiperbaiki "Apache is not installed", jadi repair tidak
+        // pernah jalan dan pengguna diarahkan memasang ulang dari nol.
+        if !server_root.join("conf").join("httpd.conf").is_file() {
+            return ApacheSiap::PerluPerbaikan {
+                server_root,
+                jumlah_so,
+                modul_hilang: Vec::new(),
+            };
+        }
         let conf = match self.ensure_apache_conf() {
             Ok(conf) => conf,
             Err(err) => {
                 return ApacheSiap::TidakBisaDiperbaiki {
-                    pesan: format!("{err}"),
-                }
+                    // Tanpa awalan jenis galat: layar menampilkan sebabnya saja.
+                    pesan: err.pesan_murni(),
+                };
             }
         };
         let isi = match std::fs::read_to_string(&conf) {
@@ -1775,6 +1806,30 @@ impl Larasan {
                 hilang.push(format!("{berkas} (missing from the package)"));
             }
         }
+        // Conf yang tidak memuat satu pun baris LoadModule untuk modul wajib
+        // (mis. conf vendor yang kosong) membuat httpd berhenti pada baris
+        // pertama yang memuat modul, padahal berkas modulnya ada sehingga
+        // pemeriksaan modul hilang tidak menangkapnya. Patokannya bukan jumlah
+        // baris conf, tapi apakah modul wajib benar-benar dimuat.
+        if modul_wajib_belum_aktif(&isi, &server_root) {
+            let belum: Vec<String> = MODUL_WAJIB
+                .iter()
+                .filter(|(nama, berkas)| {
+                    server_root.join("modules").join(berkas).exists()
+                        && !isi.lines().any(|baris| {
+                            baris
+                                .trim_start()
+                                .starts_with(&format!("LoadModule {nama} "))
+                        })
+                })
+                .map(|(nama, _)| format!("{nama} (not loaded by httpd.conf)"))
+                .collect();
+            return ApacheSiap::PerluPerbaikan {
+                server_root,
+                jumlah_so,
+                modul_hilang: belum,
+            };
+        }
         let modules_kosong = !server_root.join("modules").is_dir() || jumlah_so == 0;
         if !modules_kosong && hilang.is_empty() {
             return ApacheSiap::Siap;
@@ -1786,6 +1841,23 @@ impl Larasan {
         }
     }
 
+    /// Pesan untuk Repair saat Apache sudah lengkap: memasang ulang paket yang
+    /// sehat hanya menambah risiko (folder dihapus lalu ditulis lagi) tanpa
+    /// manfaat apa pun.
+    pub fn apache_sudah_lengkap(&self) -> Option<String> {
+        let ApacheSiap::Siap = self.periksa_apache() else {
+            return None;
+        };
+        let versi = self.versi_aktif("apache").unwrap_or_default();
+        let jumlah_so = self
+            .active_dir("apache")
+            .map(|dir| jumlah_modul(&dir))
+            .unwrap_or(0);
+        Some(format!(
+            "Apache {versi} is already complete: bin/httpd.exe is there and {jumlah_so} module files are present, so nothing was reinstalled."
+        ))
+    }
+
     /// Memeriksa paket Apache dan memasang ulangnya sekali kalau tidak
     /// lengkap, dengan mengunduh lewat fetcher. Dipakai jalur start yang tidak
     /// lewat lapisan command: start_all (tray, autostart) dan start_profile.
@@ -1794,7 +1866,17 @@ impl Larasan {
         fetcher: &dyn crate::download::Fetcher,
     ) -> Result<Option<String>> {
         let (versi, jumlah_so, modul_hilang) = match self.periksa_apache() {
-            ApacheSiap::Siap | ApacheSiap::TidakBisaDiperbaiki { .. } => return Ok(None),
+            ApacheSiap::Siap => return Ok(None),
+            // Keadaan yang tidak bisa diperbaiki otomatis (mis. bin/httpd.exe
+            // hilang) tetap diberitahukan sebagai catatan. Apache yang memang
+            // belum dipasang bukan keadaan rusak, jadi tidak ada catatan.
+            ApacheSiap::TidakBisaDiperbaiki { pesan } => {
+                return if self.versi_aktif("apache").is_some() {
+                    Ok(Some(pesan))
+                } else {
+                    Ok(None)
+                };
+            }
             ApacheSiap::PerluPerbaikan {
                 jumlah_so,
                 modul_hilang,
@@ -1899,10 +1981,18 @@ impl Larasan {
             .map(str::to_string)
     }
 
-    /// Memasang ulang komponen yang sudah terpasang: folder versinya dihapus
-    /// dulu, lalu dipasang lagi dari paket yang sama. Hanya folder versi
-    /// komponen itu yang disentuh; situs, hosts, database, dan konfigurasi
-    /// pengguna tidak.
+    /// Memasang ulang komponen yang sudah terpasang.
+    ///
+    /// Folder versi lama TIDAK dihapus lebih dulu. Pemasangan berjalan ke
+    /// folder sementara di sebelah folder versi, hasilnya diperiksa lengkap
+    /// (`download::verifikasi_paket`), baru folder lama ditukar dengan folder
+    /// baru dalam satu langkah rename. Kalau unduhan terputus, ekstraksi
+    /// gagal, atau disk penuh, folder lama tetap utuh dan masih bisa dipakai:
+    /// sebelum ini, repair menghapus folder lama lebih dulu sehingga kegagalan
+    /// di tengah meninggalkan pengguna tanpa komponen sama sekali.
+    ///
+    /// Hanya folder versi komponen itu yang disentuh; situs, hosts, database,
+    /// dan konfigurasi pengguna tidak.
     pub fn repair_prepared(
         &mut self,
         component: &Component,
@@ -1923,11 +2013,64 @@ impl Larasan {
         let target = self
             .layout
             .component_version_dir(&component.id, &component.version);
+        let induk = target
+            .parent()
+            .ok_or_else(|| Error::io(&target, std::io::Error::from(std::io::ErrorKind::NotFound)))?
+            .to_path_buf();
+        std::fs::create_dir_all(&induk).map_err(|e| Error::io(&induk, e))?;
+        // Folder sementara dan cadangan berada di folder induk yang sama
+        // dengan folder versi, jadi penukarannya rename di satu volume:
+        // tidak ada salinan setengah jalan yang bisa terlihat sebagai versi
+        // terpasang. Namanya diawali titik dan bukan angka, sehingga
+        // `version::installed_versions` tidak pernah membacanya sebagai versi.
+        let sementara = induk.join(format!(".repair-{}-{}", component.id, component.version));
+        let cadangan = induk.join(format!(".lama-{}-{}", component.id, component.version));
+        for jalur in [&sementara, &cadangan] {
+            if jalur.exists() {
+                std::fs::remove_dir_all(jalur).map_err(|e| Error::io(jalur, e))?;
+            }
+        }
+        // Angka pembanding diambil dari arsip sumber sebelum arsipnya dihapus
+        // oleh fase pasang.
+        let harapan_so = download::hitung_so_arsip(&prepared.path);
+        let report = match download::install_ke(component, &self.layout, prepared, &sementara) {
+            Ok(report) => report,
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&sementara);
+                return Err(err);
+            }
+        };
+        if let Err(err) = download::verifikasi_paket(component, &sementara, harapan_so) {
+            let _ = std::fs::remove_dir_all(&sementara);
+            return Err(err);
+        }
         let dihapus = target.exists();
         if dihapus {
-            std::fs::remove_dir_all(&target).map_err(|e| Error::io(&target, e))?;
+            std::fs::rename(&target, &cadangan).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&sementara);
+                Error::io(&target, e)
+            })?;
         }
-        let report = download::install_prepared(component, &self.layout, prepared)?;
+        if let Err(err) = std::fs::rename(&sementara, &target) {
+            let pulih = !dihapus || std::fs::rename(&cadangan, &target).is_ok();
+            let _ = std::fs::remove_dir_all(&sementara);
+            let pesan = if pulih {
+                format!(
+                    "the new {} folder could not be moved into place, so the previous installation was restored: {err}",
+                    component.display
+                )
+            } else {
+                format!(
+                    "the new {} folder could not be moved into place, and the previous installation could not be restored; it is still at {}: {err}",
+                    component.display,
+                    cadangan.display()
+                )
+            };
+            return Err(Error::msg(pesan));
+        }
+        if dihapus {
+            let _ = std::fs::remove_dir_all(&cadangan);
+        }
         let entry = self
             .state
             .components
@@ -2292,11 +2435,15 @@ impl Larasan {
                 version::installed_versions(&self.layout, &template.id).unwrap_or_default();
             let active = version::resolve_active(&installed, component.active.as_deref())
                 .map(|value| value.to_string());
+            let repair_checksum = active
+                .as_deref()
+                .and_then(|versi| self.checksum_perbaikan(&template.id, versi));
             views.push(ComponentView {
                 id: template.id.clone(),
                 display: template.display.clone(),
                 installed,
                 active,
+                repair_checksum,
             });
         }
         views
@@ -2459,72 +2606,136 @@ impl Larasan {
             )));
         }
         let penanda = format!("ServerRoot \"{}\"", self.layout.config_path(&server_root));
-        if let Ok(isi) = std::fs::read_to_string(&target) {
+        let conf_text = match std::fs::read_to_string(&target) {
             // Berkas yang sudah ada dipakai ulang hanya kalau ia menunjuk
             // folder Apache yang sekarang DAN setiap modul yang dimuatnya ada.
             // Tanpa pemeriksaan ini, conf dari versi Apache lama (folder yang
             // sudah dihapus) tetap dipakai: httpd berhenti dengan "Cannot load
             // modules/mod_access_compat.so ... module could not be found".
-            let modul_hilang = vhost::modul_yang_hilang(&isi, &server_root);
-            if isi.contains(&penanda)
-                && modul_hilang.is_empty()
-                && !modul_wajib_belum_aktif(&isi, &server_root)
+            Ok(isi)
+                if isi.contains(&penanda)
+                    && vhost::modul_yang_hilang(&isi, &server_root).is_empty()
+                    && !modul_wajib_belum_aktif(&isi, &server_root) =>
             {
-                return Ok(target);
+                isi
             }
-        }
-        let source = self
-            .component_exe("apache", "conf/httpd.conf")
-            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
-        let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
-        let patched =
-            vhost::patch_httpd_conf(&text, &self.state.settings, &self.layout, &server_root);
-        crate::paths::write_atomic(&target, patched.as_bytes())?;
+            _ => {
+                let source = self
+                    .component_exe("apache", "conf/httpd.conf")
+                    .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
+                let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
+                let patched = vhost::patch_httpd_conf(
+                    &text,
+                    &self.state.settings,
+                    &self.layout,
+                    &server_root,
+                );
+                crate::paths::write_atomic(&target, patched.as_bytes())?;
+                patched
+            }
+        };
         // Berkas include yang diaktifkan pengguna (mis. conf/extra/httpd-ssl.conf)
         // membawa Listen sendiri yang mengikat semua antarmuka. Larasan adalah
-        // server lokal, jadi baris itu diubah menjadi 127.0.0.1.
-        self.loopbackkan_include(&patched, &server_root, 0);
+        // server lokal, jadi baris itu diubah menjadi 127.0.0.1. Penelusuran
+        // ini berjalan setiap kali, termasuk saat httpd.conf tidak berubah:
+        // berkas include bisa disunting kapan saja di antara dua start.
+        let (_, sisa_listen) = self.loopbackkan_include(&conf_text, &server_root);
+        if !sisa_listen.is_empty() {
+            return Err(Error::config(format!(
+                "Apache would listen outside this machine, so it was not started. These Listen lines in included files still bind other interfaces and could not be rewritten: {}. Change each one to 127.0.0.1:<port>, or remove the include line that loads that file, then start again",
+                sisa_listen.join("; ")
+            )));
+        }
         Ok(target)
     }
 
-    /// Menelusuri berkas `Include`/`IncludeOptional` yang aktif di sebuah
-    /// httpd.conf dan memastikan tidak ada `Listen` yang mengikat antarmuka
-    /// selain loopback. Mengembalikan berkas yang diubah.
+    /// Menelusuri semua berkas `Include`/`IncludeOptional` yang aktif, termasuk
+    /// yang bersarang, dan memastikan tidak ada `Listen` yang mengikat
+    /// antarmuka selain loopback.
+    ///
+    /// Mengembalikan berkas yang diubah dan sisa `Listen` non-loopback beserta
+    /// berkas serta nomor barisnya. Sisa itu dilaporkan, bukan diabaikan:
+    /// berkas yang tidak bisa ditulis (mis. hanya-baca) tidak boleh membuat
+    /// Apache menyala dengan port terbuka ke jaringan.
     fn loopbackkan_include(
         &self,
         conf_text: &str,
         server_root: &std::path::Path,
-        kedalaman: usize,
-    ) -> Vec<std::path::PathBuf> {
+    ) -> (Vec<std::path::PathBuf>, Vec<String>) {
         let mut diubah = Vec::new();
-        if kedalaman > 2 {
-            return diubah;
+        let mut sisa = Vec::new();
+        let mut dikunjungi = std::collections::HashSet::new();
+        self.telusuri_include(
+            conf_text,
+            server_root,
+            0,
+            &mut dikunjungi,
+            &mut diubah,
+            &mut sisa,
+        );
+        (diubah, sisa)
+    }
+
+    fn telusuri_include(
+        &self,
+        conf_text: &str,
+        server_root: &std::path::Path,
+        kedalaman: usize,
+        dikunjungi: &mut std::collections::HashSet<std::path::PathBuf>,
+        diubah: &mut Vec<std::path::PathBuf>,
+        sisa: &mut Vec<String>,
+    ) {
+        // Batas kedalaman hanya jaring pengaman; include yang saling memanggil
+        // sudah ditahan oleh daftar berkas yang sudah dikunjungi.
+        if kedalaman > 8 {
+            return;
         }
         for baris in conf_text.lines() {
             let trimmed = baris.trim();
-            let Some(sisa) = trimmed
-                .strip_prefix("IncludeOptional ")
-                .or_else(|| trimmed.strip_prefix("Include "))
+            let Some(argumen) = vhost::direktif(trimmed, "IncludeOptional")
+                .or_else(|| vhost::direktif(trimmed, "Include"))
             else {
                 continue;
             };
-            let pola = sisa.trim().trim_matches('"');
+            let pola = argumen.trim().trim_matches('"');
             if pola.is_empty() || pola.starts_with("http://") || pola.starts_with("https://") {
                 continue;
             }
             for berkas in berkas_include(server_root, pola) {
+                let kunci = std::fs::canonicalize(&berkas).unwrap_or_else(|_| berkas.clone());
+                if !dikunjungi.insert(kunci) {
+                    continue;
+                }
                 let Ok(isi) = std::fs::read_to_string(&berkas) else {
                     continue;
                 };
-                if let Some(baru) = vhost::loopback_kan_listen(&isi) {
-                    if crate::paths::write_atomic(&berkas, baru.as_bytes()).is_ok() {
-                        diubah.push(berkas.clone());
+                let terkini = match vhost::loopback_kan_listen(&isi) {
+                    Some(baru) => {
+                        if crate::paths::write_atomic(&berkas, baru.as_bytes()).is_ok() {
+                            diubah.push(berkas.clone());
+                            baru
+                        } else {
+                            isi.clone()
+                        }
                     }
-                    let _ = self.loopbackkan_include(&baru, server_root, kedalaman + 1);
+                    None => isi.clone(),
+                };
+                for (nomor, isi_baris) in vhost::listen_non_loopback(&terkini) {
+                    sisa.push(format!("{}:{nomor}: {isi_baris}", berkas.display()));
                 }
+                // Include bersarang ditelusuri setiap kali, bukan hanya kalau
+                // berkas induknya berubah: berkas induk yang sudah benar tetap
+                // bisa memuat berkas anak yang baru disunting.
+                self.telusuri_include(
+                    &terkini,
+                    server_root,
+                    kedalaman + 1,
+                    dikunjungi,
+                    diubah,
+                    sisa,
+                );
             }
         }
-        diubah
     }
 
     fn ensure_nginx_conf(&self) -> Result<PathBuf> {
@@ -3432,11 +3643,7 @@ mod tests {
         std::fs::create_dir_all(versi.join("conf")).expect("conf");
         std::fs::create_dir_all(versi.join("modules")).expect("modules");
         std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
-        std::fs::write(
-            versi.join("conf").join("httpd.conf"),
-            "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
-        )
-        .expect("conf");
+        std::fs::write(versi.join("conf").join("httpd.conf"), conf_apache_lengkap()).expect("conf");
         {
             let component = engine
                 .state_mut()
@@ -3468,10 +3675,7 @@ mod tests {
 
         let payload = zip_uji(&[
             ("Apache24/bin/httpd.exe", "stub"),
-            (
-                "Apache24/conf/httpd.conf",
-                "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
-            ),
+            ("Apache24/conf/httpd.conf", &conf_apache_lengkap()),
             ("Apache24/modules/mod_ssl.so", "stub"),
             ("Apache24/modules/mod_rewrite.so", "stub"),
             ("Apache24/modules/mod_proxy.so", "stub"),
@@ -3539,11 +3743,7 @@ mod tests {
         std::fs::create_dir_all(versi.join("conf")).expect("conf");
         std::fs::create_dir_all(versi.join("modules")).expect("modules");
         std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
-        std::fs::write(
-            versi.join("conf").join("httpd.conf"),
-            "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
-        )
-        .expect("conf");
+        std::fs::write(versi.join("conf").join("httpd.conf"), conf_apache_lengkap()).expect("conf");
         {
             let component = engine
                 .state_mut()
@@ -3556,10 +3756,7 @@ mod tests {
         // Paket unduhan juga tidak punya mod_ssl.so.
         let payload = zip_uji(&[
             ("Apache24/bin/httpd.exe", "stub"),
-            (
-                "Apache24/conf/httpd.conf",
-                "ServerRoot \"C:/Apache24\"\nListen 80\nLoadModule ssl_module modules/mod_ssl.so\n",
-            ),
+            ("Apache24/conf/httpd.conf", &conf_apache_lengkap()),
             ("Apache24/modules/mod_rewrite.so", "stub"),
             ("Apache24/modules/mod_proxy.so", "stub"),
             ("Apache24/modules/mod_proxy_fcgi.so", "stub"),
@@ -3584,6 +3781,447 @@ mod tests {
         assert!(
             pesan.contains("ServerRoot") && pesan.contains("Module files found"),
             "galat harus menyebut ServerRoot dan jumlah berkas modul, isinya: {pesan}"
+        );
+    }
+
+    /// Conf Apache yang memuat semua modul wajib, seperti conf vendor asli.
+    /// Conf minimal (hanya satu LoadModule) bukan paket yang lengkap: httpd
+    /// berhenti pada modul wajib pertama yang tidak dimuat.
+    fn conf_apache_lengkap() -> String {
+        let mut conf = String::from("ServerRoot \"C:/Apache24\"\nListen 80\n");
+        for (nama, berkas) in MODUL_WAJIB {
+            conf.push_str(&format!("LoadModule {nama} modules/{berkas}\n"));
+        }
+        conf
+    }
+
+    /// Menyiapkan folder versi Apache lama yang masih bisa dipakai, untuk tes
+    /// repair: bin/httpd.exe, conf, modules, dan satu berkas penanda yang hanya
+    /// ada di folder lama.
+    fn apache_lama(dir: &std::path::Path, engine: &mut Larasan) -> std::path::PathBuf {
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub lama").expect("exe");
+        std::fs::write(versi.join("conf").join("httpd.conf"), conf_apache_lengkap()).expect("conf");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        std::fs::write(versi.join("penanda-lama.txt"), "isi lama").expect("penanda");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let _ = dir;
+        versi
+    }
+
+    /// Folder sementara repair tidak boleh tertinggal di folder komponen.
+    fn sisa_folder_sementara(versi: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(versi.parent().expect("folder induk"))
+            .expect("folder induk")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|nama| nama.starts_with('.'))
+            .collect()
+    }
+
+    fn payload_apache_lengkap() -> Vec<u8> {
+        zip_uji(&[
+            ("Apache24/bin/httpd.exe", "stub baru"),
+            ("Apache24/conf/httpd.conf", &conf_apache_lengkap()),
+            ("Apache24/modules/mod_ssl.so", "stub"),
+            ("Apache24/modules/mod_rewrite.so", "stub"),
+            ("Apache24/modules/mod_proxy.so", "stub"),
+            ("Apache24/modules/mod_proxy_fcgi.so", "stub"),
+            ("Apache24/modules/mod_headers.so", "stub"),
+            ("Apache24/modules/mod_socache_shmcb.so", "stub"),
+        ])
+    }
+
+    /// Pemasangan yang gagal di tengah tidak boleh menghapus folder versi lama.
+    /// Sebelum ini folder lama dihapus lebih dulu, jadi kegagalan unduhan atau
+    /// ekstraksi meninggalkan pengguna tanpa Apache sama sekali.
+    #[test]
+    fn perbaikan_yang_gagal_di_tengah_tidak_menghapus_folder_lama() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = apache_lama(dir.path(), &mut engine);
+        let template = crate::catalog::find_template("apache").expect("templat");
+        let component =
+            crate::catalog::resolve(&template, "2.4.72-261209", Some("00")).expect("komponen");
+        // Arsip hilang: ekstraksi gagal sebelum ada satu berkas pun dipindahkan.
+        let prepared = crate::download::Prepared {
+            path: dir.path().join("arsip-yang-tidak-ada.zip"),
+            file_name: "arsip-yang-tidak-ada.zip".to_string(),
+            checksum: "00".to_string(),
+            url: String::new(),
+        };
+        engine
+            .repair_prepared(&component, &prepared)
+            .expect_err("pemasangan harus gagal");
+        assert!(
+            versi.join("bin").join("httpd.exe").is_file(),
+            "bin/httpd.exe versi lama harus tetap ada sesudah pemasangan gagal"
+        );
+        assert_eq!(
+            std::fs::read_to_string(versi.join("penanda-lama.txt")).expect("penanda"),
+            "isi lama",
+            "isi folder lama tidak boleh berubah"
+        );
+        assert!(
+            sisa_folder_sementara(&versi).is_empty(),
+            "folder sementara harus dibersihkan, sisa: {:?}",
+            sisa_folder_sementara(&versi)
+        );
+    }
+
+    /// Hasil pasang yang tidak lengkap tidak boleh ditukar dengan folder lama.
+    #[test]
+    fn perbaikan_yang_hasilnya_tidak_lengkap_tidak_menukar_folder_lama() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = apache_lama(dir.path(), &mut engine);
+        // Paket tanpa bin/httpd.exe: ekstrak berhasil, tapi Apache tidak akan
+        // pernah menyala dari folder itu.
+        let payload = zip_uji(&[
+            ("Apache24/modules/mod_ssl.so", "stub"),
+            ("Apache24/modules/mod_rewrite.so", "stub"),
+        ]);
+        let component = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &component,
+            engine.layout(),
+            &FetcherUji { payload },
+        )
+        .expect("siapkan unduhan");
+        let err = engine
+            .repair_prepared(&component, &prepared)
+            .expect_err("harus gagal");
+        let pesan = format!("{err}");
+        assert!(
+            pesan.contains("bin/httpd.exe"),
+            "galat harus menyebut berkas yang hilang, isinya: {pesan}"
+        );
+        assert!(
+            pesan.contains("previous installation is unchanged"),
+            "galat harus mengatakan folder lama tidak disentuh, isinya: {pesan}"
+        );
+        assert!(
+            versi.join("bin").join("httpd.exe").is_file()
+                && versi.join("penanda-lama.txt").is_file(),
+            "folder lama harus tetap utuh"
+        );
+        assert!(
+            sisa_folder_sementara(&versi).is_empty(),
+            "folder sementara harus dibersihkan, sisa: {:?}",
+            sisa_folder_sementara(&versi)
+        );
+    }
+
+    /// Hasil pasang yang lengkap benar-benar menggantikan folder lama.
+    #[test]
+    fn perbaikan_yang_berhasil_menukar_folder_lama() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = apache_lama(dir.path(), &mut engine);
+        let payload = payload_apache_lengkap();
+        let component = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &component,
+            engine.layout(),
+            &FetcherUji { payload },
+        )
+        .expect("siapkan unduhan");
+        let laporan = engine
+            .repair_prepared(&component, &prepared)
+            .expect("perbaikan harus berhasil");
+        assert!(laporan.dihapus, "folder lama ada, jadi harus ditukar");
+        assert_eq!(laporan.folder, versi, "laporan harus menunjuk folder versi");
+        assert!(
+            !versi.join("penanda-lama.txt").exists(),
+            "berkas folder lama tidak boleh tertinggal"
+        );
+        assert_eq!(
+            std::fs::read_to_string(versi.join("bin").join("httpd.exe")).expect("exe"),
+            "stub baru",
+            "isi folder harus dari paket baru"
+        );
+        assert!(versi.join("modules").join("mod_socache_shmcb.so").is_file());
+        assert!(
+            sisa_folder_sementara(&versi).is_empty(),
+            "folder sementara dan cadangan harus dibersihkan, sisa: {:?}",
+            sisa_folder_sementara(&versi)
+        );
+    }
+
+    /// Folder modules yang hilang seluruhnya adalah paket tidak lengkap, bukan
+    /// keadaan mustahil diperbaiki: repair membuat folder itu lagi.
+    #[test]
+    fn paket_tanpa_folder_modules_masih_bisa_diperbaiki() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("conf").join("httpd.conf"), conf_apache_lengkap()).expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        assert!(
+            matches!(engine.periksa_apache(), ApacheSiap::PerluPerbaikan { .. }),
+            "folder modules yang hilang harus terbaca sebagai perlu perbaikan, bukan buntu"
+        );
+        let payload = payload_apache_lengkap();
+        let component = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &component,
+            engine.layout(),
+            &FetcherUji { payload },
+        )
+        .expect("siapkan unduhan");
+        let catatan = engine
+            .perbaiki_apache_dengan(&component, &prepared)
+            .expect("perbaikan harus berhasil")
+            .expect("harus ada catatan pemasangan ulang");
+        assert!(
+            catatan.contains("reinstalled"),
+            "catatan harus menyebut pemasangan ulang, isinya: {catatan}"
+        );
+        assert!(
+            versi.join("modules").join("mod_ssl.so").is_file(),
+            "folder modules harus kembali"
+        );
+        assert!(matches!(engine.periksa_apache(), ApacheSiap::Siap));
+    }
+
+    /// Conf vendor yang hilang bukan "Apache tidak terpasang": repair
+    /// mengembalikan berkas itu, jadi keadaannya harus terbaca sebagai perlu
+    /// perbaikan.
+    #[test]
+    fn conf_vendor_yang_hilang_terbaca_sebagai_perlu_perbaikan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        match engine.periksa_apache() {
+            ApacheSiap::PerluPerbaikan { .. } => {}
+            lain => panic!("conf vendor yang hilang harus perlu perbaikan, bukan {lain:?}"),
+        }
+    }
+
+    /// Conf vendor yang kosong tidak boleh dianggap siap: httpd berhenti pada
+    /// baris pertama yang memuat modul, dan berkas modulnya ada sehingga
+    /// pemeriksaan modul hilang tidak menangkapnya.
+    #[test]
+    fn conf_vendor_tanpa_loadmodule_terbaca_sebagai_perlu_perbaikan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        std::fs::write(versi.join("conf").join("httpd.conf"), "").expect("conf kosong");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        match engine.periksa_apache() {
+            ApacheSiap::PerluPerbaikan { modul_hilang, .. } => {
+                assert!(
+                    modul_hilang
+                        .iter()
+                        .any(|item| item.contains("not loaded by httpd.conf")),
+                    "galat harus menyebut modul wajib yang tidak dimuat, isinya: {modul_hilang:?}"
+                );
+            }
+            lain => panic!("conf tanpa LoadModule harus perlu perbaikan, bukan {lain:?}"),
+        }
+    }
+
+    /// Repair pada instalasi sehat tidak memasang ulang apa pun.
+    #[test]
+    fn repair_pada_apache_sehat_tidak_memasang_ulang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        let mut conf = String::from("ServerRoot \"C:/Apache24\"\nListen 80\n");
+        for (nama, berkas) in MODUL_WAJIB {
+            std::fs::write(versi.join("modules").join(berkas), "stub").expect("so");
+            conf.push_str(&format!("LoadModule {nama} modules/{berkas}\n"));
+        }
+        std::fs::write(versi.join("conf").join("httpd.conf"), conf).expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        assert!(matches!(engine.periksa_apache(), ApacheSiap::Siap));
+        let pesan = engine
+            .apache_sudah_lengkap()
+            .expect("Apache sehat harus punya pesan 'sudah lengkap'");
+        assert!(
+            pesan.contains("already complete") && pesan.contains("nothing was reinstalled"),
+            "pesannya harus jelas bahwa tidak ada yang dipasang ulang, isinya: {pesan}"
+        );
+        // Folder tidak berubah: tidak ada pemasangan ulang yang terjadi.
+        assert_eq!(
+            std::fs::read_to_string(versi.join("bin").join("httpd.exe")).expect("exe"),
+            "stub"
+        );
+        assert!(sisa_folder_sementara(&versi).is_empty());
+    }
+
+    /// Include bersarang ditelusuri setiap kali, bukan hanya kalau berkas
+    /// induknya berubah: berkas induk yang sudah loopback tetap bisa memuat
+    /// berkas anak yang baru disunting.
+    #[test]
+    fn include_bersarang_ditelusuri_walau_induknya_tidak_berubah() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::create_dir_all(versi.join("conf").join("extra")).expect("extra");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\nInclude conf/extra/httpd-ssl.conf\n",
+        )
+        .expect("conf");
+        // Berkas induk sudah loopback: tidak ada yang perlu diubah di sini.
+        std::fs::write(
+            versi.join("conf").join("extra").join("httpd-ssl.conf"),
+            "Listen 127.0.0.1:443\nInclude conf/extra/anak.conf\n",
+        )
+        .expect("ssl");
+        std::fs::write(
+            versi.join("conf").join("extra").join("anak.conf"),
+            "listen 8443\n",
+        )
+        .expect("anak");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        engine.ensure_apache_conf().expect("conf");
+        let anak = std::fs::read_to_string(versi.join("conf").join("extra").join("anak.conf"))
+            .expect("anak");
+        assert!(
+            anak.contains("Listen 127.0.0.1:8443"),
+            "Listen huruf kecil di berkas anak harus diubah ke loopback, isinya: {anak}"
+        );
+    }
+
+    /// Berkas include yang tidak bisa ditulis ulang tidak boleh lolos: Start
+    /// ditolak dengan pesan yang menyebut berkas dan barisnya.
+    #[cfg(unix)]
+    #[test]
+    fn listen_yang_tidak_bisa_ditulis_menolak_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        let extra = versi.join("conf").join("extra");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::create_dir_all(&extra).expect("extra");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\nInclude conf/extra/httpd-ssl.conf\n",
+        )
+        .expect("conf");
+        std::fs::write(extra.join("httpd-ssl.conf"), "Listen 443\n").expect("ssl");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let semula = std::fs::metadata(&extra).expect("metadata").permissions();
+        std::fs::set_permissions(&extra, std::fs::Permissions::from_mode(0o555))
+            .expect("kunci folder");
+        // Kalau lingkungan ini tetap mengizinkan tulis (mis. berjalan sebagai
+        // root), pemeriksaan ini tidak bisa dibuktikan di sini.
+        let bisa_tulis = std::fs::write(extra.join("coba-tulis"), "x").is_ok();
+        let hasil = engine.ensure_apache_conf();
+        let _ = std::fs::remove_file(extra.join("coba-tulis"));
+        std::fs::set_permissions(&extra, semula).expect("buka folder");
+        if bisa_tulis {
+            eprintln!("dilewati: folder masih bisa ditulis di lingkungan ini");
+            return;
+        }
+        let pesan = format!("{}", hasil.expect_err("harus menolak"));
+        assert!(
+            pesan.contains("httpd-ssl.conf:1") && pesan.contains("Listen 443"),
+            "galat harus menyebut berkas dan barisnya, isinya: {pesan}"
+        );
+        assert!(
+            pesan.contains("would listen outside this machine"),
+            "galat harus menjelaskan akibatnya, isinya: {pesan}"
         );
     }
 
