@@ -1140,6 +1140,67 @@ const openPath = async (doc, labels) => {
     backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol");
   sqlFrame.remove();
 
+  // ---- php_masalah per situs (backend tahap kedua) ----
+  // Field yang belum ada di JSON berarti sehat: tidak ada lencana, tidak ada
+  // baris peringatan, dan tidak ada galat.
+  const cleanBadges = document.querySelectorAll("#site-list .site-badge-warn").length;
+  ok("php_masalah: field yang belum dikirim backend tidak menampilkan apa pun",
+    cleanBadges === 0 && !document.getElementById("dashboard-error").textContent.trim(),
+    "lencana=" + cleanBadges);
+
+  const nullFrame = await frame("phpnull=1");
+  await wait(600);
+  ok("php_masalah: null secara eksplisit juga tidak menampilkan apa pun",
+    nullFrame.contentWindow.document.querySelectorAll("#site-list .site-badge-warn").length === 0 &&
+      !nullFrame.contentWindow.document.getElementById("dashboard-error").textContent.trim(),
+    "lencana=" + nullFrame.contentWindow.document.querySelectorAll("#site-list .site-badge-warn").length);
+  nullFrame.remove();
+
+  const masalahFrame = await frame("phpproblem=1");
+  const phpDoc = masalahFrame.contentWindow.document;
+  await wait(700);
+  const warnRows = [...phpDoc.querySelectorAll("#site-list .site-row")].filter((row) =>
+    row.querySelector(".site-badge-warn"));
+  const warnBadge = warnRows[0]?.querySelector(".site-badge-warn");
+  const expectedProblem =
+    "PHP 8.3 untuk situs ini tidak bisa dinyalakan: port 9000 sudah dipakai program lain, jadi situs ini belum bisa dibuka.";
+  ok("php_masalah: lencana hanya di situs yang bermasalah",
+    warnRows.length === 1 && warnRows[0].textContent.includes("laravel-app") &&
+      warnRows[0].querySelector(".site-php").textContent.includes("8.3") &&
+      warnRows[0].querySelector(".site-badge-warn").title === expectedProblem,
+    "baris berlencana: " + warnRows.length + " / " + (warnBadge ? warnBadge.title.slice(0, 40) : "tidak ada"));
+  const rowBox = warnRows[0]?.getBoundingClientRect();
+  const listNode = phpDoc.getElementById("site-list");
+  ok("php_masalah: lencana tidak menggeser tata letak baris situs",
+    !!rowBox && Math.round(rowBox.height) === 41 &&
+      listNode.scrollWidth <= listNode.clientWidth + 1,
+    (rowBox ? Math.round(rowBox.height) + " px" : "tidak ada baris") + " / " +
+      listNode.scrollWidth + " vs " + listNode.clientWidth);
+  const phpSiteName = [...phpDoc.querySelectorAll("#site-list .site-name")]
+    .find((node) => node.textContent.includes("laravel-app"));
+  if (phpSiteName) {
+    phpSiteName.click();
+    await wait(500);
+  }
+  const detailWarning = phpDoc.querySelector("#panel-body .site-detail-warning");
+  ok("php_masalah: panel detail menampilkan kalimatnya apa adanya",
+    !!detailWarning && detailWarning.textContent.trim() === expectedProblem,
+    detailWarning ? detailWarning.textContent.trim().slice(0, 60) : "tidak ada baris peringatan");
+  const warningTop = detailWarning?.getBoundingClientRect().top ?? 0;
+  const cardsTop = phpDoc.querySelector("#panel-body .site-cards")?.getBoundingClientRect().top ?? 0;
+  ok("php_masalah: baris peringatan tidak menutupi tombol atau kartu",
+    !!detailWarning && warningTop > 0 && cardsTop >= detailWarning.getBoundingClientRect().bottom - 1,
+    "peringatan bawah " + Math.round(detailWarning?.getBoundingClientRect().bottom ?? 0) +
+      ", kartu atas " + Math.round(cardsTop));
+  phpDoc.getElementById("panel-close").click();
+  await wait(200);
+  const healthyRow = [...phpDoc.querySelectorAll("#site-list .site-row")]
+    .find((row) => row.textContent.includes("blog"));
+  ok("php_masalah: situs sehat di daftar yang sama tetap tanpa lencana",
+    !!healthyRow && !healthyRow.querySelector(".site-badge-warn"),
+    healthyRow ? "blog tanpa lencana" : "baris blog tidak ada");
+  masalahFrame.remove();
+
   document.getElementById("out").textContent = JSON.stringify(results);
 })().catch((error) => {
   document.getElementById("out").textContent = JSON.stringify([{ name: "pemeriksaan berhenti", pass: false, detail: String(error) }]);

@@ -30,6 +30,8 @@
 //   autolaunch=1           settings.autostart_on_launch menyala, MariaDB tetap berhenti
 //   notesfail=1            write_site_notes menolak seperti catatan lebih dari 1 MB
 //   emptyfiles=1           list_site_files mengembalikan folder kosong
+//   phpproblem=1           laravel-app membawa php_masalah terisi
+//   phpnull=1              semua situs membawa php_masalah: null secara eksplisit
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 
 (function () {
@@ -139,6 +141,16 @@
         }
         snap.sites = snap.sites.map((s) => TLS.has(s.name) ? { ...s, tls: true, url: s.url.replace(/^http:/, "https:") } : s);
         if (PARAMS.get("allpaused") === "1") snap.sites = snap.sites.map((s) => ({ ...s, paused: true }));
+        // Backend tahap kedua mengirim php_masalah per situs. Bawaannya field
+        // itu tidak ada sama sekali, seperti backend yang belum mengirimnya.
+        if (PARAMS.get("phpnull") === "1") snap.sites = snap.sites.map((s) => ({ ...s, php_masalah: null }));
+        if (PARAMS.get("phpproblem") === "1") {
+          snap.sites = snap.sites.map((s) =>
+            s.name === "laravel-app"
+              ? { ...s, php_masalah: "PHP 8.3 untuk situs ini tidak bisa dinyalakan: port 9000 sudah dipakai program lain, jadi situs ini belum bisa dibuka." }
+              : s
+          );
+        }
         if (PARAMS.get("notes") === "1") {
           snap.notes = [
             "stopped a leftover process from a previous session: apache (pid 8812)",
