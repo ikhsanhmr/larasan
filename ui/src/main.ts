@@ -21,6 +21,8 @@ type ServiceStatus = {
   detail: string;
 };
 
+type PortInfo = { port: number; free: boolean; state: string };
+
 type SiteView = { name: string; url: string; root: string; paused: boolean; tls: boolean; php: boolean };
 
 type ComponentView = { id: string; display: string; installed: string[]; active: string | null };
@@ -289,6 +291,7 @@ function showSyncReport(report: SyncReport, prefix = ""): void {
 async function runSyncSites(): Promise<void> {
   try {
     showSyncReport(await call<SyncReport>("sync_sites"));
+    lastSyncAt = new Date();
   } catch {
     // Galat dari engine ditampilkan apa adanya oleh call().
   }
@@ -379,18 +382,89 @@ function renderServices(services: ServiceStatus[]): void {
     row.className = `svc svc-${state}`;
     row.dataset.state = state;
 
-    // Warna hanya penguat: keadaan yang sama juga tertulis sebagai teks di
-    // baris ini, jadi titik hijau/merah bukan satu-satunya penanda.
+    // Warna hanya penguat: keadaan yang sama juga terbaca dari teks di
+    // barisnya (untuk yang berhenti atau gagal) dan dari label titiknya.
     const dot = document.createElement("span");
     dot.className = "svc-dot";
-    dot.setAttribute("aria-hidden", "true");
-    dot.title =
-      state === "running"
-        ? `${service.display} is running`
-        : state === "failed"
-          ? `${service.display} failed to start`
-          : `${service.display} is stopped`;
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", `${service.display} is ${state}`);
+    dot.title = `${service.display} is ${state}`;
     row.appendChild(dot);
+
+    const name = document.createElement("span");
+    name.className = "svc-name";
+    name.textContent = service.display;
+    // Keadaan menyala sudah terbaca dari titik dan sakelar; yang berhenti
+    // atau gagal menyebut keadaannya dengan kata.
+    if (state !== "running") {
+      const stateText = document.createElement("span");
+      stateText.className = "svc-state";
+      stateText.textContent = state;
+      name.appendChild(stateText);
+    }
+    row.appendChild(name);
+
+    const version = document.createElement("span");
+    version.className = "svc-version";
+    version.textContent = serviceVersion(service.id);
+    row.appendChild(version);
+
+    // Port sebagai chip: diklik untuk melihat keadaan port itu.
+    const ports = document.createElement("span");
+    ports.className = "svc-ports";
+    for (const port of service.ports) {
+      const chip = document.createElement("button");
+      chip.className = "port-chip";
+      chip.textContent = String(port);
+      chip.title = `Show what Larasan knows about port ${port}`;
+      chip.setAttribute("aria-label", `Port ${port}`);
+      chip.addEventListener("click", () => openPortInfo(port));
+      ports.appendChild(chip);
+    }
+    if (service.ports.length === 0) {
+      const none = document.createElement("span");
+      none.className = "svc-noport";
+      none.textContent = "-";
+      ports.appendChild(none);
+    }
+    row.appendChild(ports);
+
+    // Alamat web server tetap ada di baris layanan: satu klik untuk memastikan
+    // servernya menjawab, tanpa harus memilih salah satu situs.
+    const address = webAddress(service);
+    if (!address) {
+      const blank = document.createElement("span");
+      blank.className = "svc-address-gap";
+      row.appendChild(blank);
+    }
+    if (address) {
+      const open = document.createElement("button");
+      open.className = "link-btn svc-address";
+      open.textContent = address.text;
+      if (service.running) {
+        open.title = `Open ${address.url} in the browser`;
+        open.addEventListener("click", () => {
+          void call("open_url", { url: address.url }).catch(() => undefined);
+        });
+      } else {
+        open.disabled = true;
+        open.title = `Start ${service.display} to open ${address.url}`;
+      }
+      row.appendChild(open);
+    }
+
+    // Jalan pintas ke log: jendela yang sama dengan menu Tools > Log, sudah
+    // terisi service ini dan 200 baris terakhir.
+    const log = document.createElement("button");
+    log.className = "link-btn svc-log";
+    log.textContent = "View log";
+    log.title = `Read the last 200 lines of the ${service.display} log`;
+    log.addEventListener("click", () => openLog(service.id));
+    row.appendChild(log);
+
+    const spacer = document.createElement("span");
+    spacer.className = "spacer";
+    row.appendChild(spacer);
 
     const toggle = document.createElement("button");
     toggle.className = service.running ? "toggle on" : "toggle";
@@ -425,57 +499,6 @@ function renderServices(services: ServiceStatus[]): void {
     });
     row.appendChild(toggle);
 
-    const name = document.createElement("span");
-    name.className = "svc-name";
-    name.textContent = service.display;
-    row.appendChild(name);
-
-    const version = document.createElement("span");
-    version.className = "svc-version";
-    version.textContent = serviceVersion(service.id);
-    row.appendChild(version);
-
-    // Keadaan tidak boleh hanya dibawa oleh warna.
-    const stateText = document.createElement("span");
-    stateText.className = "svc-state";
-    stateText.textContent = state;
-    row.appendChild(stateText);
-
-    const ports = document.createElement("span");
-    ports.className = "svc-ports";
-    ports.textContent = service.ports.length ? service.ports.join(" / ") : "";
-    row.appendChild(ports);
-
-    const address = webAddress(service);
-    if (address) {
-      const open = document.createElement("button");
-      open.className = "link-btn svc-address";
-      open.textContent = address.text;
-      if (service.running) {
-        open.title = `Open ${address.url} in the browser`;
-        open.addEventListener("click", () => {
-          void call("open_url", { url: address.url }).catch(() => undefined);
-        });
-      } else {
-        open.disabled = true;
-        open.title = `Start ${service.display} to open ${address.url}`;
-      }
-      row.appendChild(open);
-    }
-
-    const spacer = document.createElement("span");
-    spacer.className = "spacer";
-    row.appendChild(spacer);
-
-    // Jalan pintas ke log: jendela yang sama dengan menu Tools > Log, sudah
-    // terisi service ini dan 200 baris terakhir.
-    const log = document.createElement("button");
-    log.className = "link-btn svc-log";
-    log.textContent = "Log";
-    log.title = `Read the last 200 lines of the ${service.display} log`;
-    log.addEventListener("click", () => openLog(service.id));
-    row.appendChild(log);
-
     list.appendChild(row);
 
     if (failure) {
@@ -495,8 +518,63 @@ function renderServices(services: ServiceStatus[]): void {
       list.appendChild(box);
     }
   });
+
+  updateSummary();
 }
 
+// Keadaan port yang dipakai Larasan: bebas, dipakai program lain, atau butuh
+// Administrator. Dibuka dari chip port di baris layanan.
+function openPortInfo(port: number): void {
+  openPanel("Ports", (body) => {
+    const note = document.createElement("p");
+    note.className = "panel-note";
+    note.textContent =
+      "Free means Larasan can use the port. In use means another program holds it. Needs privilege means Windows asks for Administrator first.";
+    const error = document.createElement("p");
+    error.className = "panel-error hidden";
+    const list = document.createElement("div");
+    list.className = "port-rows";
+    body.append(note, error, list);
+
+    const load = async (): Promise<void> => {
+      try {
+        const report = await invoke<PortInfo[]>("port_report");
+        list.innerHTML = "";
+        const items = Array.isArray(report) ? report : [];
+        if (items.length === 0) {
+          const empty = document.createElement("p");
+          empty.className = "panel-note";
+          empty.textContent = "Larasan does not know any port yet. Start a service and try again.";
+          list.appendChild(empty);
+        }
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.className = item.port === port ? "port-row current" : "port-row";
+          const label = document.createElement("span");
+          label.className = "port-label";
+          label.textContent = String(item.port);
+          const state = document.createElement("span");
+          state.className = "port-state";
+          state.textContent = item.state;
+          const free = document.createElement("span");
+          free.className = "port-free";
+          free.textContent = item.free ? "free" : "not free";
+          row.append(label, state, free);
+          list.appendChild(row);
+        }
+        error.classList.add("hidden");
+        error.textContent = "";
+      } catch (failure) {
+        error.textContent = `Could not read the port list: ${String(failure)}`;
+        error.classList.remove("hidden");
+      }
+    };
+
+    const actions = panelActions(body);
+    actions.appendChild(actionButton("Refresh", () => void load()));
+    void load();
+  });
+}
 // ---------------------------------------------------------------- panel
 
 function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
@@ -927,7 +1005,7 @@ function openSettings(): void {
     const portsSection = settingsSection(
       body,
       "Ports",
-      "If another program already uses one of these ports, let Larasan move it.",
+      "If another program already uses one of the ports above, let Larasan move it.",
     );
     const portRow = document.createElement("div");
     portRow.className = "panel-actions full ports-row";
@@ -1020,6 +1098,19 @@ function openSettings(): void {
       "Larasan can fetch a new version in the background and install it when you restart.",
     );
     const updateGrid = sectionGrid(updateSection);
+    // Versi terpasang dibaca dari aplikasi, bukan ditulis tetap di sini.
+    const versionField = document.createElement("div");
+    versionField.className = "field";
+    const versionLabel = document.createElement("span");
+    versionLabel.className = "field-label";
+    versionLabel.textContent = "Installed version";
+    const versionValue = document.createElement("span");
+    versionValue.className = "field-value";
+    versionValue.id = "installed-version";
+    versionValue.textContent = VERSION;
+    versionField.append(versionLabel, versionValue);
+    updateGrid.appendChild(versionField);
+
     const autoWrap = document.createElement("label");
     autoWrap.appendChild(document.createTextNode("Download updates automatically"));
     const autoBox = document.createElement("input");
@@ -1251,6 +1342,536 @@ function openSettings(): void {
 
     update();
   });
+}
+
+// ---------------------------------------------------------------- situs
+
+// Saringan pencarian situs. Disimpan di sini supaya penyegaran snapshot tidak
+// menghapus apa yang sedang diketik pengguna.
+let siteFilter = "";
+// Waktu sinkron terakhir di sesi ini. Sinkron tidak menyimpan waktunya di
+// state, jadi ringkasan hanya menyebut waktu kalau memang baru terjadi.
+let lastSyncAt: Date | null = null;
+
+// Versi PHP yang dipakai semua situs, dipendekkan ke major.minor seperti di
+// daftar situs.
+function shortPhpVersion(): string {
+  const active = snapshot?.components.find((item) => item.id === "php")?.active ?? "";
+  const match = /^(\d+\.\d+)/.exec(active);
+  return match ? match[1] : active || "-";
+}
+
+// Folder situs ditampilkan relatif terhadap folder Larasan, seperti www/blog.
+function folderLabel(site: SiteView): string {
+  const root = snapshot?.root ?? "";
+  const path = site.root;
+  if (root !== "" && path.toLowerCase().startsWith(root.toLowerCase())) {
+    return path.slice(root.length).replace(/^[\\/]+/, "").replace(/\\/g, "/");
+  }
+  return path;
+}
+
+// Alamat situs mengikuti port yang sedang dipakai, supaya tautannya benar
+// walau port HTTP bukan 80.
+function siteUrlFor(name: string, tld: string, https: boolean): string {
+  const settings = snapshot?.settings;
+  const port = https ? Number(settings?.https_port ?? 443) : Number(settings?.http_port ?? 80);
+  const scheme = https ? "https" : "http";
+  const host = `${name}.${tld}`;
+  const standard = https ? 443 : 80;
+  return port === standard ? `${scheme}://${host}` : `${scheme}://${host}:${port}`;
+}
+
+function updateSummary(): void {
+  const sites = snapshot?.sites ?? [];
+  const services = snapshot?.services ?? [];
+  const running = services.filter((service) => service.running).length;
+  const parts = [
+    `${sites.length} ${sites.length === 1 ? "site" : "sites"}`,
+    `${running} of ${services.length} services running`,
+  ];
+  if (lastSyncAt) {
+    parts.push(`synced ${lastSyncAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+  }
+  const summary = el("page-summary");
+  if (summary) {
+    summary.textContent = parts.join(" · ");
+  }
+  const servicesNote = el("services-summary");
+  if (servicesNote) {
+    servicesNote.textContent = `${running} of ${services.length} running`;
+  }
+  const toggleAll = document.getElementById("btn-toggle");
+  if (toggleAll instanceof HTMLButtonElement) {
+    toggleAll.textContent = running > 0 ? "Stop all" : "Start all";
+    toggleAll.title = running > 0 ? "Stop every service" : "Start every service";
+  }
+}
+
+// Langkah pertama sebelum ada situs sama sekali: tiga langkah, bukan daftar
+// kosong yang membingungkan.
+function renderFirstRun(container: HTMLElement): void {
+  const box = document.createElement("div");
+  box.className = "first-run";
+  const title = document.createElement("h2");
+  title.textContent = "Welcome to Larasan";
+  const intro = document.createElement("p");
+  intro.className = "first-intro";
+  intro.textContent = "Three steps and your first site is running.";
+  const list = document.createElement("ol");
+  list.className = "first-steps";
+
+  const components = snapshot?.components ?? [];
+  const active = (id: string): string => components.find((item) => item.id === id)?.active ?? "";
+  const webServer = snapshot?.settings.web_server === "nginx" ? "nginx" : "apache";
+  const webLabel = webServer === "nginx" ? "Nginx" : "Apache";
+
+  const step = (done: boolean, label: string, hint: string, action?: HTMLElement): void => {
+    const item = document.createElement("li");
+    item.className = done ? "first-step done" : "first-step";
+    item.dataset.done = done ? "1" : "0";
+    const mark = document.createElement("span");
+    mark.className = "first-mark";
+    mark.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    text.className = "first-text";
+    const heading = document.createElement("strong");
+    heading.textContent = label;
+    const note = document.createElement("span");
+    note.className = "first-hint";
+    note.textContent = hint;
+    text.append(heading, note);
+    item.append(mark, text);
+    if (action) {
+      item.appendChild(action);
+    }
+    list.appendChild(item);
+  };
+
+  const webVersion = active(webServer);
+  step(webVersion !== "", `Pick a web server (${webLabel})`, webVersion !== ""
+    ? `Installed: ${webLabel} ${webVersion}`
+    : "Not installed yet. Preferences chooses Apache or Nginx.", actionButton("Preferences", openSettings));
+  const phpVersion = active("php");
+  step(phpVersion !== "", "Choose a PHP version", phpVersion !== ""
+    ? `Installed: PHP ${phpVersion}`
+    : "Not installed yet. Components installs PHP.", actionButton("Components", () => void openComponents()));
+  step(false, "Create your first site", "Larasan creates the folder, writes the vhost and hosts entry, and opens it.", actionButton("+ New site", openNewSite));
+
+  box.append(title, intro, list);
+  container.appendChild(box);
+}
+
+function renderSites(sites: SiteView[]): void {
+  const list = el<HTMLDivElement>("site-list");
+  const empty = el<HTMLDivElement>("sites-empty");
+  const head = el<HTMLDivElement>("site-head");
+  list.innerHTML = "";
+  empty.innerHTML = "";
+
+  if (sites.length === 0) {
+    list.classList.add("hidden");
+    head.classList.add("hidden");
+    empty.classList.remove("hidden");
+    renderFirstRun(empty);
+    updateSummary();
+    return;
+  }
+
+  empty.classList.add("hidden");
+  list.classList.remove("hidden");
+  head.classList.remove("hidden");
+
+  const needle = siteFilter.trim().toLowerCase();
+  const shown = sites.filter((site) => needle === "" || site.name.toLowerCase().includes(needle));
+
+  if (shown.length === 0) {
+    const note = document.createElement("p");
+    note.className = "site-none";
+    note.textContent = `No site matches "${siteFilter.trim()}".`;
+    const clear = actionButton("Clear search", () => {
+      siteFilter = "";
+      const input = el<HTMLInputElement>("site-search");
+      input.value = "";
+      renderSites(snapshot?.sites ?? []);
+    });
+    empty.classList.remove("hidden");
+    empty.append(note, clear);
+    updateSummary();
+    return;
+  }
+
+  const phpVersion = shortPhpVersion();
+  for (const site of shown) {
+    const row = document.createElement("div");
+    row.className = site.paused ? "site-row site-paused" : "site-row";
+
+    const name = document.createElement("span");
+    name.className = "site-name";
+    name.textContent = site.name;
+    if (site.paused) {
+      const tag = document.createElement("span");
+      tag.className = "site-tag";
+      tag.textContent = "paused";
+      name.appendChild(tag);
+    }
+    row.appendChild(name);
+
+    const address = document.createElement("button");
+    address.className = "link-btn site-address";
+    address.textContent = site.url.replace(/^https?:\/\//, "");
+    if (site.paused) {
+      address.disabled = true;
+      address.title = `${site.name} is paused, so the address is not served. Resume it from www > Sites.`;
+    } else {
+      address.title = `Open ${site.url} in the browser`;
+      address.addEventListener("click", () => {
+        void call("open_url", { url: site.url }).catch(() => undefined);
+      });
+    }
+    row.appendChild(address);
+
+    const folder = document.createElement("span");
+    folder.className = "site-folder";
+    folder.textContent = folderLabel(site);
+    folder.title = site.root;
+    row.appendChild(folder);
+
+    const php = document.createElement("span");
+    php.className = "site-php";
+    php.textContent = phpVersion;
+    php.title = "Every site uses the installed PHP version";
+    row.appendChild(php);
+
+    const httpsCell = document.createElement("span");
+    httpsCell.className = "site-https";
+    if (site.tls) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.innerHTML = ICONS.lock;
+      badge.appendChild(document.createTextNode("On"));
+      badge.title = "HTTPS is on for this site";
+      httpsCell.appendChild(badge);
+    } else {
+      const off = document.createElement("span");
+      off.className = "site-off";
+      off.textContent = "Off";
+      httpsCell.appendChild(off);
+    }
+    row.appendChild(httpsCell);
+
+    const actions = document.createElement("span");
+    actions.className = "site-actions";
+    const openButton = document.createElement("button");
+    openButton.className = "icon-btn site-icon";
+    openButton.appendChild(icon("web"));
+    openButton.title = `Open ${site.url} in the browser`;
+    openButton.setAttribute("aria-label", `Open ${site.name} in the browser`);
+    if (site.paused) {
+      openButton.disabled = true;
+      openButton.title = `${site.name} is paused. Resume it from www > Sites.`;
+    } else {
+      openButton.addEventListener("click", () => {
+        void call("open_url", { url: site.url }).catch(() => undefined);
+      });
+    }
+    const folderButton = document.createElement("button");
+    folderButton.className = "icon-btn site-icon";
+    folderButton.appendChild(icon("root"));
+    folderButton.title = `Open the www folder (this site lives in ${folderLabel(site)})`;
+    folderButton.setAttribute("aria-label", `Open the folder of ${site.name}`);
+    folderButton.addEventListener("click", () => {
+      void call("open_path", { kind: "www" }).catch(() => undefined);
+    });
+    actions.append(openButton, folderButton);
+    row.appendChild(actions);
+
+    list.appendChild(row);
+  }
+  updateSummary();
+}
+
+// ---------------------------------------------------------------- situs baru
+
+// Satu dialog untuk semua langkah membuat situs: folder, TLD, sertifikat,
+// vhost, hosts, lalu peramban. Tiap langkah tampil apa adanya, termasuk yang
+// gagal, supaya pengguna tahu bagian mana yang belum jadi.
+function openNewSite(): void {
+  const current = snapshot?.settings;
+  if (!current) {
+    return;
+  }
+  const settings = current;
+  const dialog = el<HTMLDialogElement>("dialog");
+  const form = el<HTMLFormElement>("dialog-form");
+  const body = el<HTMLDivElement>("dialog-body");
+  const ok = el<HTMLButtonElement>("dialog-ok");
+  const cancel = el<HTMLButtonElement>("dialog-cancel");
+  if (dialog.open) {
+    dialog.close("cancel");
+  }
+  el("dialog-title").textContent = "New site";
+  ok.textContent = "Create site";
+  ok.disabled = false;
+  body.innerHTML = "";
+
+  const row = (label: string, hint?: string): HTMLDivElement => {
+    const wrap = document.createElement("div");
+    wrap.className = "dialog-row";
+    const text = document.createElement("label");
+    text.appendChild(document.createTextNode(label));
+    wrap.appendChild(text);
+    if (hint) {
+      const note = document.createElement("span");
+      note.className = "field-hint";
+      note.textContent = hint;
+      wrap.appendChild(note);
+    }
+    body.appendChild(wrap);
+    return wrap;
+  };
+
+  const nameRow = row("Site name", "Lowercase letters, digits and hyphens. The folder www/<name> is created for you.");
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.name = "name";
+  nameInput.spellcheck = false;
+  nameInput.autocomplete = "off";
+  nameInput.placeholder = "toko-online";
+  nameInput.required = true;
+  nameRow.querySelector("label")?.appendChild(nameInput);
+
+  const tldRow = row("Domain ending (TLD)", `Sites open as <name>.<tld>. The same TLD is used for every site.`);
+  const tldInput = document.createElement("input");
+  tldInput.type = "text";
+  tldInput.name = "tld";
+  tldInput.spellcheck = false;
+  tldInput.autocomplete = "off";
+  tldInput.value = settings.tld;
+  tldRow.querySelector("label")?.appendChild(tldInput);
+
+  const info = document.createElement("div");
+  info.className = "dialog-info";
+  const folderLine = document.createElement("p");
+  const phpLine = document.createElement("p");
+  const addressLine = document.createElement("p");
+  info.append(folderLine, phpLine, addressLine);
+  body.appendChild(info);
+
+  const httpsRow = document.createElement("label");
+  httpsRow.className = "dialog-check";
+  const https = document.createElement("input");
+  https.type = "checkbox";
+  https.name = "https";
+  httpsRow.append(https, document.createTextNode("Create an HTTPS certificate for this site"));
+  body.appendChild(httpsRow);
+
+  const steps = document.createElement("ol");
+  steps.className = "steps hidden";
+  body.appendChild(steps);
+
+  const error = document.createElement("p");
+  error.className = "dialog-error hidden";
+  error.setAttribute("role", "alert");
+  body.appendChild(error);
+
+  const nameError = document.createElement("span");
+  nameError.className = "field-error";
+  nameError.setAttribute("role", "alert");
+  nameRow.appendChild(nameError);
+  const tldError = document.createElement("span");
+  tldError.className = "field-error";
+  tldError.setAttribute("role", "alert");
+  tldRow.appendChild(tldError);
+
+  const nameProblem = (raw: string): string | null => {
+    const value = raw.trim();
+    if (value === "") {
+      return "Enter a site name.";
+    }
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(value)) {
+      return "Use lowercase letters, digits and hyphens, without dots.";
+    }
+    if (value.endsWith("-")) {
+      return "Do not end with a hyphen.";
+    }
+    if ((snapshot?.sites ?? []).some((site) => site.name.toLowerCase() === value)) {
+      return "A site with this name already exists.";
+    }
+    return null;
+  };
+
+  const tldProblem = (raw: string): string | null => {
+    const value = raw.trim();
+    if (value === "") {
+      return "Enter a domain ending such as test.";
+    }
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(value)) {
+      return "Use lowercase letters, digits and hyphens, without dots.";
+    }
+    if (value.endsWith("-")) {
+      return "Do not end with a hyphen.";
+    }
+    return null;
+  };
+
+  const refreshInfo = (): void => {
+    const name = nameInput.value.trim();
+    const tld = tldInput.value.trim();
+    folderLine.textContent = `Folder: www/${name || "..."}`;
+    phpLine.textContent = `PHP: ${shortPhpVersion()} (the installed version)`;
+    addressLine.textContent = `Address: ${siteUrlFor(name || "<name>", tld || settings.tld, https.checked).replace(/^https?:\/\//, "")}`;
+    const nameIssue = nameProblem(nameInput.value);
+    const tldIssue = tldProblem(tldInput.value);
+    nameError.textContent = nameInput.value === "" ? "" : nameIssue ?? "";
+    tldError.textContent = tldIssue !== null && tldInput.value !== settings.tld ? tldIssue : "";
+    ok.disabled = nameIssue !== null || tldIssue !== null;
+  };
+
+  nameInput.addEventListener("input", refreshInfo);
+  tldInput.addEventListener("input", refreshInfo);
+  https.addEventListener("change", refreshInfo);
+
+  refreshInfo();
+  nameInput.focus();
+
+  let settled = false;
+  const finish = (): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    form.removeEventListener("submit", onSubmit);
+    cancel.removeEventListener("click", onCancel);
+    dialog.removeEventListener("cancel", onCancel);
+    if (dialog.open) {
+      dialog.close("ok");
+    }
+  };
+
+  function onCancel(): void {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    form.removeEventListener("submit", onSubmit);
+    cancel.removeEventListener("click", onCancel);
+    dialog.removeEventListener("cancel", onCancel);
+    if (dialog.open) {
+      dialog.close("cancel");
+    }
+  }
+
+  const stepList = [
+    ["folder", "Create the folder www/<name>"],
+    ["tld", "Save the TLD"],
+    ["cert", "Create the HTTPS certificate"],
+    ["sync", "Write the vhost files and update the hosts file"],
+    ["open", "Open the site in the browser"],
+  ] as const;
+
+  const buildSteps = (): Map<string, HTMLLIElement> => {
+    steps.innerHTML = "";
+    const map = new Map<string, HTMLLIElement>();
+    for (const [key, label] of stepList) {
+      const item = document.createElement("li");
+      item.dataset.state = "pending";
+      item.textContent = label;
+      steps.appendChild(item);
+      map.set(key, item);
+    }
+    return map;
+  };
+
+  async function onSubmit(event: Event): Promise<void> {
+    event.preventDefault();
+    const name = nameInput.value.trim();
+    const tld = tldInput.value.trim();
+    const nameIssue = nameProblem(name);
+    const tldIssue = tldProblem(tld);
+    nameError.textContent = nameIssue ?? "";
+    tldError.textContent = tldIssue ?? "";
+    if (nameIssue !== null || tldIssue !== null) {
+      return;
+    }
+
+    ok.disabled = true;
+    cancel.disabled = true;
+    nameInput.disabled = true;
+    tldInput.disabled = true;
+    https.disabled = true;
+    error.classList.add("hidden");
+    steps.classList.remove("hidden");
+    const items = buildSteps();
+
+    const runStep = async (key: string, work: () => Promise<unknown>): Promise<void> => {
+      const item = items.get(key);
+      if (item) {
+        item.dataset.state = "running";
+      }
+      try {
+        await work();
+        if (item) {
+          item.dataset.state = "done";
+        }
+      } catch (failure) {
+        if (item) {
+          item.dataset.state = "failed";
+          const reason = document.createElement("span");
+          reason.className = "step-error";
+          reason.textContent = String(failure);
+          item.appendChild(reason);
+        }
+        throw failure;
+      }
+    };
+
+    const url = siteUrlFor(name, tld, https.checked);
+    try {
+      await runStep("folder", () => invoke("quick_app", { kind: "blank", name }));
+      if (tld !== settings.tld) {
+        await runStep("tld", () => invoke("save_settings", { settings: { ...settings, tld } }));
+      } else {
+        const item = items.get("tld");
+        if (item) {
+          item.dataset.state = "skipped";
+          item.textContent = `Save the TLD: already ${tld}`;
+        }
+      }
+      if (https.checked) {
+        await runStep("cert", () => invoke("make_cert", { name }));
+      } else {
+        const item = items.get("cert");
+        if (item) {
+          item.dataset.state = "skipped";
+          item.textContent = "Create the HTTPS certificate: not requested";
+        }
+      }
+      await runStep("sync", () => invoke("sync_sites"));
+      lastSyncAt = new Date();
+      await runStep("open", () => invoke("open_url", { url }));
+      banner(`${name} is ready at ${url}`, "success");
+      await refresh();
+      finish();
+    } catch (failure) {
+      error.textContent = `The site was not finished: ${String(failure)}`;
+      error.classList.remove("hidden");
+      banner(`The site ${name} was not finished: ${String(failure)}`, "error");
+      ok.disabled = false;
+      cancel.disabled = false;
+      cancel.textContent = "Close";
+      nameInput.disabled = false;
+      tldInput.disabled = false;
+      https.disabled = false;
+      await refresh();
+    }
+  }
+
+  cancel.textContent = "Cancel";
+  form.addEventListener("submit", onSubmit);
+  cancel.addEventListener("click", onCancel);
+  dialog.addEventListener("cancel", onCancel);
+  dialog.showModal();
 }
 
 // ---------------------------------------------------------------- dialog
@@ -1822,6 +2443,9 @@ function menuNodes(): MenuNode[] {
           ],
         },
         { label: "Log", action: () => void openLog() },
+        { label: "Database...", action: openDatabase },
+        { label: "Terminal", action: () => void call("open_path", { kind: "terminal" }) },
+        { label: "Root folder", action: () => void call("open_path", { kind: "root" }) },
         { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
         { label: "Help", icon: "m_help", action: openHelp },
@@ -2397,11 +3021,6 @@ let setupPrompted = false;
 
 const ACTION_BUTTONS = [
   "menu-button",
-  "btn-toggle",
-  "btn-web",
-  "btn-database",
-  "btn-terminal",
-  "btn-root",
   "btn-help",
   "btn-question",
   "btn-preferences",
@@ -2423,11 +3042,7 @@ function renderFatalError(message: string): void {
   snapshot = null;
   stopLogTimer();
   el("service-list").innerHTML = "";
-  el("toggle-label").textContent = "Start";
-  const deadIcon = el("btn-toggle").querySelector(".ico");
-  if (deadIcon) {
-    deadIcon.innerHTML = ICONS.start;
-  }
+  el("site-list").innerHTML = "";
   const box = el<HTMLDivElement>("dashboard-error");
   box.innerHTML = "";
   box.classList.remove("hidden");
@@ -2494,14 +3109,8 @@ function renderSnapshot(next: Snapshot): void {
     `Larasan 2026 v${VERSION} [default] php-${phpVersion || "-"} 127.0.0.1 ${next.root}`;
 
   renderServices(next.services);
-
-  const running = next.services.filter((service) => service.running).length;
-  el("toggle-label").textContent = running > 0 ? "Stop" : "Start";
-  const toggleButton = el("btn-toggle");
-  const toggleIcon = toggleButton.querySelector(".ico");
-  if (toggleIcon) {
-    toggleIcon.innerHTML = running > 0 ? ICONS.stop : ICONS.start;
-  }
+  renderSites(next.sites);
+  updateSummary();
 
   if (!setupPrompted) {
     const installed = (id: string): boolean =>
@@ -2598,6 +3207,8 @@ function wire(): void {
   }
   wireUpdates();
 
+  // Start all / Stop all: dulu tombol di bar bawah, sekarang satu tautan di
+  // kepala bagian Services.
   el("btn-toggle").addEventListener("click", async () => {
     const button = el<HTMLButtonElement>("btn-toggle");
     if (button.dataset.busy === "1") {
@@ -2607,9 +3218,8 @@ function wire(): void {
     button.dataset.busy = "1";
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    const label = el("toggle-label");
-    const previous = label.textContent;
-    label.textContent = running ? "Stopping..." : "Starting...";
+    const previous = button.textContent ?? "";
+    button.textContent = running ? "Stopping..." : "Starting...";
     try {
       const report = await call<ActionReport>(running ? "stop_all" : "start_all");
       banner(
@@ -2623,43 +3233,21 @@ function wire(): void {
       button.dataset.busy = "0";
       button.disabled = snapshot === null;
       button.removeAttribute("aria-busy");
-      if (label.textContent === "Stopping..." || label.textContent === "Starting...") {
-        label.textContent = previous;
+      if (button.textContent === "Stopping..." || button.textContent === "Starting...") {
+        button.textContent = previous;
       }
+      updateSummary();
     }
   });
 
-  el("btn-web").addEventListener("click", () => {
-    const sites = snapshot?.sites ?? [];
-    if (sites.length === 0) {
-      banner("There are no folders in www yet. Create a project from the Quick app menu.", "error");
-      return;
-    }
-    const openSite = sites.find((item) => !item.paused);
-    if (!openSite) {
-      banner("Every site is paused, so there is nothing to open. Use www > Sites to resume one.", "error");
-      return;
-    }
-    void call("open_url", { url: openSite.url });
+  // Pencarian situs menyaring daftar tanpa memuat ulang snapshot.
+  el("site-search").addEventListener("input", (event) => {
+    const target = event.target;
+    siteFilter = target instanceof HTMLInputElement ? target.value : "";
+    renderSites(snapshot?.sites ?? []);
   });
 
-  el("btn-database").addEventListener("click", openDatabase);
-
-  const setIcon = (buttonId: string, name: string): void => {
-    const button = el(buttonId);
-    const existing = button.querySelector(".ico");
-    if (existing) {
-      existing.remove();
-    }
-    button.prepend(icon(name));
-  };
-  setIcon("btn-web", "web");
-  setIcon("btn-database", "database");
-  setIcon("btn-terminal", "terminal");
-  setIcon("btn-root", "root");
-
-  el("btn-terminal").addEventListener("click", () => void call("open_path", { kind: "terminal" }));
-  el("btn-root").addEventListener("click", () => void call("open_path", { kind: "root" }));
+  el("btn-new-site").addEventListener("click", openNewSite);
 
   window.addEventListener("resize", () => {
     syncBannerSpace();

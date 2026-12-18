@@ -33,12 +33,44 @@
       </div>
 
       <div id="dashboard" class="dashboard">
-        <div class="section-head">
-          <h2>Services</h2>
-          <button id="btn-sync" class="link-btn">Sync sites</button>
+        <div class="page-head">
+          <div class="page-title-block">
+            <h1 class="page-title">Sites</h1>
+            <p id="page-summary" class="page-summary"></p>
+          </div>
+          <div class="page-actions">
+            <label class="site-search">
+              <input id="site-search" type="search" placeholder="Search sites" aria-label="Search sites" />
+            </label>
+            <button id="btn-sync" class="link-btn panel-btn">Sync</button>
+            <button id="btn-new-site" class="link-btn panel-btn primary">+ New site</button>
+          </div>
         </div>
-        <div class="services" id="service-list"></div>
-        <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
+
+        <section class="sites-block">
+          <div id="site-head" class="site-head" aria-hidden="true">
+            <span>Site</span>
+            <span>Address</span>
+            <span>Folder</span>
+            <span>PHP</span>
+            <span>HTTPS</span>
+            <span></span>
+          </div>
+          <div id="site-list" class="site-rows"></div>
+          <div id="sites-empty" class="sites-empty hidden"></div>
+        </section>
+
+        <section class="services-block">
+          <div class="section-head">
+            <h2>Services</h2>
+            <span class="section-side">
+              <span id="services-summary" class="section-note"></span>
+              <button id="btn-toggle" class="link-btn">Stop all</button>
+            </span>
+          </div>
+          <div class="services" id="service-list"></div>
+          <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
+        </section>
       </div>
 
       <div id="panel" class="panel hidden">
@@ -51,13 +83,6 @@
 
       <div id="banner" class="banner" role="status" hidden><span id="banner-text" class="banner-text"></span><button id="banner-close" class="banner-close" aria-label="Dismiss message"></button></div>
 
-      <div class="bottombar">
-        <button id="btn-toggle" class="bar-btn"><span class="ico">&#9632;</span><span id="toggle-label">Start</span></button>
-        <button id="btn-web" class="bar-btn"><span class="ico">&#127760;</span>Web</button>
-        <button id="btn-database" class="bar-btn"><span class="ico">&#128449;</span>Database</button>
-        <button id="btn-terminal" class="bar-btn"><span class="ico">&#9000;</span>Terminal</button>
-        <button id="btn-root" class="bar-btn"><span class="ico">&#128193;</span>Root</button>
-      </div>
     </div>
 
     <div id="menu" class="menu hidden" role="menu" aria-label="Main menu"></div>
