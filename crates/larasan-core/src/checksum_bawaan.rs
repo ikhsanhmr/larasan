@@ -35,6 +35,14 @@ pub const DAFTAR: &[Bawaan] = &[
         version: "8.4.29",
         sha256: "ed349675f2a8d34dd19867285465ee594e24157c4969c1fe7538366892f0eaa6",
     },
+    // PHP 8.3.14: arsipnya sudah dipindahkan windows.php.net ke
+    // /downloads/releases/archives/, jadi URL katalog 404 dan download.rs
+    // mencoba URL cadangan itu.
+    Bawaan {
+        id: "php",
+        version: "8.3.14",
+        sha256: "4377fb0c376e910af543efdd4c03cb2aefb14e7d1ae151d519ea6b377a946c6a",
+    },
 ];
 
 /// Checksum tertanam untuk komponen dan versi itu, kalau ada.
@@ -58,7 +66,7 @@ mod tests {
     #[test]
     fn versi_lain_tidak_punya_checksum_tertanam() {
         assert_eq!(cari("apache", "2.4.62-260000"), None);
-        assert_eq!(cari("php", "8.3.14"), None);
+        assert_eq!(cari("php", "8.2.27"), None);
         assert_eq!(cari("ngrok", "3.30.0"), None);
     }
 

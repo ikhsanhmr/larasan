@@ -5,7 +5,7 @@
 // Tes ini butuh jaringan. Di CI ia wajib berjalan (gagal kalau unduhan tidak
 // bisa); di mesin pengembang tanpa jaringan ia melewati versi itu dengan
 // pesan, bukan lulus diam-diam.
-use larasan_core::download::{CurlFetcher, Fetcher};
+use larasan_core::download::CurlFetcher;
 use larasan_core::{catalog, checksum, checksum_bawaan};
 
 #[test]
@@ -24,7 +24,8 @@ fn checksum_tertanam_cocok_dengan_arsip_vendor() {
             .expect("komponen dari katalog");
         let nama = catalog::file_name_from_url(&component.url).expect("nama berkas");
         let berkas = dir.join(nama);
-        if let Err(err) = fetcher.fetch(&component.url, &berkas) {
+        // URL cadangan (archives/) ikut dicoba, sama seperti pemasangan.
+        if let Err(err) = larasan_core::download::ambil_arsip(&component, &berkas, &fetcher) {
             assert!(
                 !di_ci,
                 "gagal mengunduh {} di CI: {err}. Checksum tertanam tidak bisa dibuktikan.",

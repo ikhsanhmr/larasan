@@ -317,6 +317,41 @@ pub struct Prepared {
     pub path: PathBuf,
     pub file_name: String,
     pub checksum: String,
+    /// URL yang akhirnya dipakai. Vendor memindahkan arsip rilis lama ke
+    /// folder `archives/`, jadi URL katalog tidak selalu yang berhasil; yang
+    /// berhasil dicatat supaya pemasangan ulang memakai jalur yang sama.
+    pub url: String,
+}
+
+/// URL cadangan untuk arsip yang sudah dipindahkan vendor.
+///
+/// windows.php.net memindahkan rilis lama dari `/downloads/releases/` ke
+/// `/downloads/releases/archives/`. Polanya satu tingkat, jadi URL cadangan
+/// bisa dihitung tanpa daftar khusus.
+pub fn url_cadangan(url: &str) -> Option<String> {
+    let (depan, berkas) = url.rsplit_once('/')?;
+    if depan.ends_with("/releases") {
+        Some(format!("{depan}/archives/{berkas}"))
+    } else {
+        None
+    }
+}
+
+/// Mengunduh arsip komponen, mencoba URL cadangan kalau URL katalog gagal.
+/// Mengembalikan URL yang berhasil dipakai.
+pub fn ambil_arsip(component: &Component, dest: &Path, fetcher: &dyn Fetcher) -> Result<String> {
+    match fetcher.fetch(&component.url, dest) {
+        Ok(()) => Ok(component.url.clone()),
+        Err(pertama) => match url_cadangan(&component.url) {
+            Some(cadangan) => match fetcher.fetch(&cadangan, dest) {
+                Ok(()) => Ok(cadangan),
+                Err(kedua) => Err(Error::Download(format!(
+                    "{pertama}; the archive was also tried from {cadangan}: {kedua}"
+                ))),
+            },
+            None => Err(pertama),
+        },
+    }
 }
 
 /// Memasang satu komponen: unduh, verifikasi checksum, ekstrak, pindahkan ke
@@ -369,12 +404,13 @@ pub fn prepare_component(
         component.id, component.version, file_name
     ));
 
-    fetcher.fetch(&component.url, &download_path)?;
+    let url = ambil_arsip(component, &download_path, fetcher)?;
     checksum::verify_file(&download_path, &expected)?;
     Ok(Prepared {
         path: download_path,
         file_name,
         checksum: expected,
+        url,
     })
 }
 
@@ -526,6 +562,56 @@ mod tests {
             strip_prefix: prefix.map(str::to_string),
             homepage: "https://example.invalid".to_string(),
         }
+    }
+
+    #[test]
+    fn arsip_yang_dipindahkan_vendor_diambil_dari_url_cadangan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
+        // Fetcher yang menolak URL /releases/ tetapi menerima /releases/archives/.
+        struct Pindah {
+            payload: Vec<u8>,
+            dicoba: std::cell::RefCell<Vec<String>>,
+        }
+        impl Fetcher for Pindah {
+            fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+                self.dicoba.borrow_mut().push(url.to_string());
+                if !url.contains("/archives/") {
+                    return Err(Error::Download(format!("download of {url} failed (404)")));
+                }
+                std::fs::write(dest, &self.payload).map_err(|e| Error::io(dest, e))
+            }
+            fn fetch_text(&self, _url: &str) -> Result<String> {
+                Ok(String::new())
+            }
+        }
+        let fetcher = Pindah {
+            payload: payload.clone(),
+            dicoba: std::cell::RefCell::new(Vec::new()),
+        };
+        let berkas = dir.path().join("arsip.zip");
+        let comp = component(
+            "https://example.invalid/downloads/releases/php-8.3.14-nts-Win32-vs16-x64.zip",
+            Some(&"0".repeat(64)),
+            InstallKind::Zip,
+            None,
+        );
+        let url = ambil_arsip(&comp, &berkas, &fetcher).expect("cadangan dipakai");
+        assert_eq!(
+            url,
+            "https://example.invalid/downloads/releases/archives/php-8.3.14-nts-Win32-vs16-x64.zip"
+        );
+        assert_eq!(fetcher.dicoba.borrow().len(), 2);
+        assert!(berkas.is_file());
+    }
+
+    #[test]
+    fn url_cadangan_hanya_untuk_folder_releases() {
+        assert_eq!(
+            url_cadangan("https://x/downloads/releases/a.zip").as_deref(),
+            Some("https://x/downloads/releases/archives/a.zip")
+        );
+        assert_eq!(url_cadangan("https://x/downloads/other/a.zip"), None);
     }
 
     #[test]

@@ -82,6 +82,11 @@ pub struct ComponentState {
     /// seperti itu tidak bisa memverifikasi unduhan dan dilaporkan sebagai itu.
     #[serde(default)]
     pub checksums: BTreeMap<String, String>,
+    /// URL arsip yang berhasil dipakai saat versi itu dipasang. Vendor
+    /// memindahkan rilis lama ke folder archives/, jadi URL katalog belum
+    /// tentu yang berhasil; pemasangan ulang memakai yang ini.
+    #[serde(default)]
+    pub urls: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
