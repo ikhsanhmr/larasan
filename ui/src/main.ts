@@ -579,6 +579,10 @@ function renderServices(services: ServiceStatus[]): void {
       token.title = "Save your ngrok authtoken. Larasan never shows it again.";
       const tokenState = document.createElement("span");
       tokenState.className = "svc-state";
+      // Teks keadaan ini tidak boleh patah dua baris: di jendela 860 px ia
+      // terjepit di antara dua tombol, dan "no token yet" terpotong jadi
+      // "no token" + "yet".
+      tokenState.style.whiteSpace = "nowrap";
       tokenState.textContent = "";
       token.addEventListener("click", () => {
         void (async () => {
@@ -616,7 +620,7 @@ function renderServices(services: ServiceStatus[]): void {
       // diketik: setelah aplikasi dibuka ulang pun penandanya tetap benar.
       void call<boolean>("ngrok_has_token")
         .then((ada) => {
-          tokenState.textContent = ada ? "token set" : "no token yet";
+          tokenState.textContent = ada ? "token set" : "no token";
         })
         .catch(() => {
           tokenState.textContent = "";

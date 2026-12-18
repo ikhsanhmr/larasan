@@ -513,7 +513,7 @@ const openPath = async (doc, labels) => {
     ? [...ngrokRow.querySelectorAll(".svc-state")].map((n) => n.textContent).join(" ")
     : "";
   ok("ngrok: baris layanan menampilkan keadaan token dan tombol Set token",
-    !!tombolToken && keadaanToken.includes("no token yet"),
+    !!tombolToken && keadaanToken.includes("no token"),
     String(!!tombolToken) + " " + keadaanToken);
   if (tombolToken) {
     tombolToken.click();
