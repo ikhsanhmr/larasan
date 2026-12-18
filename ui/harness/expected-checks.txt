@@ -193,8 +193,9 @@ layar galat: pemulihan menyebut berkas state lama yang dipindahkan
 menu Stop: hasilnya tampil dengan kata kerja berhenti dan kegagalan sebagian disebut
 Database: tautan yang mati terlihat mati, bukan sama dengan yang hidup
 Quick app: selama berjalan banner menyebut Working dan sebabnya kalau lama
+Quick app: banner yang berjalan menyebut waktu berjalan yang bertambah
 Quick app: sesudah selesai ringkasannya menyebut folder dan catatan backend
-Quick app: kegagalan berakhir di banner yang menyebut proyeknya tidak dibuat
+Quick app: banner gagal memuat alasannya, bukan menunjuk pesan yang sudah ditimpa
 Database: hasil restore menyebut berkas cadangan pengaman beserta ukurannya
 Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas
 Sites: ikon situs yang dijeda terlihat mati di ketiga tema

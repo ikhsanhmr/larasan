@@ -52,7 +52,7 @@
 //   defaultsmissing=1      perintah can_start_with_defaults tidak ada di backend
 //   openpathfail=1         open_path menolak (folder tidak bisa dibuka)
 //   backupfail=1           backup_now gagal seperti mysqldump yang tidak bisa menyambung
-//   quicklambat=1          quick_app ditahan 600 ms (menguji keadaan Working...)
+//   quicklambat=<ms>       quick_app ditahan selama itu (menguji keadaan Working... dan detiknya)
 //   quickfail=1            quick_app gagal seperti composer create-project yang gagal
 //   noready=1              database bawaan belum dibuat (ready: false)
 //   defaultsrefuse=1       start_with_defaults ditolak karena state dari versi lebih baru
@@ -258,7 +258,8 @@
       if (cmd === "quick_app") {
         // Perintah ini bisa lama di backend (Laravel memakai Composer), jadi
         // harness perlu bisa menahannya untuk memeriksa keadaan "Working...".
-        if (PARAMS.get("quicklambat") === "1") await delay(600);
+        const tahan = Number(PARAMS.get("quicklambat") || "0");
+        if (tahan > 0) await delay(tahan);
         if (PARAMS.get("quickfail") === "1") throw "composer create-project failed (exit 1). The full output is in C:\\larasan\\logs\\laravel.log";
         return {
           name: args.name,

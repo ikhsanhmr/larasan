@@ -1783,7 +1783,7 @@ const openPath = async (doc, labels) => {
 
   // C-08: Quick app menunjukkan bahwa ia masih bekerja, lalu meringkas apa
   // yang dibuat dan apa yang dilaporkan backend.
-  const quickFrame = await frame("quicklambat=1");
+  const quickFrame = await frame("quicklambat=3000");
   const qDoc = quickFrame.contentWindow.document;
   await wait(500);
   qDoc.getElementById("menu-button").click();
@@ -1809,7 +1809,14 @@ const openPath = async (doc, labels) => {
       qBannerKerja.textContent.startsWith("Working... creating demo-lambat") &&
       qBannerKerja.textContent.includes("Composer"),
     qBannerKerja.textContent.slice(0, 120));
-  await wait(1200);
+  // Angka detiknya harus benar-benar berjalan, bukan angka tetap.
+  const detikAwal = (qBannerKerja.textContent.match(/\((\d+) s\)/) || [])[1];
+  await wait(1500);
+  const detikAkhir = (qBannerKerja.textContent.match(/\((\d+) s\)/) || [])[1];
+  ok("Quick app: banner yang berjalan menyebut waktu berjalan yang bertambah",
+    detikAwal !== undefined && detikAkhir !== undefined && Number(detikAkhir) > Number(detikAwal),
+    "detik " + detikAwal + " lalu " + detikAkhir);
+  await wait(2600);
   const qBannerAkhir = qDoc.getElementById("banner");
   ok("Quick app: sesudah selesai ringkasannya menyebut folder dan catatan backend",
     qBannerAkhir.className.includes("banner--success") &&
@@ -1839,10 +1846,12 @@ const openPath = async (doc, labels) => {
   }
   await wait(800);
   const qfBanner = qfDoc.getElementById("banner");
-  ok("Quick app: kegagalan berakhir di banner yang menyebut proyeknya tidak dibuat",
+  ok("Quick app: banner gagal memuat alasannya, bukan menunjuk pesan yang sudah ditimpa",
     qfBanner.className.includes("banner--error") &&
-      qfBanner.textContent.includes("The project demo-gagal was not created"),
-    qfBanner.textContent.slice(0, 130));
+      qfBanner.textContent.includes("The project demo-gagal was not created") &&
+      qfBanner.textContent.includes("composer create-project failed") &&
+      !/see the reason above/i.test(qfBanner.textContent),
+    qfBanner.textContent.slice(0, 160));
   quickFailFrame.remove();
 
   // Klaim "isinya sudah disimpan" hanya untuk berkas yang benar-benar ada:
