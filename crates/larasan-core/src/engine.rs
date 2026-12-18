@@ -196,8 +196,75 @@ impl Larasan {
             elevated,
             php_gagal: std::collections::BTreeMap::new(),
         };
+        // Crash di antara dua rename penukaran meninggalkan folder versi di
+        // `.lama-*` tanpa folder versi. Dipulihkan saat aplikasi dibuka, jadi
+        // pengguna tidak melihat "the Apache folder ... has no bin/httpd.exe"
+        // padahal salinan lengkapnya ada di sebelahnya.
+        if let Some(pesan) = engine.pulihkan_cadangan_versi() {
+            engine.state.load_notes.push(pesan);
+        }
         engine.rebuild_specs();
         Ok(engine)
+    }
+
+    /// Mengembalikan folder versi yang tertinggal sebagai cadangan
+    /// (`.lama-<id>-<versi>`) ke tempatnya. Dipanggil saat aplikasi dibuka.
+    /// Mengembalikan catatan untuk pengguna kalau ada yang dipulihkan.
+    pub fn pulihkan_cadangan_versi(&mut self) -> Option<String> {
+        let mut dipulihkan: Vec<String> = Vec::new();
+        let Ok(entri) = std::fs::read_dir(self.layout.bin()) else {
+            return None;
+        };
+        let mut folder_komponen: Vec<std::path::PathBuf> = entri
+            .flatten()
+            .map(|item| item.path())
+            .filter(|jalur| jalur.is_dir())
+            .collect();
+        folder_komponen.sort();
+        for folder in folder_komponen {
+            let Some(id) = folder.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                continue;
+            };
+            let Ok(isi) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            let mut cadangan: Vec<std::path::PathBuf> = isi
+                .flatten()
+                .map(|item| item.path())
+                .filter(|jalur| {
+                    jalur.is_dir()
+                        && jalur
+                            .file_name()
+                            .map(|n| n.to_string_lossy().starts_with(".lama-"))
+                            .unwrap_or(false)
+                })
+                .collect();
+            cadangan.sort();
+            for jalur in cadangan {
+                let nama = jalur.file_name()?.to_string_lossy().to_string();
+                let sisa = nama.trim_start_matches(".lama-");
+                let Some((_, versi)) = sisa.split_once('-') else {
+                    continue;
+                };
+                let target = folder.join(versi);
+                if target.exists() {
+                    // Folder versi ada: cadangan hanyalah salinan lama. Tidak
+                    // dihapus di sini; pembersihannya milik jalur repair.
+                    continue;
+                }
+                let layak = cadangan_layak_id(&id, &jalur);
+                if layak && std::fs::rename(&jalur, &target).is_ok() {
+                    dipulihkan.push(format!("{id} {versi}"));
+                }
+            }
+        }
+        if dipulihkan.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Restored the version folder of {} from a backup left by an interrupted repair.",
+            dipulihkan.join(", ")
+        ))
     }
 
     /// Akses state untuk pengujian dan untuk komponen yang perlu mengubah
@@ -2827,6 +2894,14 @@ impl Larasan {
             if pola.is_empty() || pola.starts_with("http://") || pola.starts_with("https://") {
                 continue;
             }
+            // Berkas di luar folder versi Apache bukan milik Larasan: menulis
+            // ulang berkas itu berarti mengubah berkas di luar folder aplikasi
+            // (dan, di Windows, mengganti ACL-nya). Ditolak dan dilaporkan,
+            // bukan diperbaiki diam-diam.
+            if let Some(alasan) = include_di_luar_apache(self.layout.root(), server_root, pola) {
+                sisa.push(format!("Include {pola}: {alasan}"));
+                continue;
+            }
             for berkas in berkas_include(server_root, pola) {
                 let kunci = std::fs::canonicalize(&berkas).unwrap_or_else(|_| berkas.clone());
                 if !dikunjungi.insert(kunci) {
@@ -4710,6 +4785,121 @@ mod tests {
         assert!(
             ssl.contains("Listen 127.0.0.1:443"),
             "Include berbentuk folder harus ditelusuri, isinya: {ssl}"
+        );
+    }
+
+    /// Crash di antara dua rename penukaran: saat aplikasi dibuka, folder versi
+    /// yang tertinggal di `.lama-*` dikembalikan lebih dulu, jadi pengguna tidak
+    /// melihat "has no bin/httpd.exe" padahal salinannya ada.
+    #[test]
+    fn cadangan_dipulihkan_saat_aplikasi_dibuka() {
+        let dir = crate::testutil::tempdir_aman();
+        {
+            // Menyiapkan keadaan crash tanpa lewat engine: folder versi sudah
+            // pindah ke cadangan, folder baru belum masuk.
+            let layout = crate::paths::Layout::new(dir.path());
+            layout.ensure().expect("folder");
+            let mut state = crate::state::State::default();
+            state.settings.hosts_path = Some(dir.path().join("hosts-uji"));
+            state.set_active("apache", "2.4.72-261209");
+            state.save(&layout.state_file()).expect("state");
+            let versi = layout.component_version_dir("apache", "2.4.72-261209");
+            let cadangan = versi
+                .parent()
+                .expect("induk")
+                .join(".lama-apache-2.4.72-261209");
+            std::fs::create_dir_all(cadangan.join("bin")).expect("bin");
+            std::fs::create_dir_all(cadangan.join("modules")).expect("modules");
+            std::fs::create_dir_all(cadangan.join("conf")).expect("conf");
+            std::fs::write(cadangan.join("bin").join("httpd.exe"), "stub").expect("exe");
+            std::fs::write(cadangan.join("modules").join("mod_ssl.so"), "stub").expect("so");
+            std::fs::write(
+                cadangan.join("conf").join("httpd.conf"),
+                conf_apache_lengkap(),
+            )
+            .expect("conf");
+            assert!(
+                !versi.exists(),
+                "folder versi harus hilang dalam keadaan ini"
+            );
+        }
+        // Aplikasi dibuka seperti biasa.
+        crate::testutil::loloskan_penjaga();
+        let engine = Larasan::open(crate::paths::Layout::new(dir.path())).expect("buka engine");
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        assert!(
+            versi.join("bin").join("httpd.exe").is_file(),
+            "folder versi harus dipulihkan saat aplikasi dibuka"
+        );
+        assert!(
+            !versi
+                .parent()
+                .expect("induk")
+                .join(".lama-apache-2.4.72-261209")
+                .exists(),
+            "cadangan tidak boleh tertinggal sesudah dipulihkan"
+        );
+        let catatan = engine.state().load_notes.join(" ");
+        assert!(
+            catatan.contains("Restored the version folder of apache 2.4.72-261209"),
+            "pemulihan harus dilaporkan ke pengguna, catatannya: {catatan}"
+        );
+        assert!(
+            !matches!(
+                engine.periksa_apache(),
+                ApacheSiap::TidakBisaDiperbaiki { .. }
+            ),
+            "sesudah dipulihkan Apache tidak boleh terbaca sebagai tidak bisa diperbaiki"
+        );
+    }
+
+    /// Include ke berkas di luar folder aplikasi ditolak dan dilaporkan, bukan
+    /// ditulis ulang (dan bukan diganti ACL-nya).
+    #[test]
+    fn include_di_luar_folder_aplikasi_ditolak_dan_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        // Berkas di luar folder aplikasi: tempdir kedua, bukan folder aplikasi.
+        let di_luar = crate::testutil::tempdir_aman();
+        let luar = di_luar.path().join("luar.conf");
+        std::fs::write(&luar, "Listen 443\n").expect("luar");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            format!(
+                "ServerRoot \"C:/Apache24\"\nListen 80\nInclude \"{}\"\n",
+                luar.display()
+            ),
+        )
+        .expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let err = engine.ensure_apache_conf().expect_err("harus ditolak");
+        let pesan = format!("{err}");
+        assert!(
+            pesan.contains("outside the Larasan folder") && pesan.contains("luar.conf"),
+            "galat harus menyebut berkas di luar folder aplikasi, isinya: {pesan}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&luar).expect("luar"),
+            "Listen 443\n",
+            "berkas di luar folder aplikasi tidak boleh diubah"
         );
     }
 
@@ -7236,6 +7426,17 @@ fn sesuaikan_basedir(isi: &str, nilai_baru: &str) -> Option<String> {
 
 /// Cadangan sisa penukaran masih bisa dipakai: untuk Apache harus ada
 /// bin/httpd.exe, untuk komponen lain cukup ada isinya.
+fn cadangan_layak_id(id: &str, dir: &std::path::Path) -> bool {
+    if id == "apache" {
+        return dir.join("bin").join("httpd.exe").is_file();
+    }
+    std::fs::read_dir(dir)
+        .map(|mut isi| isi.next().is_some())
+        .unwrap_or(false)
+}
+
+/// Cadangan sisa penukaran masih bisa dipakai: untuk Apache harus ada
+/// bin/httpd.exe, untuk komponen lain cukup ada isinya.
 fn cadangan_layak(component: &Component, dir: &std::path::Path) -> bool {
     if component.id == "apache" {
         return dir.join("bin").join("httpd.exe").is_file();
@@ -7257,6 +7458,71 @@ fn gagal_dengan_sisa(err: Error, sisa: &[std::path::PathBuf]) -> Error {
         err.pesan_murni(),
         daftar.join(", ")
     ))
+}
+
+/// Apakah sebuah argumen Include menunjuk ke luar folder versi Apache.
+///
+/// Path absolut selalu di luar (ServerRoot bukan folder sistem), dan path
+/// relatif yang memakai `..` untuk keluar dari folder versi juga. Larasan hanya
+/// menulis berkas di dalam folder versi, jadi keduanya ditolak dan dilaporkan.
+fn include_di_luar_apache(
+    akar_aplikasi: &std::path::Path,
+    server_root: &std::path::Path,
+    pola: &str,
+) -> Option<String> {
+    let path = std::path::Path::new(pola);
+    if path.is_absolute() {
+        // Path absolut di dalam folder aplikasi (mis. etc/vhosts yang ditulis
+        // Larasan sendiri) tetap diperiksa dan boleh ditulis ulang. Di luar
+        // folder aplikasi bukan milik Larasan: ditolak, dilaporkan.
+        let (Ok(akar), Ok(target)) = (
+            std::fs::canonicalize(akar_aplikasi),
+            std::fs::canonicalize(path.parent().unwrap_or(path)),
+        ) else {
+            return Some("the path is absolute and could not be checked".to_string());
+        };
+        if !target.starts_with(&akar) {
+            return Some(
+                "the path is absolute, outside the Larasan folder, so it is not touched"
+                    .to_string(),
+            );
+        }
+        return None;
+    }
+    let mut kedalaman: i32 = 0;
+    for bagian in path.components() {
+        match bagian {
+            std::path::Component::ParentDir => {
+                kedalaman -= 1;
+                if kedalaman < 0 {
+                    return Some("the path climbs out of the Apache version folder".to_string());
+                }
+            }
+            std::path::Component::Normal(_) => kedalaman += 1,
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Some("the path is absolute, outside the Apache version folder".to_string())
+            }
+            std::path::Component::CurDir => {}
+        }
+    }
+    let absolut = server_root.join(path);
+    // Simbol "*" membuat canonicalize gagal; periksa folder induknya saja.
+    let dasar = if pola.contains('*') {
+        absolut.parent().map(|p| p.to_path_buf())
+    } else {
+        Some(absolut.clone())
+    };
+    if let Some(dasar) = dasar {
+        if let (Ok(akar), Ok(target)) = (
+            std::fs::canonicalize(server_root),
+            std::fs::canonicalize(&dasar),
+        ) {
+            if !target.starts_with(&akar) {
+                return Some("the path points outside the Apache version folder".to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Semua berkas di dalam folder Include, rekursif dengan batas kedalaman.
