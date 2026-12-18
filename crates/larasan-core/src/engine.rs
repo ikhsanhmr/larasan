@@ -1803,6 +1803,19 @@ impl Larasan {
         catatan
     }
 
+    /// Menjalankan Composer (install atau update) untuk satu situs.
+    ///
+    /// Tidak pernah dipanggil otomatis: hanya dari perintah pengguna.
+    pub fn composer_run(
+        &mut self,
+        name: &str,
+        aksi: &str,
+    ) -> Result<crate::composer::ComposerReport> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        let aksi = crate::composer::Aksi::dari_teks(aksi)?;
+        crate::composer::jalankan(&self.layout, name, &root, aksi)
+    }
+
     /// Membuka phpMyAdmin di peramban.
     ///
     /// Menolak dengan pesan jelas kalau phpMyAdmin belum terpasang atau MariaDB
@@ -3691,6 +3704,8 @@ mod tests {
             }
         };
         for perintah in [
+            "commands::open_phpmyadmin",
+            "commands::composer_run",
             "commands::list_site_services",
             "commands::start_site_service",
             "commands::stop_site_service",

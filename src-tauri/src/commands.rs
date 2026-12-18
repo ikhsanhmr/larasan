@@ -315,6 +315,22 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 /// SQLsan meminta sendiri kalau perlu. Kalau SQLsan tidak terpasang, atau
 /// versinya belum menerima argumen koneksi, hasilnya galat yang bisa dibaca
 /// pengguna; tidak ada jendela kosong yang dibuka.
+/// Menjalankan Composer untuk satu situs. `action` hanya "install" atau
+/// "update"; seluruh keluaran masuk logs/<situs>.log.
+#[tauri::command]
+pub async fn composer_run(
+    name: String,
+    action: String,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::composer::ComposerReport, String> {
+    // Composer bisa berjalan lama; jangan menahan thread UI.
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with(|core| core.composer_run(&name, &action).map_err(error_text))
+    })
+    .await
+    .map_err(|err| format!("could not run Composer: {err}"))?
+}
+
 /// Membuka phpMyAdmin di peramban. Gagal dengan pesan jelas kalau phpMyAdmin
 /// belum terpasang atau MariaDB belum menyala.
 #[tauri::command]
