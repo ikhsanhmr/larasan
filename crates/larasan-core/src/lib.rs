@@ -27,6 +27,7 @@ pub mod procfile;
 pub mod profiles;
 pub mod quicksite;
 pub mod secret;
+pub mod sitefiles;
 pub mod sqlsan;
 pub mod ssl;
 pub mod state;

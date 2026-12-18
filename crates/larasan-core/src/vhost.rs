@@ -17,6 +17,8 @@ pub struct Site {
     pub php: bool,
     pub tls: bool,
     pub paused: bool,
+    /// Versi PHP yang dipakai situs ini; `None` berarti versi aktif.
+    pub php_version: Option<String>,
 }
 
 impl Site {
@@ -27,6 +29,7 @@ impl Site {
             php: true,
             tls: false,
             paused: false,
+            php_version: None,
         }
     }
 
@@ -152,6 +155,7 @@ pub fn discover_sites(www: &Path) -> Result<Discovery> {
                 php,
                 tls: false,
                 paused: false,
+                php_version: None,
             }
         })
         .collect();
@@ -560,6 +564,7 @@ mod tests {
             php: true,
             tls: false,
             paused: false,
+            php_version: None,
         }
     }
 

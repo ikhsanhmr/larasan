@@ -244,9 +244,13 @@ pub struct BackupItem {
     pub engine: String,
     pub database: String,
     pub created_at: u64,
-    /// Ukuran berkas backup dalam byte, dari metadata berkas. Berkas yang
-    /// tidak terbaca dilaporkan 0, bukan galat: daftar backup tetap berguna
-    /// walaupun satu berkas sudah dihapus pengguna.
+    /// Ukuran berkas backup dalam byte, dari metadata berkas.
+    ///
+    /// 0 berarti berkasnya tidak terbaca atau sudah tidak ada. Entri seperti
+    /// itu tetap dikirim supaya UI bisa menampilkannya dengan jelas dan
+    /// mematikan tombol Restore; restore yang dicoba tetap gagal dengan pesan
+    /// yang menyebut berkasnya tidak ada. Backup yang hilang diam-diam lebih
+    /// membingungkan daripada backup yang jelas tidak bisa dipulihkan.
     pub byte_size: u64,
 }
 
@@ -311,6 +315,59 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 /// SQLsan meminta sendiri kalau perlu. Kalau SQLsan tidak terpasang, atau
 /// versinya belum menerima argumen koneksi, hasilnya galat yang bisa dibaca
 /// pengguna; tidak ada jendela kosong yang dibuka.
+/// Berkas di folder satu situs, untuk halaman detail situs.
+///
+/// Entri yang tidak bisa dikirim (symlink ke luar folder situs, entri yang
+/// tidak terbaca, atau lebih dari batas 500) dicatat di log aplikasi supaya
+/// daftar yang terpotong tidak terlihat seperti folder yang memang sedikit.
+/// Menyetel versi PHP satu situs dan menulis ulang vhost-nya.
+///
+/// Hasilnya laporan yang sama bentuknya dengan sync_sites, jadi UI memakai
+/// tampilan hasil yang sudah ada. Versi yang belum terpasang, atau versi yang
+/// belum aktif selama beberapa PHP-FPM belum bisa berjalan berdampingan,
+/// ditolak dengan pesan yang menyebut versinya.
+#[tauri::command]
+pub async fn set_site_php(
+    name: String,
+    version: String,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::engine::SyncReport, String> {
+    state.with(|core| core.set_site_php(&name, &version).map_err(error_text))
+}
+
+#[tauri::command]
+pub async fn list_site_files(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::sitefiles::SiteFile>, String> {
+    state.with(|core| {
+        let (daftar, dilewati) = core.site_files(&name).map_err(error_text)?;
+        if dilewati > 0 {
+            core.catat_log(&format!(
+                "site {name}: {dilewati} entri tidak dikirim ke UI (symlink ke luar folder situs, tidak terbaca, atau melewati batas {} entri)",
+                larasan_core::sitefiles::BATAS_ENTRI
+            ));
+        }
+        Ok(daftar)
+    })
+}
+
+/// Catatan situs. Berkas yang belum ada menghasilkan string kosong, bukan galat.
+#[tauri::command]
+pub async fn read_site_notes(name: String, state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.site_notes(&name).map_err(error_text))
+}
+
+/// Menulis catatan situs. Ditolak kalau lebih dari 1 MB atau targetnya symlink.
+#[tauri::command]
+pub async fn write_site_notes(
+    name: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.with(|core| core.write_site_notes(&name, &text).map_err(error_text))
+}
+
 #[tauri::command]
 pub async fn open_sqlsan(
     host: String,
