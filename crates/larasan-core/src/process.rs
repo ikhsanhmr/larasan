@@ -192,19 +192,52 @@ impl ServiceManager {
         self.specs.insert(spec.id.clone(), spec);
     }
 
-    /// Mengganti daftar spec tanpa melepas proses yang sedang berjalan.
+    /// Mengganti daftar spec, dan menghentikan lebih dulu proses yang spec-nya
+    /// akan hilang.
     ///
     /// `rebuild_specs()` dulu membuat `ServiceManager` baru, dan itu membuat
     /// aplikasi melupakan Child yang sedang dipegangnya sendiri. Sekarang peta
-    /// spec diganti di tempat; catatan proses hanya dibuang untuk service yang
-    /// memang sudah tidak ada.
-    pub fn replace_specs(&mut self, specs: Vec<ServiceSpec>) {
-        self.specs = specs
+    /// spec diganti di tempat.
+    ///
+    /// Proses yang spec-nya hilang (mis. situs terakhir yang memakai satu versi
+    /// PHP berganti versi) tidak boleh sekadar dilupakan: Child yang di-drop
+    /// tidak membunuh apa pun, jadi prosesnya tetap hidup, memegang portnya, dan
+    /// tidak terlihat di UI. Karena itu proses seperti itu dihentikan dengan
+    /// urutan yang sama seperti stop biasa. Kalau penghentiannya gagal, spec dan
+    /// catatannya dipertahankan supaya masalahnya tetap terlihat.
+    ///
+    /// Hasilnya catatan untuk banner dan log.
+    pub fn replace_specs(&mut self, specs: Vec<ServiceSpec>) -> Vec<String> {
+        let mut baru: BTreeMap<String, ServiceSpec> = specs
             .into_iter()
             .map(|spec| (spec.id.clone(), spec))
             .collect();
-        let ids: Vec<String> = self.specs.keys().cloned().collect();
-        self.running.retain(|id, _| ids.contains(id));
+        let hilang: Vec<String> = self
+            .running
+            .keys()
+            .filter(|id| !baru.contains_key(*id))
+            .cloned()
+            .collect();
+
+        let mut notes = Vec::new();
+        for id in hilang {
+            let alasan = "its configuration is gone".to_string();
+            match self.stop(&id) {
+                Ok(_) => notes.push(format!("stopped {id} because {alasan}")),
+                Err(err) => {
+                    notes.push(format!(
+                        "{id} is still running and could not be stopped: {err}"
+                    ));
+                    // Spec lama dipertahankan: tanpa spec, layanannya hilang
+                    // dari daftar padahal prosesnya masih hidup.
+                    if let Some(lama) = self.specs.get(&id) {
+                        baru.insert(id.clone(), lama.clone());
+                    }
+                }
+            }
+        }
+        self.specs = baru;
+        notes
     }
 
     pub fn register_all(&mut self, specs: Vec<ServiceSpec>) {
@@ -780,16 +813,80 @@ mod tests {
     }
 
     #[test]
-    fn replace_specs_membuang_catatan_untuk_service_yang_hilang() {
+    fn replace_specs_menghentikan_proses_yang_spec_nya_hilang() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
         layout.ensure().expect("ensure");
         let mut manager = ServiceManager::new(layout.clone());
         manager.register(sleeper("uji", &layout));
         manager.start("uji").expect("start");
+        let pid = manager.running.get("uji").map(|running| running.child.id());
 
-        manager.replace_specs(Vec::new());
-        assert!(!manager.is_running("uji"));
+        // Spec hilang (mis. situs terakhir yang memakai versi ini berganti
+        // versi): prosesnya harus benar-benar dihentikan, bukan dilupakan.
+        let notes = manager.replace_specs(Vec::new());
+        assert!(
+            notes.iter().any(|note| note.contains("stopped uji")),
+            "penghentian harus dicatat: {notes:?}"
+        );
+        assert!(
+            !manager.is_running("uji"),
+            "proses harus benar-benar berhenti"
+        );
+        if let Some(pid) = pid {
+            assert!(
+                !crate::platform::pid_alive(pid),
+                "proses {pid} masih hidup sesudah spec-nya dibuang"
+            );
+        }
+        manager.stop_all();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn port_proses_yang_spec_nya_hilang_bisa_diikat_lagi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let mut manager = ServiceManager::new(layout.clone());
+
+        // Port bebas yang benar-benar dipegang proses lain, seperti php-cgi
+        // versi yang tidak dipakai lagi.
+        let port = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("port");
+            listener.local_addr().expect("alamat").port()
+        };
+        let skrip = format!(
+            "import socket,time\ns=socket.socket()\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\ns.bind(('127.0.0.1',{port}))\ns.listen(1)\ntime.sleep(30)"
+        );
+        // Jalur absolut: ServiceSpec menolak program yang tidak ada di disk.
+        let python = ["/usr/bin/python3", "/usr/local/bin/python3", "/bin/python3"]
+            .iter()
+            .find(|jalur| std::path::Path::new(jalur).is_file())
+            .copied()
+            .unwrap_or("python3");
+        manager.register(
+            ServiceSpec::new("php-8.2.20", "PHP 8.2.20", python, layout.root())
+                .arg("-c")
+                .arg(skrip)
+                .port(port)
+                .ready_port(port, 10),
+        );
+        manager.start("php-8.2.20").expect("start");
+        assert!(
+            crate::ports::is_listening(port),
+            "proses uji harus benar-benar memegang port {port}"
+        );
+
+        let notes = manager.replace_specs(Vec::new());
+        assert!(
+            notes.iter().any(|note| note.contains("stopped php-8.2.20")),
+            "penghentian harus dicatat: {notes:?}"
+        );
+        assert!(
+            crate::ports::wait_until_free(port, std::time::Duration::from_secs(10)),
+            "port {port} harus bebas lagi sesudah prosesnya dihentikan"
+        );
         manager.stop_all();
     }
 

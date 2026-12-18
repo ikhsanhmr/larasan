@@ -412,9 +412,44 @@ impl Larasan {
         if khusus.is_file() {
             return khusus;
         }
-        let bersama = self
-            .ensure_php_ini()
-            .unwrap_or_else(|_| self.layout.etc().join("php.ini"));
+        let bersama = self.layout.etc().join("php.ini");
+        if !bersama.is_file() {
+            // php.ini bersama belum ada: buat dari template milik versi ini
+            // sendiri. Template versi lain bisa memuat extension_dir dan daftar
+            // extension yang tidak ada di versi ini, dan itu berakhir sebagai
+            // "Unable to load dynamic library".
+            let template = self
+                .layout
+                .component_version_dir("php", versi)
+                .join("php.ini-development");
+            if template.is_file() {
+                if let Some(parent) = bersama.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::copy(&template, &bersama) {
+                    Ok(_) => crate::cleanup::catat(
+                        &self.layout,
+                        &format!(
+                            "php.ini was created from the PHP {versi} template {}",
+                            template.display()
+                        ),
+                    ),
+                    Err(err) => crate::cleanup::catat(
+                        &self.layout,
+                        &format!(
+                            "php.ini could not be created from {} ({err})",
+                            template.display()
+                        ),
+                    ),
+                }
+            }
+        }
+        let bersama = if bersama.is_file() {
+            bersama
+        } else {
+            self.ensure_php_ini()
+                .unwrap_or_else(|_| self.layout.etc().join("php.ini"))
+        };
         // Versi ini dipakai situs untuk pertama kali: php.ini bersama disalin
         // sekali supaya setelan pengguna tidak hilang saat memakai versi kedua.
         // Sesudah ada, berkas versi tidak pernah ditimpa lagi.
@@ -627,7 +662,7 @@ impl Larasan {
             }
         }
 
-        self.manager.replace_specs(specs);
+        notes.extend(self.manager.replace_specs(specs));
         if self.state.php_fpm_ports != port_sebelum {
             if let Err(err) = self.save() {
                 notes.push(format!("the PHP FastCGI ports could not be saved: {err}"));
@@ -3331,6 +3366,49 @@ mod tests {
                 "vhost situs harus memakai port versinya ({port_lain}): {vhost}"
             );
         }
+    }
+
+    #[test]
+    fn php_ini_bersama_dibuat_dari_template_versi_itu_sendiri() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+
+        // Dua versi dengan template berbeda; yang aktif 8.3.14.
+        let php_dir = engine.layout().component_dir("php");
+        for (versi, isi) in [
+            ("8.2.20", "extension_dir = \"ext-8.2\"\n"),
+            ("8.3.14", "extension_dir = \"ext-8.3\"\n"),
+        ] {
+            let dir = php_dir.join(versi);
+            std::fs::create_dir_all(&dir).expect("folder versi");
+            std::fs::write(dir.join("php-cgi.exe"), "").expect("exe versi");
+            std::fs::write(dir.join("php.ini-development"), isi).expect("template versi");
+        }
+        engine.state_mut().set_active("php", "8.2.20");
+        engine.state_mut().set_active("php", "8.3.14");
+
+        // Situs memakai versi 8.2.20, dan php.ini bersama belum ada.
+        engine.set_site_php("blog", "8.2.20").expect("versi blog");
+        engine.rebuild_specs();
+
+        let bersama = engine.layout().etc().join("php.ini");
+        assert!(bersama.is_file(), "php.ini bersama harus dibuat");
+        let isi = std::fs::read_to_string(&bersama).expect("isi");
+        assert!(
+            isi.contains("ext-8.2"),
+            "php.ini bersama harus dari template versi situs, bukan versi aktif: {isi}"
+        );
+        let versi_ini = engine
+            .layout()
+            .etc()
+            .join("php")
+            .join("8.2.20")
+            .join("php.ini");
+        assert!(versi_ini.is_file(), "php.ini versi harus ada");
+        assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
     }
 
     #[test]
