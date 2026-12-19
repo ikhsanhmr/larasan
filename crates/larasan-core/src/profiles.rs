@@ -25,6 +25,12 @@ pub struct Profile {
     /// Versi PHP yang dipakai, kalau profil ini memakai PHP.
     #[serde(default)]
     pub php_version: Option<String>,
+    /// Versi MariaDB yang dipakai, kalau profil ini memakainya.
+    #[serde(default)]
+    pub mysql_version: Option<String>,
+    /// Versi PostgreSQL yang dipakai, kalau profil ini memakainya.
+    #[serde(default)]
+    pub postgres_version: Option<String>,
 }
 
 impl Profile {
@@ -39,6 +45,8 @@ impl Profile {
             services,
             web_server: None,
             php_version: None,
+            mysql_version: None,
+            postgres_version: None,
         }
     }
 
@@ -53,6 +61,29 @@ impl Profile {
         self.php_version = Some(version.into());
         self
     }
+
+    /// Profil memakai MariaDB versi ini.
+    pub fn with_mysql(mut self, version: impl Into<String>) -> Self {
+        self.mysql_version = Some(version.into());
+        self
+    }
+
+    /// Profil memakai PostgreSQL versi ini.
+    pub fn with_postgres(mut self, version: impl Into<String>) -> Self {
+        self.postgres_version = Some(version.into());
+        self
+    }
+}
+
+/// Versi database yang dipatok sebuah profil, beserta id service-nya.
+///
+/// Satu tempat, supaya `plan` dan `start_profile` tidak punya daftar sendiri:
+/// menambah database ketiga nanti cukup di sini.
+pub fn versi_database(profile: &Profile) -> [(&'static str, Option<&str>); 2] {
+    [
+        ("mysql", profile.mysql_version.as_deref()),
+        ("postgres", profile.postgres_version.as_deref()),
+    ]
 }
 
 /// Profil bawaan. Service yang not installed akan dilaporkan sebagai
@@ -75,6 +106,15 @@ pub fn default_profiles() -> Vec<Profile> {
         .with_php(DEFAULT_PHP_BRANCH),
         Profile::new("Minimal", "MariaDB only", vec!["mysql".into()]),
     ]
+}
+
+/// Apakah nama ini milik profil bawaan.
+///
+/// Profil bawaan boleh diubah isinya, tetapi namanya tidak: mesin migrasi
+/// (`bentuk_bawaan_historis`) mencari profil berdasarkan nama, jadi nama yang
+/// berubah membuat pengguna dari versi lama tidak dikenali.
+pub fn bawaan(nama: &str) -> bool {
+    default_profiles().iter().any(|profil| profil.name == nama)
 }
 
 /// Satu profil bawaan dari versi Larasan sebelumnya, beserta namanya sekarang.
@@ -392,6 +432,10 @@ pub struct ProfilePlan {
     pub web_server: Option<String>,
     /// Versi PHP yang dipakai.
     pub php_version: Option<String>,
+    /// Versi MariaDB yang dipakai.
+    pub mysql_version: Option<String>,
+    /// Versi PostgreSQL yang dipakai.
+    pub postgres_version: Option<String>,
     /// Service yang dinyalakan, web server lebih dulu.
     pub services: Vec<String>,
 }
@@ -435,6 +479,25 @@ pub fn plan(profile: &Profile) -> Result<ProfilePlan> {
         None => None,
     };
 
+    // Versi database dipatok dengan aturan yang sama seperti versi PHP, dan
+    // hanya boleh dipatok kalau service-nya memang ada di profil: profil yang
+    // mematok PostgreSQL tanpa menyalakan PostgreSQL tidak bisa dijalankan
+    // seperti yang ditulisnya.
+    let mut versi_db: [Option<String>; 2] = [None, None];
+    for (index, (id, versi)) in versi_database(profile).into_iter().enumerate() {
+        let Some(versi) = versi else { continue };
+        let trimmed = versi.trim().to_string();
+        validate_versi_database(id, &trimmed)?;
+        if !profile.services.iter().any(|layanan| layanan == id) {
+            return Err(Error::config(format!(
+                "profile '{}' pins {id} {trimmed} but does not start {id}",
+                profile.name
+            )));
+        }
+        versi_db[index] = Some(trimmed);
+    }
+    let [mysql_version, postgres_version] = versi_db;
+
     // Web server dinyalakan lebih dulu supaya situs tidak menunjuk server yang
     // belum jalan.
     let mut services: Vec<String> = Vec::new();
@@ -450,8 +513,24 @@ pub fn plan(profile: &Profile) -> Result<ProfilePlan> {
     Ok(ProfilePlan {
         web_server,
         php_version,
+        mysql_version,
+        postgres_version,
         services,
     })
+}
+
+fn validate_versi_database(id: &str, version: &str) -> Result<()> {
+    let parts: Vec<&str> = version.split('.').collect();
+    let valid = (2..=3).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    if !valid {
+        return Err(Error::config(format!(
+            "{id} version '{version}' is not a version number"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_php_version(version: &str) -> Result<()> {
@@ -891,5 +970,44 @@ mod temuan_review {
         let profile: Profile = serde_json::from_str(json).expect("deserialize");
         assert!(profile.web_server.is_none());
         assert!(profile.php_version.is_none());
+    }
+    #[test]
+    fn plan_membawa_versi_database_yang_dipatok() {
+        let profil = Profile::new(
+            "Stack",
+            "Apache, PHP, MariaDB, PostgreSQL",
+            vec![
+                "apache".into(),
+                "php".into(),
+                "mysql".into(),
+                "postgres".into(),
+            ],
+        )
+        .with_web_server("apache")
+        .with_php("8.3.14")
+        .with_mysql("11.4.4")
+        .with_postgres("17.7");
+        let rencana = plan(&profil).expect("plan");
+        assert_eq!(rencana.mysql_version.as_deref(), Some("11.4.4"));
+        assert_eq!(rencana.postgres_version.as_deref(), Some("17.7"));
+        assert_eq!(rencana.php_version.as_deref(), Some("8.3.14"));
+    }
+
+    #[test]
+    fn versi_database_tanpa_layanan_nya_ditolak() {
+        let profil =
+            Profile::new("Stack", "", vec!["apache".into(), "php".into()]).with_postgres("17.7");
+        let pesan = plan(&profil)
+            .expect_err("postgres dipatok tanpa postgres di profil")
+            .to_string();
+        assert!(pesan.contains("pins postgres 17.7"), "{pesan}");
+        assert!(pesan.contains("does not start postgres"), "{pesan}");
+    }
+
+    #[test]
+    fn versi_database_yang_bukan_nomor_ditolak() {
+        let profil = Profile::new("Stack", "", vec!["mysql".into()]).with_mysql("terbaru");
+        let pesan = plan(&profil).expect_err("bukan nomor versi").to_string();
+        assert!(pesan.contains("mysql version 'terbaru'"), "{pesan}");
     }
 }

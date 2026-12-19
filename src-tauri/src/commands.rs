@@ -408,6 +408,22 @@ pub async fn profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, String
     state.with(|core| Ok(core.profiles()))
 }
 
+/// Menyimpan profil: menambah yang baru atau mengubah isi yang sudah ada.
+#[tauri::command]
+pub async fn save_profile(
+    name: String,
+    profile: Profile,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.with(|core| core.save_profile(&name, profile).map_err(error_text))
+}
+
+/// Menghapus profil. Profil bawaan ditolak backend, bukan hanya di UI.
+#[tauri::command]
+pub async fn delete_profile(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.delete_profile(&name).map_err(error_text))
+}
+
 #[tauri::command]
 pub async fn start_profile(
     name: String,

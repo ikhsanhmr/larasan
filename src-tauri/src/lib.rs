@@ -212,6 +212,8 @@ pub fn run() -> Result<(), String> {
             commands::composer_terpasang,
             commands::switch_version,
             commands::profiles,
+            commands::save_profile,
+            commands::delete_profile,
             commands::start_profile,
             commands::stop_profile,
             commands::tail_log,

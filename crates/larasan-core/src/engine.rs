@@ -177,6 +177,10 @@ pub struct ActionReport {
     pub started: Vec<String>,
     pub failed: Vec<String>,
     pub skipped: Vec<String>,
+    /// Service yang dihentikan karena tidak ada di profil yang dinyalakan.
+    /// Kosong pada laporan yang bukan perpindahan profil.
+    #[serde(default)]
+    pub stopped: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -2181,13 +2185,62 @@ impl Larasan {
                 }
             }
         }
+        // Versi database yang dipatok profil diterapkan dengan aturan yang
+        // sama seperti versi PHP: hanya kalau versinya terpasang. Versi yang
+        // tidak terpasang tidak menggagalkan perpindahan profil - sisanya
+        // tetap dijalankan - tetapi disebutkan di laporan, karena diam-diam
+        // memakai versi lain membuat pengguna mengira susunannya sesuai profil.
+        let mut catatan_versi: Vec<String> = Vec::new();
+        for (id, versi) in [
+            ("mysql", plan.mysql_version.as_ref()),
+            ("postgres", plan.postgres_version.as_ref()),
+        ] {
+            let Some(versi) = versi else { continue };
+            let terpasang = self
+                .state
+                .components
+                .get(id)
+                .map(|entry| entry.versions.iter().any(|ada| ada == versi))
+                .unwrap_or(false);
+            if !terpasang {
+                let aktif = self
+                    .state
+                    .components
+                    .get(id)
+                    .and_then(|entry| entry.active.clone())
+                    .unwrap_or_else(|| "nothing".to_string());
+                catatan_versi.push(format!(
+                    "profile '{}' pins {id} {versi}, but that version is not installed; {id} stays on {aktif}",
+                    profile.name
+                ));
+                continue;
+            }
+            if let Some(entry) = self.state.components.get_mut(id) {
+                entry.active = Some(versi.clone());
+            }
+        }
         self.save()?;
 
+        // Berpindah profil, bukan menumpuk: service yang menyala dan tidak ada
+        // di profil ini dihentikan lebih dulu, dan laporannya menyebut apa
+        // yang berhenti. Membiarkannya menyala membuat pengguna mengira
+        // lingkungannya sesuai profil padahal tidak.
+        let mut report = ActionReport::default();
+        report.notes.extend(catatan_versi);
+        for status in self.manager.statuses() {
+            if !status.running || plan.services.iter().any(|id| id == &status.id) {
+                continue;
+            }
+            match self.manager.stop(&status.id) {
+                Ok(_) => report.stopped.push(status.id.clone()),
+                Err(err) => report
+                    .failed
+                    .push(format!("{}: could not be stopped: {err}", status.id)),
+            }
+        }
+
         let notes = self.rebuild_specs();
-        let mut report = ActionReport {
-            notes,
-            ..Default::default()
-        };
+        report.notes.extend(notes);
         let apache_siap = match self.siapkan_apache(fetcher) {
             Ok(Some(catatan)) => {
                 report.notes.push(catatan);
@@ -2227,6 +2280,44 @@ impl Larasan {
             }
         }
         Ok(report)
+    }
+
+    /// Menyimpan profil: menambah yang baru atau mengubah isi yang sudah ada.
+    ///
+    /// Nama tidak bisa diubah lewat jalur ini. Profil bawaan boleh diubah
+    /// isinya, tetapi namanya tetap, karena mesin migrasi mencari profil
+    /// bawaan berdasarkan nama; mengganti nama berarti pengguna dari versi
+    /// lama tidak dikenali lagi.
+    pub fn save_profile(&mut self, name: &str, profile: crate::profiles::Profile) -> Result<()> {
+        let nama = name.trim();
+        if nama.is_empty() {
+            return Err(Error::config("profile name must not be empty"));
+        }
+        if profile.name.trim() != nama {
+            return Err(Error::config(format!(
+                "profile '{nama}' cannot be saved under the name '{}': a profile keeps its name",
+                profile.name.trim()
+            )));
+        }
+        // Isi profil diperiksa dengan aturan yang sama seperti saat dijalankan,
+        // supaya profil yang tidak bisa dinyalakan ditolak di sini, bukan nanti
+        // saat pengguna menekan Start.
+        crate::profiles::plan(&profile)?;
+        self.state.profiles.insert(nama.to_string(), profile);
+        self.save()
+    }
+
+    /// Menghapus profil. Profil bawaan tidak bisa dihapus, hanya diubah isinya.
+    pub fn delete_profile(&mut self, name: &str) -> Result<()> {
+        if crate::profiles::bawaan(name) {
+            return Err(Error::config(format!(
+                "profile '{name}' is built in, so it cannot be deleted; change its contents instead"
+            )));
+        }
+        if self.state.profiles.remove(name).is_none() {
+            return Err(Error::config(format!("profile '{name}' does not exist")));
+        }
+        self.save()
     }
 
     pub fn profiles(&self) -> Vec<crate::profiles::Profile> {
@@ -8916,6 +9007,134 @@ mod tests {
         assert!(
             !isi.contains("'port'] = '3306'"),
             "port lama tidak boleh tertinggal: {isi}"
+        );
+    }
+
+    #[test]
+    fn profil_bawaan_boleh_diubah_tetapi_tidak_boleh_diganti_nama_atau_dihapus() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        // Isi profil bawaan boleh diubah: pengguna boleh menyesuaikan susunan
+        // versinya tanpa memutus mesin migrasi.
+        let diubah = crate::profiles::Profile::new(
+            "Web classic",
+            "Apache, PHP 8.2 and MariaDB 11.4",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        )
+        .with_web_server("apache")
+        .with_php("8.2.20")
+        .with_mysql("11.4.4");
+        engine
+            .save_profile("Web classic", diubah.clone())
+            .expect("profil bawaan boleh diubah isinya");
+        assert_eq!(
+            engine.state().profiles.get("Web classic"),
+            Some(&diubah),
+            "isi baru harus tersimpan"
+        );
+
+        // Nama tidak boleh berubah lewat save.
+        let pesan = engine
+            .save_profile("Web classic", {
+                let mut salah = diubah.clone();
+                salah.name = "Klasik baru".to_string();
+                salah
+            })
+            .expect_err("ganti nama harus ditolak")
+            .to_string();
+        assert!(pesan.contains("keeps its name"), "{pesan}");
+
+        // Profil bawaan tidak boleh dihapus.
+        let pesan = engine
+            .delete_profile("Web classic")
+            .expect_err("profil bawaan tidak boleh dihapus")
+            .to_string();
+        assert!(pesan.contains("built in"), "{pesan}");
+
+        // Profil buatan pengguna: simpan lalu hapus.
+        let baru = crate::profiles::Profile::new(
+            "Situs Node",
+            "Nginx dan Node",
+            vec!["nginx".into(), "node".into()],
+        )
+        .with_web_server("nginx");
+        engine
+            .save_profile("Situs Node", baru)
+            .expect("simpan profil baru");
+        assert!(engine.state().profiles.contains_key("Situs Node"));
+        engine
+            .delete_profile("Situs Node")
+            .expect("hapus profil baru");
+        assert!(!engine.state().profiles.contains_key("Situs Node"));
+
+        let pesan = engine
+            .delete_profile("Situs Node")
+            .expect_err("yang sudah dihapus tidak ada")
+            .to_string();
+        assert!(pesan.contains("does not exist"), "{pesan}");
+    }
+
+    #[test]
+    fn profil_isi_tidak_valid_ditolak_sebelum_disimpan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let kosong = crate::profiles::Profile::new("Kosong", "", Vec::new());
+        let pesan = engine
+            .save_profile("Kosong", kosong)
+            .expect_err("profil tanpa layanan harus ditolak")
+            .to_string();
+        assert!(pesan.contains("no services"), "{pesan}");
+        assert!(
+            !engine.state().profiles.contains_key("Kosong"),
+            "profil yang ditolak tidak boleh tersimpan"
+        );
+    }
+
+    #[test]
+    fn versi_database_profil_yang_tidak_terpasang_dilaporkan_bukan_diam_diam() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let profil = crate::profiles::Profile::new(
+            "Postgres 16",
+            "Apache, PHP, PostgreSQL 16",
+            vec!["apache".into(), "php".into(), "postgres".into()],
+        )
+        .with_web_server("apache")
+        .with_postgres("16.9");
+        engine
+            .state_mut()
+            .profiles
+            .insert("Postgres 16".into(), profil);
+
+        // Tidak ada yang terpasang dan tidak ada yang menyala: perpindahan
+        // tetap berjalan, versi yang tidak terpasang disebut di notes, dan
+        // tidak ada yang dilaporkan gagal karena itu.
+        struct TanpaUnduhan;
+        impl crate::download::Fetcher for TanpaUnduhan {
+            fn fetch(&self, url: &str, _dest: &std::path::Path) -> crate::error::Result<()> {
+                Err(crate::error::Error::msg(format!("offline: {url}")))
+            }
+            fn fetch_text(&self, url: &str) -> crate::error::Result<String> {
+                Err(crate::error::Error::msg(format!("offline: {url}")))
+            }
+        }
+        let laporan = engine
+            .start_profile("Postgres 16", &TanpaUnduhan)
+            .expect("perpindahan profil tidak boleh gagal karena versi tidak ada");
+        assert!(
+            laporan
+                .notes
+                .iter()
+                .any(|catatan| catatan.contains("pins postgres 16.9")),
+            "versi yang tidak terpasang harus disebut: {laporan:?}"
+        );
+        assert!(
+            !laporan
+                .notes
+                .iter()
+                .any(|catatan| catatan.contains("pins postgres 16.9") && catatan.contains("gagal")),
+            "catatan versi bukan kegagalan: {laporan:?}"
         );
     }
 
