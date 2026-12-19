@@ -13,6 +13,10 @@
   --bg: #f9f9f9;
   --fg: #000000;
   --muted: #4b5563;
+  /* C10: warna teks "loaded" pada lencana ekstensi. Nilainya dulu hanya
+     tertulis sebagai fallback di aturannya, jadi tema gelap memakai hijau
+     gelap di atas latar gelap dan kontrasnya jauh di bawah 4,5:1. */
+  --berhasil: #167a43;
   /* Permukaan kerangka (bilah judul dan bilah status) memakai satu token yang
      sama dengan SQLsan dan Pentest-san: terang #ffffff, gelap #1c1f24. Dulu
      Larasan satu langkah lebih abu-abu, sehingga berdampingan terlihat sebagai
@@ -105,6 +109,7 @@ html[data-theme="dark"] {
   --surface-frame: #1c1f24;
   --fg: #e6e8ea;
   --muted: #9aa2ad;
+  --berhasil: #7bd8a0;
   --titlebar-bg: var(--surface-frame);
   --border: #33373d;
   --hover-bg: #33383f;
@@ -180,6 +185,7 @@ html[data-theme="blue"] {
   --bg: #eaf2fb;
   --fg: #0f2740;
   --muted: #40607f;
+  --berhasil: #1a6b3c;
   --titlebar-bg: #dbe9f8;
   --border: #c2d8ef;
   --hover-bg: #cfe3f8;

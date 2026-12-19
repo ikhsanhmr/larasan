@@ -3369,7 +3369,10 @@ function openNewSite(): void {
   nameInput.spellcheck = false;
   nameInput.autocomplete = "off";
   nameInput.placeholder = "toko-online";
-  nameInput.required = true;
+  // C09: tidak memakai `required`. Dengan atribut itu peramban menahan
+  // pengiriman formulir dan menampilkan pesannya sendiri, sehingga validasi
+  // aplikasi (yang menyebut aturan nama situs) tidak pernah berjalan.
+  nameInput.required = false;
   nameRow.querySelector("label")?.appendChild(nameInput);
 
   const tldRow = row("Domain ending (TLD)", `Sites open as <name>.<tld>. The same TLD is used for every site.`);
@@ -3456,7 +3459,11 @@ function openNewSite(): void {
     const tldIssue = tldProblem(tldInput.value);
     nameError.textContent = nameInput.value === "" ? "" : nameIssue ?? "";
     tldError.textContent = tldIssue !== null && tldInput.value !== settings.tld ? tldIssue : "";
-    ok.disabled = nameIssue !== null || tldIssue !== null;
+    // C09: tombol tidak dinonaktifkan. Tombol mati tanpa penjelasan membuat
+    // pengguna tidak tahu apa yang salah, dan peramban tidak boleh yang
+    // menjawab: validasi aplikasi yang menyebut aturan nama situs dijalankan
+    // saat tombol ditekan.
+    ok.disabled = false;
   };
 
   nameInput.addEventListener("input", refreshInfo);
