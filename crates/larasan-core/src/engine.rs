@@ -1368,6 +1368,12 @@ impl Larasan {
     }
 
     pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        // Port PHP yang dipakai program lain: jangan dipindah dan jangan
+        // dibiarkan gagal bind tanpa penjelasan. Pesannya menyebut port,
+        // pemiliknya, dan dua jalan keluar yang bisa diambil pengguna.
+        if id == "php" || id.starts_with("php-") {
+            self.periksa_port_php_bebas(id)?;
+        }
         // Konfigurasi web server diperiksa tepat sebelum start. Conf dari
         // folder Apache lama, atau modul yang tidak ada di paketnya, membuat
         // httpd berhenti sebelum membuka port dengan pesan yang tidak menyebut
@@ -1405,6 +1411,41 @@ impl Larasan {
             self.ekstensi_php = self.periksa_ekstensi_php();
         }
         Ok(status)
+    }
+
+    /// Memastikan port FastCGI satu layanan PHP tidak dipegang program lain.
+    ///
+    /// Port setiap versi PHP tetap dan tersimpan di state, jadi port yang
+    /// sedang dipakai bukan alasan untuk memindah nomor: layanannya gagal
+    /// dengan kalimat yang menyebut pemilik port dan pilihan yang tersedia.
+    fn periksa_port_php_bebas(&mut self, id: &str) -> Result<()> {
+        let (display, port) = match self.manager.spec(id) {
+            Some(spec) => match spec.ports.first() {
+                Some(&port) => (spec.display.clone(), port),
+                None => return Ok(()),
+            },
+            None => return Ok(()),
+        };
+        let milik_kita = self
+            .manager
+            .status(id)
+            .map(|status| status.running)
+            .unwrap_or(false);
+        if milik_kita || crate::ports::is_free(port) {
+            return Ok(());
+        }
+        let pemilik = crate::ports::port_owner(port);
+        let nama = pemilik
+            .and_then(crate::platform::process_name)
+            .map(|nama| format!(" by {nama}"))
+            .unwrap_or_default();
+        let pid = pemilik
+            .map(|pid| format!(" (PID {pid})"))
+            .unwrap_or_default();
+        Err(Error::config(format!(
+            "{} cannot start: its FastCGI port {port} is in use{nama}{pid}. Choose another PHP FastCGI port in Preferences, or stop that program.",
+            display
+        )))
     }
 
     /// Membuat user dan database awal setelah service database menyala.
@@ -8427,6 +8468,52 @@ mod tests {
             .join("php.ini");
         assert!(versi_ini.is_file(), "php.ini versi harus ada");
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
+    }
+
+    /// Port versi PHP yang dipegang program lain: layanannya gagal dengan
+    /// kalimat yang menyebut port dan dua jalan keluar, bukan dipindah
+    /// diam-diam ke nomor lain.
+    #[test]
+    fn port_php_yang_dipakai_program_lain_gagal_dengan_penjelasan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        let versi_dir = engine.layout().component_version_dir("php", "8.2.20");
+        std::fs::create_dir_all(&versi_dir).expect("folder versi");
+        std::fs::write(versi_dir.join("php-cgi.exe"), "").expect("exe versi");
+        engine.state_mut().set_active("php", "8.2.20");
+
+        // Port yang benar-benar dipegang proses lain: pendengar milik uji ini
+        // sendiri, bukan port yang "biasanya" terpakai di mesin.
+        let pendudukan = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ikat port");
+        let port = pendudukan.local_addr().expect("alamat").port();
+        engine.state_mut().set_php_fpm_port("8.2.20", port);
+        engine.rebuild_specs();
+
+        let pesan = engine
+            .start_service("php")
+            .expect_err("port yang dipakai program lain harus gagal")
+            .to_string();
+        assert!(pesan.contains(&format!("port {port}")), "{pesan}");
+        assert!(pesan.contains("is in use"), "{pesan}");
+        assert!(
+            pesan.contains("Preferences") && pesan.contains("stop that program"),
+            "dua jalan keluar harus disebut: {pesan}"
+        );
+        if let Some(pid) = crate::ports::port_owner(port) {
+            assert!(
+                pesan.contains(&format!("PID {pid}")),
+                "pemilik port harus disebut kalau terbaca: {pesan}"
+            );
+        }
+        assert_eq!(
+            engine.state.php_fpm_port("8.2.20"),
+            Some(port),
+            "kegagalan tidak boleh memindah port tersimpan"
+        );
+        drop(pendudukan);
     }
 
     /// Port satu versi PHP ditentukan state, bukan hasil memindai port bebas.
