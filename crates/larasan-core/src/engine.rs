@@ -9404,6 +9404,26 @@ mod tests_baru {
         );
     }
 
+    /// Jalur yang tidak bisa diresolusi juga harus MENOLAK, bukan meloloskan.
+    /// Penjaganya bekerja; yang diuji di sini adalah arah penolakannya, bukan
+    /// kalimatnya, karena kalimatnya menyebut sebab yang berbeda.
+    #[cfg(windows)]
+    #[test]
+    fn penjaga_menolak_walau_jalur_tidak_bisa_diresolusi() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let belum_ada = folder.path().join("larasan-belum-ada");
+        let layout = Layout::new(&belum_ada);
+        // Sengaja tanpa layout.ensure(): folder www belum ada, jadi penjaga
+        // tidak bisa memeriksa isinya dan harus menolak, bukan meloloskan.
+        let mut catatan = Vec::new();
+        let hasil = periksa_folder_aman_dengan(&layout, &mut catatan, true, false);
+        assert!(
+            hasil.is_err(),
+            "jalur yang tidak bisa diresolusi tidak boleh diloloskan penjaga"
+        );
+        assert!(!catatan.is_empty(), "penolakan harus menjelaskan sebabnya");
+    }
+
     #[test]
     fn nilai_jalan_keluar_folder_aman_dibaca_dari_teks() {
         for nilai in ["1", "true", "yes", " TRUE ", "Yes"] {
