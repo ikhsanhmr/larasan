@@ -25,6 +25,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use larasan_core::update_store::{
+    baca_unduhan, bersihkan_unduhan_lain, folder_unduhan, nama_unduhan, simpan_unduhan,
+};
+
 use crate::state::AppState;
 
 /// Jeda sebelum pemeriksaan pertama: jendela dan service didahulukan, jadi
@@ -169,10 +173,19 @@ pub async fn install_update(
     // `install` memverifikasi tanda tangan bytes dengan kunci publik di
     // `tauri.conf.json` sebelum memasang, lalu di Windows menutup aplikasi
     // setelah installer dijalankan.
+    // Versi disimpan sebelum `install` memakai `pending`, supaya berkas
+    // unduhan yang sudah terpasang bisa dihapus.
+    let versi = pending.update.version.clone();
     let outcome = pending.update.install(&pending.bytes);
 
     match outcome {
         Ok(()) => {
+            // Berkas unduhan yang sudah terpasang tidak dibiarkan menumpuk.
+            if let Ok(layout) = app.state::<AppState>().layout() {
+                let data = layout.data();
+                let path = folder_unduhan(&data).join(nama_unduhan(&versi));
+                let _ = std::fs::remove_file(path);
+            }
             let mut inner = lock(&state)?;
             inner.progress.stage = "installed".to_string();
             Ok(())
@@ -184,8 +197,9 @@ pub async fn install_update(
                 inner.progress.stage = "failed".to_string();
                 inner.progress.error = Some(message.clone());
             }
-            // Unduhan yang gagal dipasang tidak disimpan: percobaan berikutnya
-            // mengunduh ulang, bukan mengulang berkas yang sama.
+            // B-21: unduhan yang gagal dipasang TETAP disimpan di folder data,
+            // jadi percobaan berikutnya memakai berkas yang sama alih-alih
+            // mengunduh ulang dari nol.
             log_line(&app, &format!("update install failed: {message}"));
             Err(message)
         }
@@ -296,6 +310,26 @@ async fn fetch_and_download(app: &AppHandle) -> Result<(), String> {
         inner.progress.total = None;
     }
 
+    // B-21: unduhan yang tersimpan dari percobaan sebelumnya dipakai lagi,
+    // jadi pemasangan yang gagal tidak memaksa pengguna mengunduh dari nol.
+    let data = app
+        .state::<AppState>()
+        .layout()
+        .map(|layout| layout.data())
+        .ok();
+    if let Some(data) = &data {
+        if let Some(bytes) = baca_unduhan(data, &update.version, None) {
+            let state = app.state::<UpdateState>();
+            let mut inner = lock(&state)?;
+            inner.progress.stage = "ready".to_string();
+            inner.progress.downloaded = bytes.len() as u64;
+            inner.progress.total = Some(bytes.len() as u64);
+            inner.pending = Some(Pending { update, bytes });
+            log_line(app, "reused the update already saved in the data folder");
+            return Ok(());
+        }
+    }
+
     let handle = app.clone();
     let bytes = update
         .download(
@@ -312,6 +346,19 @@ async fn fetch_and_download(app: &AppHandle) -> Result<(), String> {
         )
         .await
         .map_err(|err| err.to_string())?;
+
+    // B-21: unduhan disimpan ke folder data begitu selesai. Kalau pemasangan
+    // gagal atau aplikasi ditutup, berkasnya masih ada dan tidak perlu diunduh
+    // ulang.
+    if let Some(data) = &data {
+        match simpan_unduhan(data, &update.version, &bytes) {
+            Ok(_) => bersihkan_unduhan_lain(data, &update.version),
+            Err(err) => log_line(
+                app,
+                &format!("the downloaded update could not be saved: {err}"),
+            ),
+        }
+    }
 
     let state = app.state::<UpdateState>();
     let mut inner = lock(&state)?;

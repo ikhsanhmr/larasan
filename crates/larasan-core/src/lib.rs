@@ -34,6 +34,7 @@ pub mod sitefiles;
 pub mod sqlsan;
 pub mod ssl;
 pub mod state;
+pub mod update_store;
 pub mod version;
 pub mod vhost;
 
