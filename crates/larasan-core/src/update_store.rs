@@ -47,6 +47,13 @@ pub fn simpan_unduhan(data: &Path, versi: &str, bytes: &[u8]) -> std::io::Result
         let _ = std::fs::remove_file(&path);
         return Err(err);
     }
+    // Unduhan baru berarti percobaan baru: catatan "versi ini sudah gagal
+    // dipasang" untuk versi yang sama tidak berlaku lagi, karena berkasnya
+    // sekarang berbeda. Tanpa ini versi itu tetap diblokir walaupun berkas
+    // penggantinya sudah benar.
+    if baca_percobaan(data).as_deref() == Some(versi) {
+        let _ = lupakan_percobaan(data);
+    }
     Ok(path)
 }
 
@@ -237,6 +244,31 @@ mod tests {
             baca_percobaan(&data),
             None,
             "catatan percobaan harus hilang"
+        );
+    }
+
+    /// Unduhan baru untuk versi yang sebelumnya gagal dipasang harus membuat
+    /// versi itu bisa dicoba lagi: catatan percobaan dilepas, dan berkas yang
+    /// tersedia adalah berkas yang baru.
+    #[test]
+    fn unduhan_baru_membuat_versi_bisa_dicoba_lagi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).expect("folder data");
+        tulis_percobaan(&data, "0.2.0", "pemasangan gagal").expect("tulis percobaan");
+        assert_eq!(baca_percobaan(&data).as_deref(), Some("0.2.0"));
+
+        simpan_unduhan(&data, "0.2.0", b"berkas baru").expect("simpan");
+
+        assert_eq!(
+            baca_percobaan(&data),
+            None,
+            "unduhan baru berarti percobaan baru, bukan versi yang tetap diblokir"
+        );
+        assert_eq!(
+            baca_unduhan(&data, "0.2.0", None).as_deref(),
+            Some(&b"berkas baru"[..]),
+            "berkas yang akan dipasang adalah unduhan yang baru"
         );
     }
 
