@@ -72,6 +72,30 @@ fn siapkan(root: &Path, nginx: &Path) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(root.join("temp")).expect("folder temp");
     std::fs::create_dir_all(root.join("logs")).expect("folder logs");
 
+    // nginx.conf hasil generator meng-include berkas pendukung dari paket
+    // (mime.types, fastcgi_params, dan kawan-kawannya). Engine menyalinnya
+    // lebih dulu ke folder conf; nginx menyelesaikan include relatif terhadap
+    // folder berkas conf utamanya, jadi uji ini pun harus menyalinnya ke sana.
+    // Tanpa ini nginx berhenti dengan "CreateFile() ... mime.types failed",
+    // yang tampak seperti conf salah padahal berkas pendukungnya tidak ada.
+    for nama in [
+        "mime.types",
+        "fastcgi_params",
+        "fastcgi.conf",
+        "scgi_params",
+        "uwsgi_params",
+    ] {
+        let asal = nginx.join("conf").join(nama);
+        if !asal.is_file() {
+            assert!(
+                nama != "mime.types" && nama != "fastcgi_params",
+                "paket nginx tidak memuat conf/{nama}; konfigurasi hasil generator tidak bisa diuji"
+            );
+            continue;
+        }
+        std::fs::copy(&asal, layout.etc().join(nama)).expect("salin berkas pendukung nginx");
+    }
+
     let templat = nginx.join("conf").join("nginx.conf");
     let teks = std::fs::read_to_string(&templat).expect("nginx.conf bawaan paket");
 
