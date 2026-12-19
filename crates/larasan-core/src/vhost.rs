@@ -381,7 +381,20 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str(&format!("    root \"{root}\";\n"));
         out.push_str(&format!("    ssl_certificate \"{cert}\";\n"));
         out.push_str(&format!("    ssl_certificate_key \"{key}\";\n"));
+        out.push_str(&format!(
+            "    access_log \"{logs}/{}-access.log\";\n",
+            site.name
+        ));
+        out.push_str(&format!(
+            "    error_log \"{logs}/{}-error.log\";\n",
+            site.name
+        ));
         out.push_str("    index index.php index.html index.htm;\n");
+        // Rute cantik (Laravel, WordPress permalink) butuh try_files yang sama
+        // dengan blok HTTP. Tanpa ini situs yang HTTPS-nya menyala membalas
+        // 404 untuk /login, /wp-admin, dan setiap rute selain berkas yang ada.
+        out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
+        out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
         if site.php {
             out.push_str("    location ~ \\.php$ {\n");
             out.push_str(&format!(
@@ -1106,6 +1119,62 @@ mod tests {
         );
         let apache = apache_vhost(&site, &settings, &layout);
         assert!(apache.contains("SSLEngine on"), "{apache}");
+    }
+
+    /// Blok HTTPS nginx harus memakai pengaturan location yang sama dengan
+    /// blok HTTP-nya. Tanpa `try_files`, situs Laravel/WordPress membalas 404
+    /// untuk setiap rute cantik di https:// (mis. /login, /wp-admin) walau
+    /// di http:// rute yang sama jalan.
+    #[test]
+    fn nginx_https_memakai_try_files_seperti_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = crate::paths::Layout::with_home(
+            dir.path(),
+            dir.path().join("home"),
+            dir.path().join("home/www"),
+        );
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        site.php = true;
+        // Sertifikat uji yang diterima has_cert, seperti di uji di atas.
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder sertifikat");
+        let badan = "BwcH".repeat(32);
+        std::fs::write(
+            layout.cert_dir().join("blog.pem"),
+            format!("-----BEGIN CERTIFICATE-----\n{badan}\n-----END CERTIFICATE-----\n"),
+        )
+        .expect("cert");
+        std::fs::write(
+            layout.cert_dir().join("blog-key.pem"),
+            format!("-----BEGIN PRIVATE KEY-----\n{badan}\n-----END PRIVATE KEY-----\n"),
+        )
+        .expect("key");
+
+        let nginx = nginx_server(&site, &settings, &layout);
+        assert!(
+            nginx.contains("listen 127.0.0.1:443 ssl;"),
+            "prasyarat: blok HTTPS harus ada: {nginx}"
+        );
+        let https_block = nginx
+            .split("listen 127.0.0.1:443 ssl;")
+            .nth(1)
+            .expect("blok HTTPS");
+        assert!(
+            https_block.contains("ssl_certificate") && https_block.contains("ssl_certificate_key"),
+            "blok HTTPS harus tetap memuat sertifikat dan kuncinya: {https_block}"
+        );
+        assert!(
+            https_block.contains("try_files $uri $uri/ /index.php?$query_string;"),
+            "blok HTTPS harus memakai try_files seperti blok HTTP: {https_block}"
+        );
+        assert!(
+            nginx
+                .matches("try_files $uri $uri/ /index.php?$query_string;")
+                .count()
+                == 2,
+            "kedua server block harus memakai location yang sama: {nginx}"
+        );
     }
 
     /// B-24: berkas vhost buatan pengguna tidak dihapus oleh sinkronisasi.
