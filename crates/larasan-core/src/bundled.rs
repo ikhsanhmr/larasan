@@ -45,10 +45,19 @@ pub struct Entri {
     pub license: String,
     pub license_file: String,
     pub source_url: String,
+    /// Ukuran berkas dalam byte. Dicatat supaya pemasangan bisa menolak
+    /// arsip yang ukurannya berbeda walau hash-nya kebetulan cocok.
+    #[serde(default)]
+    pub byte_size: Option<u64>,
+    /// Catatan bahwa hash entri ini dihitung sendiri, bukan dibaca dari berkas
+    /// checksum vendor. Wajib ada kalau memang begitu, supaya artinya tidak
+    /// disamarkan.
+    #[serde(default)]
+    pub hash_note: Option<String>,
 }
 
 /// Id yang wajib ada di manifest bawaan.
-pub const WAJIB: [&str; 3] = ["apache", "php", "mariadb"];
+pub const WAJIB: [&str; 4] = ["apache", "php", "mariadb", "postgres"];
 
 /// Manifest yang ditanam di aplikasi.
 pub fn teks() -> &'static str {
@@ -134,6 +143,31 @@ fn periksa(manifest: &Manifest) -> Result<()> {
                 "{}: downloaded_at must be a date like 2026-12-19, got {}",
                 entri.id, entri.downloaded_at
             )));
+        }
+        // Hash yang dihitung sendiri boleh dipakai, tetapi harus jujur: entri
+        // itu wajib menyebutkannya, dan ukuran berkasnya wajib dicatat supaya
+        // salah tempel manifest ketahuan saat memasang.
+        if let Some(note) = &entri.hash_note {
+            if note.trim().len() < 20 {
+                return Err(Error::config(format!(
+                    "{}: hash_note must say where the self-computed hash came from",
+                    entri.id
+                )));
+            }
+            if entri.byte_size.unwrap_or(0) == 0 {
+                return Err(Error::config(format!(
+                    "{}: a self-computed hash needs byte_size, so a wrong manifest entry is caught",
+                    entri.id
+                )));
+            }
+        }
+        if let Some(ukuran) = entri.byte_size {
+            if ukuran == 0 {
+                return Err(Error::config(format!(
+                    "{}: byte_size must be greater than zero",
+                    entri.id
+                )));
+            }
         }
         if entri.license.trim().is_empty() || entri.license_file.trim().is_empty() {
             return Err(Error::config(format!(
@@ -257,6 +291,27 @@ pub fn komponen(entri: &Entri) -> crate::catalog::Component {
     }
 }
 
+/// Memeriksa ukuran arsip terhadap yang tercatat di manifest.
+///
+/// Hash yang cocok dengan ukuran yang berbeda berarti entri manifest salah
+/// tempel, dan arsipnya bukan yang dimaksud. Pemasangan dari paket bawaan
+/// memanggil ini sebelum memasang.
+pub fn periksa_ukuran(entri: &Entri, arsip: &Path) -> Result<()> {
+    let harap = match entri.byte_size {
+        Some(harap) => harap,
+        None => return Ok(()),
+    };
+    let ukuran = std::fs::metadata(arsip).map(|meta| meta.len()).unwrap_or(0);
+    if ukuran == harap {
+        return Ok(());
+    }
+    Err(Error::config(format!(
+        "{}: {} is {ukuran} bytes but the manifest says {harap}, so the manifest and the file do not match",
+        entri.id,
+        arsip.display()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,7 +321,7 @@ mod tests {
     #[test]
     fn manifest_bawaan_lengkap_dan_terpatok() {
         let manifest = semua().expect("manifest bawaan harus lolos pemeriksaan");
-        assert_eq!(manifest.komponen.len(), 3);
+        assert_eq!(manifest.komponen.len(), 4);
         for id in WAJIB {
             let entri = manifest
                 .komponen
@@ -389,6 +444,99 @@ mod tests {
             assert!(component.checksum_url.is_none());
             assert_eq!(component.strip_prefix, entri.strip_prefix);
         }
+    }
+
+    /// Hash yang dihitung sendiri wajib menyebutkannya dan wajib punya
+    /// ukuran berkas; tanpa itu entri ditolak.
+    #[test]
+    fn hash_hitungan_sendiri_wajib_jujur() {
+        let nol = teks().replace("\"byte_size\": 331472022,", "\"byte_size\": 0,");
+        let pesan = muat(&nol)
+            .expect_err("byte_size nol harus ditolak")
+            .to_string();
+        assert!(pesan.contains("postgres"), "{pesan}");
+        // Catatan hash yang tinggal tanpa ukuran berkas juga ditolak: hash
+        // hitungan sendiri tanpa ukuran tidak bisa menangkap salah tempel.
+        let mut nilai: serde_json::Value = serde_json::from_str(teks()).expect("json");
+        let entri = nilai["komponen"]
+            .as_array_mut()
+            .expect("komponen")
+            .iter_mut()
+            .find(|entri| entri["id"] == "postgres")
+            .expect("postgres");
+        entri.as_object_mut().expect("objek").remove("byte_size");
+        let tanpa_ukuran = serde_json::to_string(&nilai).expect("json");
+        let pesan = muat(&tanpa_ukuran)
+            .expect_err("catatan hash tanpa ukuran harus ditolak")
+            .to_string();
+        assert!(pesan.contains("byte_size"), "{pesan}");
+
+        // Catatan yang tidak menjelaskan asal hash juga ditolak.
+        let mut nilai: serde_json::Value = serde_json::from_str(teks()).expect("json");
+        let entri = nilai["komponen"]
+            .as_array_mut()
+            .expect("komponen")
+            .iter_mut()
+            .find(|entri| entri["id"] == "postgres")
+            .expect("postgres");
+        entri["hash_note"] = serde_json::Value::String("dihitung".to_string());
+        let catatan_pendek = serde_json::to_string(&nilai).expect("json");
+        let pesan = muat(&catatan_pendek)
+            .expect_err("catatan pendek harus ditolak")
+            .to_string();
+        assert!(pesan.contains("hash_note"), "{pesan}");
+    }
+
+    /// Entri PostgreSQL memakai versi terpatok, hash 64 digit, dan ukuran yang
+    /// dicatat; itu yang membuat salah tempel manifest ketahuan.
+    #[test]
+    fn entri_postgres_terpatok_dan_berukuran() {
+        let manifest = semua().expect("manifest");
+        let postgres = manifest
+            .komponen
+            .iter()
+            .find(|entri| entri.id == "postgres")
+            .expect("postgres harus ada");
+        assert!(postgres.url.ends_with(&postgres.archive));
+        assert_eq!(postgres.strip_prefix.as_deref(), Some("pgsql"));
+        assert_eq!(postgres.byte_size, Some(331472022));
+        assert!(
+            postgres
+                .hash_note
+                .as_deref()
+                .unwrap_or_default()
+                .contains("dihitung sendiri"),
+            "catatan hash harus menyebut bahwa hash dihitung sendiri"
+        );
+    }
+
+    /// Ukuran yang berbeda dari manifest ditolak walau hash-nya cocok.
+    #[test]
+    fn ukuran_berkas_harus_sama_dengan_manifest() {
+        let dir = crate::testutil::tempdir_aman();
+        let manifest = semua().expect("manifest");
+        let postgres = manifest
+            .komponen
+            .iter()
+            .find(|entri| entri.id == "postgres")
+            .expect("postgres");
+        let arsip = dir.path().join(&postgres.archive);
+        std::fs::write(&arsip, b"isi pendek").expect("arsip");
+        let pesan = periksa_ukuran(postgres, &arsip)
+            .expect_err("ukuran berbeda harus ditolak")
+            .to_string();
+        assert!(
+            pesan.contains("bytes") && pesan.contains("manifest"),
+            "{pesan}"
+        );
+        // Ukuran yang cocok lolos.
+        let pas = dir.path().join("pas.zip");
+        std::fs::write(&pas, [0u8; 16]).expect("arsip");
+        let entri = Entri {
+            byte_size: Some(16),
+            ..postgres.clone()
+        };
+        assert!(periksa_ukuran(&entri, &pas).is_ok());
     }
 
     /// Tanggal unduh harus terisi: asal-usul paket harus bisa dilacak.

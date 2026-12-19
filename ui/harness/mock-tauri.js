@@ -115,6 +115,13 @@
         uptime_secs: null, detail: "stopped",
         port_aktif: { ports: [3306], berkas: ["C:\\larasan\\etc\\mysql\\my.ini"], galat: null }
       },
+      {
+        id: "postgres", display: "PostgreSQL", running: false, pid: null, ports: [5433],
+        uptime_secs: null, detail: "stopped",
+        port_aktif: PARAMS.get("pgport") === "unknown"
+          ? { ports: [], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: "postgresql.conf could not be read: access is denied" }
+          : { ports: [5433], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: null }
+      },
       { id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null, ports: [], uptime_secs: null, detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "not installed" }
     ],
     sites: [

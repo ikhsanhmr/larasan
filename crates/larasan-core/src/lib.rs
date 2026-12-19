@@ -29,6 +29,7 @@ pub mod phpmyadmin;
 pub mod platform;
 pub mod port_aktif;
 pub mod ports;
+pub mod postgres;
 pub mod process;
 pub mod procfile;
 pub mod profiles;

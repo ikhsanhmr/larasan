@@ -1,5 +1,5 @@
 {
-  "catatan": "Paket yang ikut di installer. Setiap berkas dipatok ke versi tertentu dan diverifikasi sha256 yang dibaca dari sumber resmi vendor pada tanggal di downloaded_at. Tidak ada URL 'latest'. Skrip unduh gagal keras kalau unduhan atau hash tidak cocok.",
+  "catatan": "Paket yang ikut di installer. Setiap berkas dipatok ke versi tertentu dan diverifikasi sha256. Hash dibaca dari sumber resmi vendor; entri yang hash-nya dihitung sendiri menyebutkannya di hash_note beserta tanggal dan URL sumbernya, plus byte_size. Tidak ada URL 'latest'. Skrip unduh gagal keras kalau unduhan atau hash tidak cocok.",
   "komponen": [
     {
       "id": "apache",
@@ -45,6 +45,22 @@
       "license": "GPL-2.0-only",
       "license_file": "GPL-2.0.txt",
       "source_url": "https://archive.mariadb.org/mariadb-11.4.9/"
+    },
+    {
+      "id": "postgres",
+      "display": "PostgreSQL (EnterpriseDB binaries)",
+      "vendor": "EnterpriseDB",
+      "version": "17.7",
+      "archive": "postgresql-17.7-1-windows-x64-binaries.zip",
+      "url": "https://get.enterprisedb.com/postgresql/postgresql-17.7-1-windows-x64-binaries.zip",
+      "sha256": "2aacc055d9bac49763ac0164759c13866bc0235123d7ffdbb6a6aaa20dc25d9a",
+      "downloaded_at": "2026-12-19",
+      "strip_prefix": "pgsql",
+      "license": "PostgreSQL",
+      "license_file": "PostgreSQL.txt",
+      "source_url": "https://www.enterprisedb.com/download-postgresql-binaries",
+      "byte_size": 331472022,
+      "hash_note": "Hash dihitung sendiri, bukan dari berkas checksum vendor: EnterpriseDB tidak menerbitkan checksum untuk arsip binernya. Dihitung 2026-12-19 dari dua unduhan terpisah atas URL ini; keduanya menghasilkan hash yang sama."
     }
   ]
 }

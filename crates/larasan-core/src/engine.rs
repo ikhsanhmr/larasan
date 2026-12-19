@@ -1311,6 +1311,20 @@ impl Larasan {
             None => notes.push(self.catatan_komponen_mati("mariadb", "MariaDB", "")),
         }
 
+        // PostgreSQL: hanya kalau benar-benar terpasang. Portnya dari
+        // postgresql.conf, jadi service ini memakai angka yang sama dengan
+        // yang dilaporkan UI - dan kalau berkasnya tidak terbaca, portnya
+        // kosong, bukan angka karangan.
+        if let Some(base) = self.active_dir(crate::postgres::ID) {
+            // Nama programnya dihitung postgres::exe_server, bukan ditulis di
+            // sini: di Windows postgres.exe, di Linux postgres.
+            let exe = crate::postgres::exe_server(&base);
+            if exe.is_file() {
+                let port = crate::postgres::baca_port(&self.layout).utama();
+                specs.push(crate::postgres::spec(&exe, &self.layout, port));
+            }
+        }
+
         for entry in self.custom_services() {
             specs.push(entry);
         }
@@ -1768,8 +1782,70 @@ impl Larasan {
     pub fn ensure_database_initialised(&mut self, id: &str) -> Result<()> {
         match id {
             "mysql" => self.init_mariadb(),
+            "postgres" => self.init_postgres(),
             _ => Ok(()),
         }
+    }
+
+    /// Menyiapkan data directory PostgreSQL sekali saja.
+    ///
+    /// Idempoten lewat penanda `PG_VERSION`. Port yang ditulis ke
+    /// `postgresql.conf` adalah port bebas pertama mulai 5432, supaya
+    /// pemasangan baru tidak gagal hanya karena 5432 sudah dipakai program
+    /// lain. Sesudah itu portnya hanya dibaca, tidak pernah diubah diam-diam.
+    fn init_postgres(&mut self) -> Result<()> {
+        let Some(base) = self.active_dir(crate::postgres::ID) else {
+            return Ok(());
+        };
+        let data = crate::postgres::datadir(&self.layout);
+        if crate::postgres::sudah_disiapkan(&data) {
+            return Ok(());
+        }
+        let initdb = crate::postgres::exe_initdb(&base);
+        if !initdb.is_file() {
+            return Err(crate::postgres::galat_siapkan(
+                &data,
+                format!(
+                    "{} is missing from the PostgreSQL folder {}",
+                    initdb.display(),
+                    base.display()
+                ),
+            ));
+        }
+        std::fs::create_dir_all(&data).map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("the folder could not be created: {err}"))
+        })?;
+        let mut command = std::process::Command::new(&initdb);
+        command.args(crate::postgres::argumen_initdb(&data));
+        command.stdin(std::process::Stdio::null());
+        crate::platform::hide_console(&mut command);
+        let output = command.output().map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("initdb could not be started: {err}"))
+        })?;
+        if !output.status.success() {
+            let pesan = String::from_utf8_lossy(&output.stderr);
+            let ekor: Vec<&str> = pesan.lines().rev().take(3).collect();
+            return Err(crate::postgres::galat_siapkan(
+                &data,
+                format!(
+                    "initdb failed ({}): {}",
+                    output.status,
+                    ekor.into_iter().rev().collect::<Vec<_>>().join(" ")
+                ),
+            ));
+        }
+        // Port ditulis ke postgresql.conf, bukan diberikan lewat argumen -p:
+        // angka itu yang dibaca server dan yang dilaporkan UI.
+        let port = (crate::postgres::DEFAULT_PORT..=crate::postgres::DEFAULT_PORT + 20)
+            .find(|port| crate::ports::is_free(*port))
+            .unwrap_or(crate::postgres::DEFAULT_PORT);
+        let conf = crate::postgres::conf_path(&self.layout);
+        let teks = std::fs::read_to_string(&conf).unwrap_or_default();
+        let isi = crate::postgres::sisipkan_konfigurasi(&teks, port);
+        crate::paths::write_atomic(&conf, isi.as_bytes()).map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("postgresql.conf: {err}"))
+        })?;
+        Ok(())
     }
 
     fn init_mariadb(&mut self) -> Result<()> {
@@ -4865,6 +4941,10 @@ impl Larasan {
             status.port_aktif = match status.id.as_str() {
                 "apache" | "nginx" => Some(crate::port_aktif::baca_http(&self.layout, &status.id)),
                 "mysql" => Some(crate::port_aktif::baca_mysql(&self.layout)),
+                // PostgreSQL membaca postgresql.conf lewat pembacanya sendiri,
+                // tetapi melaporkan tipe yang sama (port_aktif::PortTerbaca)
+                // supaya UI tidak punya dua cara membaca keadaan yang sama.
+                id if id == crate::postgres::ID => Some(crate::postgres::baca_port(&self.layout)),
                 id if id == "php" || id.starts_with("php-") => self
                     .manager
                     .spec(id)
@@ -5389,7 +5469,11 @@ mod tests {
         path
     }
 
-    /// Manifest tiga komponen bawaan dari daftar (id, versi, nama arsip, sha256).
+    /// Manifest komponen bawaan dari daftar (id, versi, nama arsip, sha256).
+    ///
+    /// Sejak PostgreSQL ikut dibundel, manifest bawaan wajib memuat empat
+    /// komponen (apache, php, mariadb, postgres); manifest uji di bawah juga
+    /// empat supaya aturan itu benar-benar diuji, bukan dilewati.
     fn manifest_uji(entri: &[(&str, &str, &str, &str)]) -> crate::bundled::Manifest {
         let komponen: Vec<String> = entri
             .iter()
@@ -5403,8 +5487,8 @@ mod tests {
             .expect("manifest uji")
     }
 
-    /// Tiga arsip uji beserta hash-nya, seperti paket yang ikut installer.
-    fn tiga_arsip(vendor: &std::path::Path) -> Vec<(&'static str, &'static str, String, String)> {
+    /// Empat arsip uji beserta hash-nya, seperti paket yang ikut installer.
+    fn arsip_bawaan(vendor: &std::path::Path) -> Vec<(&'static str, &'static str, String, String)> {
         let apache = arsip_uji(
             vendor,
             "httpd-2.4.72-261209-Win64-VS18.zip",
@@ -5423,10 +5507,19 @@ mod tests {
             "mariadb-11.4.9-winx64.zip",
             &[("bin/mysqld.exe", b"stub mysqld")],
         );
+        let postgres = arsip_uji(
+            vendor,
+            "postgresql-17.7-1-windows-x64-binaries.zip",
+            &[
+                ("pgsql/bin/postgres.exe", b"stub postgres"),
+                ("pgsql/bin/initdb.exe", b"stub initdb"),
+            ],
+        );
         [
             ("apache", "2.4.72-261209", apache),
             ("php", "8.4.29", php),
             ("mariadb", "11.4.9", mariadb),
+            ("postgres", "17.7", postgres),
         ]
         .iter()
         .map(|(id, versi, path)| {
@@ -5449,7 +5542,7 @@ mod tests {
         let mut engine = engine_di(dir.path());
         let vendor = dir.path().join("vendor");
         std::fs::create_dir_all(&vendor).expect("folder vendor");
-        let arsip = tiga_arsip(&vendor);
+        let arsip = arsip_bawaan(&vendor);
         let daftar: Vec<(&str, &str, &str, &str)> = arsip
             .iter()
             .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
@@ -5459,8 +5552,8 @@ mod tests {
         let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
         assert_eq!(
             laporan.terpasang.len(),
-            3,
-            "ketiga komponen harus terpasang: {laporan:?}"
+            4,
+            "keempat komponen (apache, php, mariadb, postgres) harus terpasang: {laporan:?}"
         );
         assert!(laporan.gagal.is_empty(), "galat: {:?}", laporan.gagal);
         assert!(laporan.tidak_ada.is_empty(), "{:?}", laporan.tidak_ada);
@@ -5493,7 +5586,7 @@ mod tests {
         let mut engine = engine_di(dir.path());
         let vendor = dir.path().join("vendor");
         std::fs::create_dir_all(&vendor).expect("folder vendor");
-        let arsip = tiga_arsip(&vendor);
+        let arsip = arsip_bawaan(&vendor);
         let salah = "0".repeat(64);
         let daftar: Vec<(&str, &str, &str, &str)> = arsip
             .iter()
@@ -5513,7 +5606,7 @@ mod tests {
         let manifest = manifest_uji(&daftar);
 
         let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
-        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.terpasang.len(), 3, "laporan: {laporan:?}");
         assert_eq!(laporan.gagal.len(), 1, "laporan: {laporan:?}");
         assert!(
             laporan.gagal[0].to_lowercase().contains("checksum"),
@@ -5541,7 +5634,7 @@ mod tests {
         let mut engine = engine_di(dir.path());
         let vendor = dir.path().join("vendor");
         std::fs::create_dir_all(&vendor).expect("folder vendor");
-        let arsip = tiga_arsip(&vendor);
+        let arsip = arsip_bawaan(&vendor);
         std::fs::remove_file(vendor.join("php-8.4.29-nts-Win32-vs17-x64.zip")).expect("hapus php");
         let daftar: Vec<(&str, &str, &str, &str)> = arsip
             .iter()
@@ -5550,7 +5643,7 @@ mod tests {
         let manifest = manifest_uji(&daftar);
 
         let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
-        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.terpasang.len(), 3, "laporan: {laporan:?}");
         assert_eq!(laporan.tidak_ada.len(), 1, "laporan: {laporan:?}");
         assert!(
             laporan.tidak_ada[0].contains("php-8.4.29-nts-Win32-vs17-x64.zip"),
@@ -6548,6 +6641,116 @@ mod tests {
         assert_eq!(
             sidik_relatif(std::path::Path::new("unduhan\\arsip.zip")),
             "unduhan/arsip.zip"
+        );
+    }
+
+    /// Layanan PostgreSQL muncul di blok Services dengan port dari
+    /// postgresql.conf, bukan angka di pengaturan.
+    #[test]
+    fn layanan_postgres_memakai_port_dari_postgresql_conf() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        // Konfigurasi ditulis lebih dulu: spec dibangun dari berkas itu, dan
+        // angka di dalamnya yang menjadi port layanan.
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "#port = 5432\nport = 5433\n").expect("conf");
+        engine.rebuild_specs();
+
+        let statuses = engine.service_statuses();
+        let postgres = statuses
+            .iter()
+            .find(|status| status.id == "postgres")
+            .expect("postgres harus muncul di blok Services");
+        assert_eq!(postgres.ports, vec![5433], "port dari postgresql.conf");
+        let port = postgres.port_aktif.clone().expect("port_aktif");
+        assert_eq!(port.ports, vec![5433]);
+        assert!(port.berkas[0].ends_with("postgresql.conf"));
+    }
+
+    /// Konfigurasi yang tidak terbaca membuat portnya "unknown" beserta berkas
+    /// yang dicoba, bukan angka karangan.
+    #[test]
+    fn postgres_tanpa_konfigurasi_menampilkan_port_unknown() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        engine.rebuild_specs();
+
+        let statuses = engine.service_statuses();
+        let postgres = statuses
+            .iter()
+            .find(|status| status.id == "postgres")
+            .expect("postgres harus muncul");
+        assert!(postgres.ports.is_empty(), "tidak boleh ada port karangan");
+        let port = postgres.port_aktif.clone().expect("port_aktif");
+        assert_eq!(port.utama(), None);
+        assert!(
+            port.berkas
+                .iter()
+                .any(|berkas| berkas.ends_with("postgresql.conf")),
+            "berkas yang dicoba harus dilaporkan: {:?}",
+            port.berkas
+        );
+        assert!(port.galat.is_some());
+    }
+
+    /// Pembersihan sisa PostgreSQL versi lama tidak boleh menyentuh data
+    /// PostgreSQL yang baru.
+    #[test]
+    fn pembersihan_sisa_lama_tidak_menghapus_data_postgres_baru() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let data = crate::postgres::datadir(&layout);
+        std::fs::create_dir_all(&data).expect("datadir");
+        std::fs::write(data.join("PG_VERSION"), "17\n").expect("penanda");
+        assert_ne!(
+            data,
+            layout.data().join("postgres"),
+            "data directory baru tidak boleh memakai folder yang dibersihkan"
+        );
+
+        crate::cleanup::bersihkan(&layout);
+
+        assert!(
+            data.join("PG_VERSION").is_file(),
+            "pembersihan sisa lama menghapus data PostgreSQL baru"
         );
     }
 

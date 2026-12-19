@@ -1136,6 +1136,25 @@ const openPath = async (doc, labels) => {
   tlsFrame.remove();
 
   // Chip port membuka keadaan port.
+  // PostgreSQL: chip portnya angka dari postgresql.conf, dan "unknown"
+  // beserta berkasnya kalau konfigurasinya tidak terbaca.
+  const pgFrame = await frame("pgport=unknown");
+  const pgDoc = pgFrame.contentWindow.document;
+  const pgRow = [...pgDoc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("PostgreSQL"));
+  const pgChip = pgRow ? pgRow.querySelector(".svc-ports .svc-port-unknown") : null;
+  ok("layanan: port PostgreSQL yang tidak terbaca ditulis unknown beserta berkasnya",
+    !!pgChip && pgChip.textContent === "unknown" &&
+      pgChip.title.includes("postgresql.conf"),
+    pgChip ? pgChip.textContent + " / " + pgChip.title : "tidak ada chip");
+  pgFrame.remove();
+  const pgOkRow = [...document.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("PostgreSQL"));
+  const pgOkChip = pgOkRow ? pgOkRow.querySelector(".port-chip") : null;
+  ok("layanan: port PostgreSQL tampil sebagai chip dari konfigurasinya",
+    !!pgOkChip && pgOkChip.textContent === "5433",
+    pgOkChip ? pgOkChip.textContent : "tidak ada chip");
+
   const s2Chip = document.querySelector("#service-list .port-chip");
   if (s2Chip) {
     s2Chip.click();

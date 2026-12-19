@@ -136,6 +136,17 @@ pub fn templates() -> Vec<ComponentTemplate> {
             "Official MariaDB archive. The checksum is published on the MariaDB release page. Licence: GNU GPL version 2; the source for the exact version is linked from LICENSE-BUNDLED.txt.",
         ),
         template(
+            "postgres",
+            "PostgreSQL (EnterpriseDB binaries)",
+            ComponentKind::Database,
+            "https://www.enterprisedb.com/download-postgresql-binaries",
+            "https://get.enterprisedb.com/postgresql/postgresql-{version}-1-windows-x64-binaries.zip",
+            None,
+            InstallKind::Zip,
+            Some("pgsql"),
+            "Official Windows binaries from EnterpriseDB. EnterpriseDB does not publish a checksum file for these archives, so the SHA256 has to be entered by hand; compute it from a download you made yourself. Licence: PostgreSQL Licence.",
+        ),
+        template(
             "node",
             "Node.js",
             ComponentKind::Runtime,

@@ -189,10 +189,14 @@ pub struct ServiceStatus {
     pub uptime_secs: Option<u64>,
     pub detail: String,
     /// Port yang benar-benar tertulis di konfigurasi service ini, dibaca dari
-    /// berkasnya (httpd.conf, nginx.conf, my.ini, argumen `-b`). `None` untuk
-    /// service yang memang tidak punya berkas konfigurasi. Daftar `ports` yang
-    /// kosong berarti berkasnya tidak terbaca, dan UI menulis "unknown" -
-    /// bukan mengulang angka pengaturan seolah-olah itu keadaan.
+    /// berkasnya (httpd.conf, nginx.conf, my.ini, postgresql.conf, argumen
+    /// `-b`). `None` untuk service yang memang tidak punya berkas konfigurasi.
+    /// Daftar `ports` yang kosong berarti berkasnya tidak terbaca, dan UI
+    /// menulis "unknown" - bukan mengulang angka pengaturan seolah-olah itu
+    /// keadaan.
+    ///
+    /// Satu tipe untuk semua layanan (port_aktif::PortTerbaca): PostgreSQL
+    /// memakai bentuk yang sama supaya UI tidak punya dua cara membaca.
     #[serde(default)]
     pub port_aktif: Option<crate::port_aktif::PortTerbaca>,
 }
