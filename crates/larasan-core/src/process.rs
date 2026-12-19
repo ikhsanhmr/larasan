@@ -704,6 +704,32 @@ impl ServiceManager {
         out
     }
 
+    /// Keputusan membersihkan satu proses sisa, tanpa menyentuh sistem, supaya
+    /// bisa diuji. `exe_cocok` bernilai `None` kalau jalur exe tidak terbaca.
+    ///
+    /// Proses hanya dihentikan kalau namanya cocok, port yang tercatat masih
+    /// dipegangnya, DAN jalur exe-nya bukan jalur lain yang berbeda. PID yang
+    /// sudah dipakai ulang program lain bernama sama tidak boleh dimatikan.
+    pub fn putuskan_pembersihan(
+        nama_cocok: bool,
+        exe_cocok: Option<bool>,
+        pegang_port: bool,
+    ) -> (bool, String) {
+        if !nama_cocok {
+            return (false, "nama program tidak cocok".to_string());
+        }
+        if !pegang_port {
+            return (false, "port yang tercatat tidak lagi dipegang".to_string());
+        }
+        if exe_cocok == Some(false) {
+            return (
+                false,
+                "PID dipakai ulang oleh program lain di jalur exe yang berbeda".to_string(),
+            );
+        }
+        (true, "proses sisa sesi sebelumnya".to_string())
+    }
+
     /// Membersihkan proses sisa dari sesi sebelumnya yang mungkin masih
     /// hidup (misalnya aplikasi ditutup paksa).
     ///
@@ -756,7 +782,22 @@ impl ServiceManager {
                 let _ = std::fs::remove_file(&pid_path);
                 continue;
             }
-            if !(same_program && still_holds_port) {
+            // B-03: nama program saja tidak cukup. PID bisa sudah dipakai
+            // ulang oleh program lain bernama sama (mis. httpd.exe milik
+            // aplikasi lain) yang kebetulan memegang port yang sama. Jalur exe
+            // yang tercatat di berkas PID dipakai untuk membedakannya.
+            // Hanya jalur absolut yang bisa dibandingkan: catatan lama bisa
+            // berisi nama program saja, dan itu tidak membuktikan apa pun.
+            let exe_cocok = if !std::path::Path::new(&record.exe).is_absolute() {
+                None
+            } else {
+                crate::platform::process_exe(record.pid).map(|sekarang| {
+                    crate::instance::sama_exe(&sekarang, std::path::Path::new(&record.exe))
+                })
+            };
+            let (boleh, _alasan) =
+                Self::putuskan_pembersihan(same_program, exe_cocok, still_holds_port);
+            if !boleh {
                 // PID itu hidup tetapi bukan proses komponen ini (nomornya
                 // sudah dipakai ulang). Tidak ada yang dibunuh, dan berkasnya
                 // tetap disimpan sebagai bukti untuk pemeriksaan berikutnya.
@@ -775,6 +816,23 @@ impl ServiceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn b03_pid_dipakai_ulang_tidak_dibersihkan() {
+        // Nama cocok dan port masih dipegang, tetapi jalur exe berbeda: PID
+        // sudah dipakai ulang program lain bernama sama.
+        let (boleh, alasan) = ServiceManager::putuskan_pembersihan(true, Some(false), true);
+        assert!(!boleh, "{alasan}");
+        assert!(alasan.contains("PID dipakai ulang"), "{alasan}");
+        // Jalur exe tidak terbaca: jangan tambah alasan untuk tidak membersihkan.
+        assert!(ServiceManager::putuskan_pembersihan(true, None, true).0);
+        // Nama tidak cocok: tidak dibersihkan.
+        assert!(!ServiceManager::putuskan_pembersihan(false, Some(true), true).0);
+        // Port tidak lagi dipegang: tidak dibersihkan.
+        assert!(!ServiceManager::putuskan_pembersihan(true, Some(true), false).0);
+        // Semua cocok: dibersihkan.
+        assert!(ServiceManager::putuskan_pembersihan(true, Some(true), true).0);
+    }
 
     #[cfg(unix)]
     fn sleeper(id: &str, layout: &Layout) -> ServiceSpec {
