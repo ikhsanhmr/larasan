@@ -89,6 +89,10 @@ impl From<std::io::Error> for LockError {
 pub struct InstanceLock {
     path: PathBuf,
     pid: u32,
+    /// Kunci tingkat sistem operasi yang dipegang selama aplikasi berjalan.
+    /// Di Windows berkasnya dibuka dengan share_mode(0), jadi proses lain tidak
+    /// bisa membukanya sama sekali selama kita hidup.
+    _handle: Option<std::fs::File>,
 }
 
 impl InstanceLock {
@@ -105,7 +109,7 @@ impl InstanceLock {
         }
 
         for _ in 0..3 {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match buat_kunci_baru(&path) {
                 Ok(mut file) => {
                     // PID dan jalur exe ditulis supaya instance berikutnya bisa
                     // membuktikan bahwa PID itu masih Larasan. Nama proses saja
@@ -114,24 +118,38 @@ impl InstanceLock {
                     writeln!(file, "{}", exe_kita())?;
                     file.sync_all()?;
                     remember(&path);
-                    return Ok(Self { path, pid });
+                    return Ok(Self {
+                        path,
+                        pid,
+                        _handle: Some(file),
+                    });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    match read_pid(&path) {
-                        // Pemegang kunci masih hidup: tolak. Ini inti B-02,
-                        // jendela kedua tidak boleh jalan.
-                        Some(other)
-                            if other != pid && pemegang_sah(other, read_exe(&path).as_deref()) =>
-                        {
-                            return Err(LockError::AlreadyRunning(other));
-                        }
-                        // Berkas sisa: prosesnya sudah mati, isinya bukan PID
-                        // yang hidup, atau PID kita sendiri dari sesi lama.
-                        // Buang lalu coba lagi.
-                        _ => {
-                            let _ = std::fs::remove_file(&path);
-                        }
+                    // B-28: antara membaca PID dan menghapus berkas ada celah
+                    // yang bisa dipakai dua salinan Larasan untuk sama-sama
+                    // lolos. Kunci tingkat sistem operasi diambil lebih dulu;
+                    // hanya kalau kunci itu benar-benar didapat, berkas sisa
+                    // boleh dibuang.
+                    let lain = read_pid(&path);
+                    let exe = read_exe(&path);
+                    let hidup = lain
+                        .map(|pid_lain| pid_lain != pid && crate::platform::pid_alive(pid_lain))
+                        .unwrap_or(false);
+                    let sah = lain
+                        .map(|pid_lain| pemegang_sah(pid_lain, exe.as_deref()))
+                        .unwrap_or(false);
+                    let handle = buka_kunci_eksklusif(&path).ok();
+                    if !kunci_boleh_dihapus(hidup, sah, handle.is_some()) {
+                        return Err(LockError::AlreadyRunning(lain.unwrap_or(0)));
                     }
+                    // Baca ulang sesudah kunci didapat: kalau PID-nya sudah
+                    // berganti, proses lain memenangkan balapan ini dan kita
+                    // tidak boleh menghapus kuncinya.
+                    if read_pid(&path) != lain {
+                        continue;
+                    }
+                    drop(handle);
+                    let _ = std::fs::remove_file(&path);
                 }
                 Err(err) => return Err(LockError::Io(err)),
             }
@@ -159,6 +177,45 @@ impl Drop for InstanceLock {
             let _ = std::fs::remove_file(&self.path);
         }
     }
+}
+
+/// Keputusan boleh-tidaknya berkas kunci sisa dipakai ulang.
+///
+/// Murni, tanpa menyentuh sistem, supaya bisa diuji tanpa proses sungguhan.
+/// Pemegang sah selalu dihormati; berkas sisa hanya boleh dibuang kalau kunci
+/// tingkat sistem operasi benar-benar berhasil diambil.
+pub fn kunci_boleh_dihapus(pid_hidup: bool, pemegang_sah: bool, kunci_terbuka: bool) -> bool {
+    if pid_hidup && pemegang_sah {
+        return false;
+    }
+    kunci_terbuka
+}
+
+/// Membuat berkas kunci baru. Di Windows berkasnya langsung dibuka dengan
+/// share_mode(0), jadi tidak ada celah antara membuat dan mengunci.
+fn buat_kunci_baru(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    options.open(path)
+}
+
+/// Membuka berkas kunci yang sudah ada secara eksklusif. Di Windows ini
+/// gagal kalau ada proses lain yang memegangnya, dan itulah yang membuat
+/// pemeriksaan PID tidak bisa dibohongi.
+fn buka_kunci_eksklusif(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    options.open(path)
 }
 
 /// Jalur exe proses ini, ditulis ke berkas kunci. Kosong kalau sistem tidak
@@ -391,6 +448,23 @@ mod tests {
             isi.push('\n');
         }
         std::fs::write(path, isi).expect("tulis kunci");
+    }
+
+    /// B-28: keputusan boleh-tidaknya berkas sisa dipakai ulang. Uji ini merah
+    /// kalau pemegang sah diabaikan, atau kalau berkas dibuang tanpa kunci
+    /// tingkat sistem operasi.
+    #[test]
+    fn kunci_hanya_dibuang_kalau_pemegangnya_bukan_larasan_dan_kunci_didapat() {
+        // Pemegang sah: tidak pernah dibuang, walau kunci OS bisa diambil.
+        assert!(!kunci_boleh_dihapus(true, true, true));
+        assert!(!kunci_boleh_dihapus(true, true, false));
+        // Proses mati dan kunci OS didapat: boleh dibuang.
+        assert!(kunci_boleh_dihapus(false, false, true));
+        // Proses mati tetapi kunci OS tidak didapat: jangan disentuh, karena
+        // bisa jadi salinan lain sedang memakainya.
+        assert!(!kunci_boleh_dihapus(false, false, false));
+        // Proses hidup tetapi bukan Larasan, kunci OS didapat: boleh dibuang.
+        assert!(kunci_boleh_dihapus(true, false, true));
     }
 
     #[test]
