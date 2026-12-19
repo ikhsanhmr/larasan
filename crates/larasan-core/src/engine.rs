@@ -1674,8 +1674,13 @@ impl Larasan {
             Ok(text) => hosts::conflicting_lines(&text, &entries),
             Err(_) => Vec::new(),
         };
+        // D-2: blok hosts milik salinan ini diberi penanda berisi identitas
+        // folder data, dan kunci berkas hosts berlaku lintas salinan.
+        let identitas = hosts::identitas(&self.layout.data());
+        let kunci = hosts::ambil_kunci(&self.hosts_path, &self.layout.data())?;
         let (hosts_changed, hosts_tak_terbaca) =
-            hosts::sync_file_terperinci(&self.hosts_path, &entries)?;
+            hosts::sync_file_terperinci(&self.hosts_path, &entries, &identitas)?;
+        drop(kunci);
         if !hosts_tak_terbaca.is_empty() {
             // H-1: baris hosts yang bukan UTF-8 tidak menghalangi penulisan
             // blok, tetapi pengguna harus tahu di mana barisnya.
@@ -4227,6 +4232,30 @@ impl Larasan {
         Ok(())
     }
 
+    /// Menulis ulang blok hosts sekarang, dipakai tombol Try again saat berkas
+    /// hosts sempat dipegang salinan Larasan lain.
+    pub fn tulis_hosts_ulang(&mut self) -> Result<SyncReport> {
+        self.sync_sites()
+    }
+
+    /// Membuang atribut hanya-baca pada berkas hosts lalu menulis ulang blok.
+    /// Hanya berjalan kalau pengguna menekan tombolnya: ini perubahan pada
+    /// berkas sistem milik pengguna.
+    pub fn bersihkan_hanya_baca_hosts(&mut self) -> Result<String> {
+        if !self.hosts_path.is_file() {
+            return Err(Error::config(format!(
+                "the hosts file {} does not exist, so it has no read-only attribute to clear",
+                self.hosts_path.display()
+            )));
+        }
+        crate::hosts::bersihkan_hanya_baca(&self.hosts_path)?;
+        self.sync_sites()?;
+        Ok(format!(
+            "The read-only attribute on {} was cleared and the hosts file was written.",
+            self.hosts_path.display()
+        ))
+    }
+
     /// Ukuran data lama yang akan dipindah, supaya pengguna bisa diberi tahu
     /// berapa besar yang akan disalin sebelum memilih folder.
     pub fn ukuran_data_lama(&self) -> u64 {
@@ -6185,8 +6214,8 @@ mod tests {
         let lama = dir.path().join("hosts-uji");
         let isi = std::fs::read_to_string(&lama).expect("berkas hosts lama");
         assert!(
-            isi.contains(crate::hosts::BEGIN),
-            "prasyarat: blok Larasan ada di berkas hosts lama, isinya: {isi:?}"
+            isi.contains("# >>> larasan ("),
+            "prasyarat: blok Larasan beridentitas ada di berkas hosts lama, isinya: {isi:?}"
         );
 
         let baru = dir.path().join("hosts-baru");
@@ -6248,7 +6277,7 @@ mod tests {
         engine.sync_sites().expect("sync");
         let lama = dir.path().join("hosts-uji");
         let isi = std::fs::read_to_string(&lama).expect("berkas hosts lama");
-        assert!(isi.contains(crate::hosts::BEGIN), "prasyarat: {isi:?}");
+        assert!(isi.contains("# >>> larasan ("), "prasyarat: {isi:?}");
 
         // Folder vhost dibuat sebagai berkas biasa, supaya penulisan vhost
         // gagal dan sync_sites tidak pernah menulis berkas hosts baru.
@@ -6266,7 +6295,7 @@ mod tests {
 
         let isi = std::fs::read_to_string(&lama).expect("berkas hosts lama");
         assert!(
-            isi.contains(crate::hosts::BEGIN),
+            isi.contains("# >>> larasan ("),
             "blok lama tidak boleh hilang kalau penggantinya belum ditulis: {isi:?}"
         );
     }
@@ -9648,6 +9677,46 @@ mod tes_penunjuk_folder {
             .migrasi_gagal()
             .expect("penunjuk yang menunjuk folder hilang harus tampil di layar");
         assert!(pesan.contains("not found"), "{pesan}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn d2_tombol_bersihkan_hanya_baca_mengubah_atribut_lalu_menulis_hosts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("blog")).expect("mkdir");
+        let hosts = engine
+            .layout()
+            .data()
+            .parent()
+            .map(|_| ())
+            .map(|_| dir.path().join("hosts-uji"));
+        let hosts = hosts.expect("jalur hosts");
+        std::fs::write(&hosts, "127.0.0.1\tlocalhost\n").expect("hosts");
+        let mut perms = std::fs::metadata(&hosts).expect("meta").permissions();
+        perms.set_mode(0o444);
+        std::fs::set_permissions(&hosts, perms).expect("hanya-baca");
+        // Atribut sebelum: hanya-baca.
+        assert!(
+            crate::hosts::hanya_baca(&hosts),
+            "prasyarat: berkas hanya-baca"
+        );
+
+        let pesan = engine
+            .bersihkan_hanya_baca_hosts()
+            .expect("bersihkan dan tulis hosts");
+        assert!(pesan.contains("read-only attribute"), "{pesan}");
+        assert!(pesan.contains("was written"), "{pesan}");
+
+        // Atribut sesudah: tidak lagi hanya-baca, dan blok Larasan tertulis.
+        assert!(
+            !crate::hosts::hanya_baca(&hosts),
+            "atribut hanya-baca harus hilang"
+        );
+        let isi = std::fs::read_to_string(&hosts).expect("isi hosts");
+        assert!(isi.contains("blog.test"), "{isi}");
+        assert!(isi.contains("# >>> larasan ("), "{isi}");
     }
 
     #[test]

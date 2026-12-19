@@ -165,7 +165,7 @@ fn exe_kita() -> String {
 /// diganti nama (`mylarasan.exe`) tetap Larasan dan tetap harus menolak
 /// instance kedua pada folder data yang sama; sebaliknya PID yang sudah dipakai
 /// ulang proses lain tidak boleh memblokir aplikasi selamanya.
-fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
+pub(crate) fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
     if !crate::platform::pid_alive(pid) {
         return false;
     }
@@ -188,7 +188,7 @@ fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
 
 /// Perbandingan jalur exe. Windows tidak membedakan huruf besar-kecil dan
 /// menerima dua pemisah, jadi keduanya dinormalkan dulu.
-fn sama_exe(kiri: &Path, kanan: &Path) -> bool {
+pub(crate) fn sama_exe(kiri: &Path, kanan: &Path) -> bool {
     let normal = |path: &Path| {
         let mut teks = path.to_string_lossy().replace('\\', "/");
         // Windows bisa memberi jalur berawalan `\\?\` (verbatim) dari

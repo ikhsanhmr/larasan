@@ -9,12 +9,92 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 
+/// Penanda blok versi lama, dipakai semua salinan Larasan. Masih dikenali
+/// supaya blok lama digantikan blok baru milik salinan ini.
 pub const BEGIN: &str = "# >>> larasan: blok otomatis, jangan diedit manual >>>";
 pub const END: &str = "# <<< larasan: akhir blok otomatis <<<";
 
+/// Identitas satu salinan Larasan: sidik jari folder datanya. Dua salinan
+/// dengan folder data berbeda mendapat penanda berbeda, jadi bloknya bisa
+/// hidup berdampingan di satu berkas hosts, bukan saling menghapus.
+pub fn identitas(folder_data: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let teks = folder_data
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_lowercase();
+    let sidik = Sha256::digest(teks.as_bytes());
+    sidik
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn begin_penanda(id: &str) -> String {
+    if id == "lama" {
+        // Format lama, dipakai pratinjau dan berkas yang sudah ada sebelum
+        // penanda beridentitas. Identitas asli selalu 8 digit heksadesimal,
+        // jadi "lama" tidak pernah bentrok dengan salinan sungguhan.
+        return BEGIN.to_string();
+    }
+    format!("# >>> larasan ({id}): blok otomatis, jangan diedit manual >>>")
+}
+
+pub fn end_penanda(id: &str) -> String {
+    if id == "lama" {
+        return END.to_string();
+    }
+    format!("# <<< larasan ({id}): akhir blok otomatis <<<")
+}
+
+/// Penanda awal blok Larasan: `Some(None)` untuk penanda lama tanpa identitas,
+/// `Some(Some(id))` untuk blok milik salinan tertentu, `None` kalau bukan
+/// penanda Larasan.
+fn penanda_awal(baris: &str) -> Option<Option<String>> {
+    let bersih = baris.trim_end_matches('\r').trim();
+    if bersih == BEGIN {
+        return Some(None);
+    }
+    let isi = bersih.strip_prefix("# >>> larasan (")?;
+    let (id, sisa) = isi.split_once(')')?;
+    if sisa.starts_with(':') && bersih.ends_with(">>>") {
+        Some(Some(id.to_string()))
+    } else {
+        None
+    }
+}
+
+fn penanda_akhir(baris: &str) -> Option<Option<String>> {
+    let bersih = baris.trim_end_matches('\r').trim();
+    if bersih == END {
+        return Some(None);
+    }
+    let isi = bersih.strip_prefix("# <<< larasan (")?;
+    let (id, sisa) = isi.split_once(')')?;
+    if sisa.starts_with(':') && bersih.ends_with("<<<") {
+        Some(Some(id.to_string()))
+    } else {
+        None
+    }
+}
+
+/// Apakah blok ini milik salinan `id`. Penanda lama tanpa identitas dianggap
+/// milik salinan ini: hanya satu salinan yang bisa menulisnya.
+fn milik(id: &str, penanda: &Option<String>) -> bool {
+    match penanda {
+        None => true,
+        Some(punya) => punya == id,
+    }
+}
+
 pub fn render_block(entries: &[(String, String)]) -> String {
+    render_block_id(entries, "lama")
+}
+
+pub fn render_block_id(entries: &[(String, String)], id: &str) -> String {
     let mut out = String::new();
-    out.push_str(BEGIN);
+    out.push_str(&begin_penanda(id));
     out.push('\n');
     for (ip, host) in entries {
         out.push_str(ip);
@@ -22,41 +102,43 @@ pub fn render_block(entries: &[(String, String)]) -> String {
         out.push_str(host);
         out.push('\n');
     }
-    out.push_str(END);
+    out.push_str(&end_penanda(id));
     out.push('\n');
     out
 }
 
-fn is_marker(line: &str, marker: &str) -> bool {
-    line.trim_end_matches('\r').trim() == marker
-}
-
-/// Membuang blok terkelola dari daftar baris. Blok yang tidak punya END hanya
-/// kehilangan baris BEGIN-nya: tanpa END tidak ada cara membedakan baris
-/// Larasan dari baris pengguna, jadi baris pengguna tidak boleh ikut hilang.
-fn strip_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+/// Membuang blok terkelola milik salinan `id` saja. Blok milik salinan
+/// Larasan lain dibiarkan utuh: itu cara dua salinan hidup berdampingan.
+fn strip_lines_id<'a>(lines: &[&'a str], id: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut index = 0;
     while index < lines.len() {
-        if is_marker(lines[index], BEGIN) {
-            let mut akhir = None;
-            for (offset, line) in lines.iter().enumerate().skip(index + 1) {
-                if is_marker(line, END) {
-                    akhir = Some(offset);
-                    break;
+        match penanda_awal(lines[index]) {
+            Some(penanda) if milik(id, &penanda) => {
+                let mut akhir = None;
+                for (offset, line) in lines.iter().enumerate().skip(index + 1) {
+                    if let Some(penutup) = penanda_akhir(line) {
+                        if milik(id, &penutup) {
+                            akhir = Some(offset);
+                            break;
+                        }
+                    }
+                    if let Some(awal) = penanda_awal(line) {
+                        if milik(id, &awal) {
+                            break;
+                        }
+                    }
                 }
-                if is_marker(line, BEGIN) {
-                    break;
+                match akhir {
+                    Some(akhir) => index = akhir + 1,
+                    None => index += 1,
                 }
             }
-            match akhir {
-                Some(akhir) => index = akhir + 1,
-                None => index += 1,
+            _ => {
+                out.push(lines[index]);
+                index += 1;
             }
-            continue;
         }
-        out.push(lines[index]);
-        index += 1;
     }
     out
 }
@@ -64,12 +146,16 @@ fn strip_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 /// Mengganti blok lama dengan blok baru, atau menambahkannya di akhir file.
 /// Kalau `entries` kosong, blok dihapus seluruhnya.
 pub fn apply_block(text: &str, entries: &[(String, String)]) -> String {
+    apply_block_id(text, entries, "lama")
+}
+
+pub fn apply_block_id(text: &str, entries: &[(String, String)], id: &str) -> String {
     let separator = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mentah: Vec<&str> = text
         .lines()
         .map(|line| line.trim_end_matches('\r'))
         .collect();
-    let mut lines: Vec<String> = strip_lines(&mentah)
+    let mut lines: Vec<String> = strip_lines_id(&mentah, id)
         .into_iter()
         .map(|line| line.to_string())
         .collect();
@@ -82,7 +168,7 @@ pub fn apply_block(text: &str, entries: &[(String, String)]) -> String {
         return joined;
     }
 
-    let block = render_block(entries);
+    let block = render_block_id(entries, id);
     while lines
         .last()
         .map(|item| item.trim().is_empty())
@@ -102,8 +188,12 @@ pub fn apply_block(text: &str, entries: &[(String, String)]) -> String {
 
 /// Membuang blok terkelola, menyisakan baris pengguna apa adanya.
 pub fn strip_block(text: &str) -> String {
+    strip_block_id(text, "lama")
+}
+
+pub fn strip_block_id(text: &str, id: &str) -> String {
     let mentah: Vec<&str> = text.lines().collect();
-    let lines = strip_lines(&mentah);
+    let lines = strip_lines_id(&mentah, id);
     let mut joined = lines.join("\n");
     if !joined.is_empty() {
         joined.push('\n');
@@ -124,7 +214,9 @@ pub fn conflicting_lines(text: &str, entries: &[(String, String)]) -> Vec<String
         .map(|(_, host)| host.to_ascii_lowercase())
         .collect();
     let mentah: Vec<&str> = text.lines().collect();
-    let sisa = strip_lines(&mentah);
+    // Semua blok Larasan dibuang, bukan hanya milik salinan ini: entri salinan
+    // lain bukan baris pengguna, jadi tidak boleh dilaporkan sebagai konflik.
+    let sisa = strip_semua_blok(&mentah);
     let mut temuan = Vec::new();
     for baris in sisa {
         let bersih = baris.trim();
@@ -151,17 +243,53 @@ pub fn conflicting_lines(text: &str, entries: &[(String, String)]) -> Vec<String
     temuan
 }
 
-/// Membaca pasangan ip/host dari blok terkelola.
+/// Membuang semua blok Larasan, milik salinan mana pun.
+fn strip_semua_blok<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if penanda_awal(lines[index]).is_some() {
+            let mut akhir = None;
+            for (offset, line) in lines.iter().enumerate().skip(index + 1) {
+                if penanda_akhir(line).is_some() {
+                    akhir = Some(offset);
+                    break;
+                }
+                if penanda_awal(line).is_some() {
+                    break;
+                }
+            }
+            match akhir {
+                Some(akhir) => index = akhir + 1,
+                None => index += 1,
+            }
+            continue;
+        }
+        out.push(lines[index]);
+        index += 1;
+    }
+    out
+}
+
+/// Membaca pasangan ip/host dari blok terkelola milik salinan `id` (atau blok
+/// lama tanpa identitas).
 pub fn parse_block(text: &str) -> Vec<(String, String)> {
+    parse_block_id(text, "lama")
+}
+
+pub fn parse_block_id(text: &str, id: &str) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     let mut inside = false;
     for line in text.lines() {
-        if is_marker(line, BEGIN) {
-            inside = true;
+        if let Some(penanda) = penanda_awal(line) {
+            inside = milik(id, &penanda);
             continue;
         }
-        if inside && is_marker(line, END) {
-            break;
+        if let Some(penanda) = penanda_akhir(line) {
+            if inside && milik(id, &penanda) {
+                break;
+            }
+            continue;
         }
         if !inside {
             continue;
@@ -176,6 +304,103 @@ pub fn parse_block(text: &str) -> Vec<(String, String)> {
         }
     }
     entries
+}
+
+/// Kunci berkas hosts yang berlaku lintas salinan Larasan.
+///
+/// Kunci satu instance hanya melindungi satu folder data. Dua salinan dengan
+/// folder data berbeda tetap menulis berkas hosts yang sama, jadi keduanya
+/// harus saling mengunci di sini. Kunci ini menyimpan PID, jalur exe, dan
+/// folder data pemegangnya, supaya pesannya bisa menyebut salinan mana yang
+/// harus ditutup.
+#[derive(Debug)]
+pub struct KunciHosts {
+    path: PathBuf,
+    pid: u32,
+}
+
+pub fn kunci_path(hosts: &Path) -> PathBuf {
+    hosts.with_file_name(".larasan-hosts.lock")
+}
+
+fn baca_kunci(path: &Path) -> (u32, Option<PathBuf>, Option<PathBuf>) {
+    let Ok(teks) = std::fs::read_to_string(path) else {
+        return (0, None, None);
+    };
+    let mut baris = teks.lines().map(str::trim);
+    let pid = baris
+        .next()
+        .and_then(|nilai| nilai.parse::<u32>().ok())
+        .unwrap_or(0);
+    let exe = baris
+        .next()
+        .filter(|nilai| !nilai.is_empty())
+        .map(PathBuf::from);
+    let data = baris
+        .next()
+        .filter(|nilai| !nilai.is_empty())
+        .map(PathBuf::from);
+    (pid, exe, data)
+}
+
+/// Mengambil kunci hosts. Kalau salinan Larasan lain memegangnya, hasilnya
+/// galat yang menyebut exe dan folder data pemegangnya, bukan kegagalan diam.
+pub fn ambil_kunci(hosts: &Path, data: &Path) -> Result<KunciHosts> {
+    let path = kunci_path(hosts);
+    let pid = std::process::id();
+    for _ in 0..3 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                writeln!(file, "{pid}").map_err(|err| Error::io(&path, err))?;
+                writeln!(file, "{}", exe_kita()).map_err(|err| Error::io(&path, err))?;
+                writeln!(file, "{}", data.display()).map_err(|err| Error::io(&path, err))?;
+                file.sync_all().map_err(|err| Error::io(&path, err))?;
+                return Ok(KunciHosts { path, pid });
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                let (lain_pid, lain_exe, lain_data) = baca_kunci(&path);
+                if lain_pid != pid && crate::instance::pemegang_sah(lain_pid, lain_exe.as_deref()) {
+                    return Err(Error::config(format!(
+                        "the hosts file {} is being written by another Larasan copy (exe {}, data folder {}). Close that copy and try again",
+                        hosts.display(),
+                        lain_exe
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "unknown".to_string()),
+                        lain_data
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "unknown".to_string())
+                    )));
+                }
+                // Kunci sisa dari salinan yang sudah mati.
+                let _ = std::fs::remove_file(&path);
+            }
+            Err(err) => return Err(Error::io(&path, err)),
+        }
+    }
+    Err(Error::config(format!(
+        "the hosts file {} is being written by another Larasan copy. Try again in a moment",
+        hosts.display()
+    )))
+}
+
+fn exe_kita() -> String {
+    std::env::current_exe()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+impl Drop for KunciHosts {
+    fn drop(&mut self) {
+        // Hanya hapus kalau isinya masih milik kita.
+        if baca_kunci(&self.path).0 == self.pid {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 pub fn backup_path(path: &Path) -> PathBuf {
@@ -196,7 +421,7 @@ pub fn backup_path(path: &Path) -> PathBuf {
 /// di luar blok terkelola ditulis kembali byte-per-byte, jadi encoding dan
 /// akhir baris berkas pengguna tidak pernah berubah.
 pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
-    sync_file_terperinci(path, entries).map(|(berubah, _)| berubah)
+    sync_file_terperinci(path, entries, "lama").map(|(berubah, _)| berubah)
 }
 
 /// Seperti `sync_file`, tetapi juga mengembalikan nomor baris hosts yang tidak
@@ -204,6 +429,7 @@ pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
 pub fn sync_file_terperinci(
     path: &Path,
     entries: &[(String, String)],
+    id: &str,
 ) -> Result<(bool, Vec<usize>)> {
     let original: Vec<u8> = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -212,7 +438,7 @@ pub fn sync_file_terperinci(
     };
 
     let tak_terbaca = baris_tak_terbaca(&original);
-    let updated = apply_block_bytes(&original, entries);
+    let updated = apply_block_bytes(&original, entries, id);
     if updated == original {
         return Ok((false, tak_terbaca));
     }
@@ -243,21 +469,34 @@ fn baris_kosong(baris: &[u8]) -> bool {
     isi.iter().all(|b| *b == b' ' || *b == b'\t' || *b == b'\r')
 }
 
-fn penanda_cocok(baris: &[u8], penanda: &str) -> bool {
-    // Penanda ditulis Larasan sendiri dan seluruhnya ASCII; perbandingan
-    // dilakukan tanpa mengubah byte lain di berkas.
+/// Penanda ditulis Larasan sendiri dan seluruhnya ASCII, jadi barisnya dibaca
+/// sebagai teks lossy tanpa mengubah byte lain di berkas.
+fn teks_baris(baris: &[u8]) -> String {
     let tanpa_akhir = baris
         .strip_suffix(b"\n")
         .unwrap_or(baris)
         .strip_suffix(b"\r")
         .unwrap_or_else(|| baris.strip_suffix(b"\n").unwrap_or(baris));
-    let teks = String::from_utf8_lossy(tanpa_akhir);
-    teks.trim() == penanda
+    String::from_utf8_lossy(tanpa_akhir).trim().to_string()
 }
 
-fn render_block_bytes(entries: &[(String, String)], nl: &[u8]) -> Vec<u8> {
+fn awal_milik(baris: &[u8], id: &str) -> bool {
+    match penanda_awal(&teks_baris(baris)) {
+        Some(penanda) => milik(id, &penanda),
+        None => false,
+    }
+}
+
+fn akhir_milik(baris: &[u8], id: &str) -> bool {
+    match penanda_akhir(&teks_baris(baris)) {
+        Some(penanda) => milik(id, &penanda),
+        None => false,
+    }
+}
+
+fn render_block_bytes(entries: &[(String, String)], nl: &[u8], id: &str) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
-    out.extend_from_slice(BEGIN.as_bytes());
+    out.extend_from_slice(begin_penanda(id).as_bytes());
     out.extend_from_slice(nl);
     for (ip, host) in entries {
         out.extend_from_slice(ip.as_bytes());
@@ -265,14 +504,14 @@ fn render_block_bytes(entries: &[(String, String)], nl: &[u8]) -> Vec<u8> {
         out.extend_from_slice(host.as_bytes());
         out.extend_from_slice(nl);
     }
-    out.extend_from_slice(END.as_bytes());
+    out.extend_from_slice(end_penanda(id).as_bytes());
     out.extend_from_slice(nl);
     out
 }
 
 /// Versi byte dari `apply_block`: hanya baris di antara penanda yang diganti,
 /// semua byte lain dipertahankan apa adanya.
-pub fn apply_block_bytes(original: &[u8], entries: &[(String, String)]) -> Vec<u8> {
+pub fn apply_block_bytes(original: &[u8], entries: &[(String, String)], id: &str) -> Vec<u8> {
     let crlf = original.windows(2).any(|jendela| jendela == b"\r\n");
     let nl: &[u8] = if crlf { b"\r\n" } else { b"\n" };
     // Pisahkan baris tanpa kehilangan satu byte pun (akhir baris ikut disimpan).
@@ -291,14 +530,14 @@ pub fn apply_block_bytes(original: &[u8], entries: &[(String, String)]) -> Vec<u
     let mut sisa: Vec<&[u8]> = Vec::new();
     let mut index = 0usize;
     while index < lines.len() {
-        if penanda_cocok(lines[index], BEGIN) {
+        if awal_milik(lines[index], id) {
             let mut akhir = None;
             for (offset, baris) in lines.iter().enumerate().skip(index + 1) {
-                if penanda_cocok(baris, END) {
+                if akhir_milik(baris, id) {
                     akhir = Some(offset);
                     break;
                 }
-                if penanda_cocok(baris, BEGIN) {
+                if awal_milik(baris, id) {
                     break;
                 }
             }
@@ -350,7 +589,7 @@ pub fn apply_block_bytes(original: &[u8], entries: &[(String, String)]) -> Vec<u
         }
         out.extend_from_slice(nl);
     }
-    out.extend_from_slice(&render_block_bytes(entries, nl));
+    out.extend_from_slice(&render_block_bytes(entries, nl, id));
     out
 }
 
@@ -695,7 +934,7 @@ mod tes_h1_ht1 {
         asli.extend_from_slice(b"127.0.0.1\tlocalhost\r\n");
         let (_dir, path) = temp_hosts(&asli);
 
-        let (berubah, tak_terbaca) = sync_file_terperinci(&path, &entri()).expect("sync");
+        let (berubah, tak_terbaca) = sync_file_terperinci(&path, &entri(), "uji").expect("sync");
         assert!(berubah, "blok Larasan harus ditulis");
         assert_eq!(tak_terbaca, vec![1], "baris 1 bukan UTF-8 sah");
 
@@ -719,9 +958,9 @@ mod tes_h1_ht1 {
         // Blok Larasan tertulis, dan hanya satu blok.
         let teks = String::from_utf8_lossy(&baru);
         assert!(teks.contains("127.0.0.1\tsitus-a.test"), "{teks}");
-        assert_eq!(teks.matches(BEGIN).count(), 1, "{teks}");
+        assert_eq!(teks.matches("# >>> larasan (").count(), 1, "{teks}");
         // Sync kedua: tidak ada perubahan, tidak menulis.
-        let (berubah_lagi, _) = sync_file_terperinci(&path, &entri()).expect("sync kedua");
+        let (berubah_lagi, _) = sync_file_terperinci(&path, &entri(), "uji").expect("sync kedua");
         assert!(!berubah_lagi);
     }
 
@@ -780,5 +1019,155 @@ mod tes_h1_ht1 {
             matches!(err, Error::Io { .. }),
             "bukan galat hak akses: {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tes_d2 {
+    use super::*;
+
+    fn entri(host: &str) -> Vec<(String, String)> {
+        vec![("127.0.0.1".to_string(), host.to_string())]
+    }
+
+    #[test]
+    fn d2_penanda_berbeda_per_folder_data_dan_stabil() {
+        let a = identitas(Path::new("C:/larasan-a/data"));
+        let b = identitas(Path::new("D:/larasan-b/data"));
+        assert_eq!(a.len(), 8, "identitas berupa 8 digit heksadesimal: {a}");
+        assert_ne!(
+            a, b,
+            "dua folder data berbeda harus menghasilkan penanda berbeda"
+        );
+        assert_eq!(
+            a,
+            identitas(Path::new("C:/larasan-a/data")),
+            "folder data yang sama harus selalu menghasilkan penanda yang sama"
+        );
+        // Pemisah Windows dan Unix untuk folder yang sama tidak mengubah sidik.
+        assert_eq!(a, identitas(Path::new("C:\\larasan-a\\data")));
+    }
+
+    #[test]
+    fn d2_dua_salinan_punya_blok_sendiri_di_satu_berkas() {
+        let a = identitas(Path::new("C:/salinan-a/data"));
+        let b = identitas(Path::new("D:/salinan-b/data"));
+        let satu = apply_block_bytes(b"127.0.0.1\tlocalhost\n", &entri("situs-a.test"), &a);
+        let dua = apply_block_bytes(&satu, &entri("situs-b.test"), &b);
+        let teks = String::from_utf8_lossy(&dua).to_string();
+        assert!(teks.contains(&begin_penanda(&a)), "{teks}");
+        assert!(teks.contains(&begin_penanda(&b)), "{teks}");
+        assert!(
+            teks.contains("situs-a.test") && teks.contains("situs-b.test"),
+            "{teks}"
+        );
+        assert_eq!(teks.matches("# >>> larasan (").count(), 2, "{teks}");
+
+        // Salinan A menulis ulang bloknya: blok B dan entrinya tetap utuh.
+        let tiga = apply_block_bytes(&dua, &entri("situs-a2.test"), &a);
+        let teks = String::from_utf8_lossy(&tiga).to_string();
+        assert!(
+            teks.contains(&begin_penanda(&b)),
+            "blok B tidak boleh hilang: {teks}"
+        );
+        assert!(teks.contains("situs-b.test"), "{teks}");
+        assert!(teks.contains("situs-a2.test"), "{teks}");
+        assert!(
+            !teks.contains("situs-a.test"),
+            "blok A diganti, bukan digandakan: {teks}"
+        );
+
+        // Entri salinan lain bukan konflik pengguna.
+        assert!(
+            conflicting_lines(&teks, &entri("situs-b.test")).is_empty(),
+            "{teks}"
+        );
+        // parse_block hanya membaca blok milik id yang diminta.
+        assert_eq!(parse_block_id(&teks, &a).len(), 1);
+        assert_eq!(parse_block_id(&teks, &b).len(), 1);
+    }
+
+    /// Proses anak yang memegang kunci hosts beberapa detik. Dijalankan hanya
+    /// oleh tes di bawah, lewat exe tes ini sendiri dengan `--ignored --exact`,
+    /// supaya tidak bergantung pada perintah luar yang berbeda per sistem.
+    #[test]
+    #[ignore]
+    fn proses_penahan() {
+        let hosts = std::path::PathBuf::from(
+            std::env::var("LARASAN_HOSTS_UJI").expect("LARASAN_HOSTS_UJI"),
+        );
+        let data =
+            std::path::PathBuf::from(std::env::var("LARASAN_DATA_UJI").expect("LARASAN_DATA_UJI"));
+        let kunci = ambil_kunci(&hosts, &data).expect("kunci anak");
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        drop(kunci);
+    }
+
+    #[test]
+    fn d2_salinan_lain_yang_memegang_hosts_menolak_dengan_pesan_jelas() {
+        let dir = crate::testutil::tempdir_aman();
+        let hosts = dir.path().join("hosts");
+        std::fs::write(&hosts, "127.0.0.1\tlocalhost\n").expect("hosts awal");
+        let data_anak = dir.path().join("data-anak");
+        let data_ibu = dir.path().join("data-ibu");
+
+        let mut anak = std::process::Command::new(std::env::current_exe().expect("exe tes"))
+            .args([
+                "--ignored",
+                "--exact",
+                "hosts::tes_d2::proses_penahan",
+                "--nocapture",
+            ])
+            .env("LARASAN_HOSTS_UJI", &hosts)
+            .env("LARASAN_DATA_UJI", &data_anak)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("jalankan proses penahan");
+
+        // Tunggu sampai kunci benar-benar dipegang anak.
+        let kunci = kunci_path(&hosts);
+        for _ in 0..100 {
+            if kunci.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(kunci.exists(), "proses anak harus memegang kunci hosts");
+
+        let err = ambil_kunci(&hosts, &data_ibu).expect_err("salinan lain harus ditolak");
+        let pesan = err.to_string();
+        assert!(pesan.contains("another Larasan copy"), "{pesan}");
+        assert!(
+            pesan.contains("data-anak"),
+            "folder data pemegang harus disebut: {pesan}"
+        );
+        assert!(
+            pesan.to_lowercase().contains("larasan"),
+            "jalur exe pemegang harus disebut: {pesan}"
+        );
+
+        // Sesudah pemegang selesai, kunci bisa diambil tanpa menghapus apa pun.
+        let _ = anak.wait();
+        let kunci =
+            ambil_kunci(&hosts, &data_ibu).expect("kunci bisa diambil sesudah pemegang selesai");
+        drop(kunci);
+        assert!(!kunci_path(&hosts).exists(), "kunci dihapus saat dilepas");
+    }
+
+    #[test]
+    fn d2_kunci_sisa_dari_pemegang_mati_dipakai_ulang() {
+        let dir = crate::testutil::tempdir_aman();
+        let hosts = dir.path().join("hosts");
+        let kunci = kunci_path(&hosts);
+        // Kunci sisa: PID yang tidak dipakai proses hidup.
+        let mut calon = std::process::id().saturating_add(100_000);
+        while crate::platform::pid_alive(calon) {
+            calon += 1;
+        }
+        std::fs::write(&kunci, format!("{calon}\n/tidak/ada/larasan.exe\n")).expect("kunci sisa");
+        let pegangan = ambil_kunci(&hosts, dir.path()).expect("kunci sisa tidak boleh memblokir");
+        assert!(kunci.exists(), "kunci baru harus tertulis");
+        drop(pegangan);
     }
 }

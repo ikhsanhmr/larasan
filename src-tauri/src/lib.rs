@@ -166,6 +166,8 @@ pub fn run() -> Result<(), String> {
             commands::autostart,
             commands::set_autostart,
             commands::open_sqlsan,
+            commands::tulis_hosts_ulang,
+            commands::bersihkan_hanya_baca_hosts,
             commands::ukuran_data_lama,
             commands::pilih_folder_data,
             commands::pilih_folder_proyek,

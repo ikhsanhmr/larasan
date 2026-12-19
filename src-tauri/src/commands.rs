@@ -544,6 +544,18 @@ pub async fn stop_profile(
 /// belum aktif selama beberapa PHP-FPM belum bisa berjalan berdampingan,
 /// ditolak dengan pesan yang menyebut versinya.
 #[tauri::command]
+pub async fn tulis_hosts_ulang(
+    state: State<'_, AppState>,
+) -> Result<larasan_core::engine::SyncReport, String> {
+    state.with(|core| core.tulis_hosts_ulang().map_err(error_text))
+}
+
+#[tauri::command]
+pub async fn bersihkan_hanya_baca_hosts(state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.bersihkan_hanya_baca_hosts().map_err(error_text))
+}
+
+#[tauri::command]
 pub async fn ukuran_data_lama(state: State<'_, AppState>) -> Result<u64, String> {
     state.with(|core| Ok(core.ukuran_data_lama()))
 }

@@ -1394,6 +1394,53 @@ function openSettings(): void {
       box.append(teks, aksi);
       body.appendChild(box);
     }
+    // Berkas hosts: menulis ulang (try again setelah salinan Larasan lain
+    // memegangnya) dan membersihkan atribut hanya-baca. Yang kedua adalah
+    // perubahan pada berkas sistem, jadi hanya berjalan saat tombolnya ditekan.
+    if (snapshot?.hosts_path) {
+      const box = document.createElement("div");
+      box.className = "settings-path";
+      const label = document.createElement("span");
+      label.textContent = `Hosts file: ${snapshot.hosts_path}`;
+      const tulis = document.createElement("button");
+      tulis.className = "link-btn panel-btn";
+      tulis.textContent = "Write hosts now";
+      tulis.title = "Write the Larasan block into the hosts file again";
+      tulis.addEventListener("click", () => {
+        tulis.disabled = true;
+        void (async () => {
+          try {
+            await call("tulis_hosts_ulang");
+            banner("The hosts file was written.", "success");
+            await refresh();
+          } catch (failure) {
+            banner(`The hosts file could not be written: ${String(failure)}`, "error");
+          } finally {
+            tulis.disabled = false;
+          }
+        })();
+      });
+      const atribut = document.createElement("button");
+      atribut.className = "link-btn panel-btn";
+      atribut.textContent = "Clear read-only and write";
+      atribut.title = "Remove the read-only attribute from the hosts file, then write the Larasan block";
+      atribut.addEventListener("click", () => {
+        atribut.disabled = true;
+        void (async () => {
+          try {
+            const pesan = await call<string>("bersihkan_hanya_baca_hosts");
+            banner(pesan, "success");
+            await refresh();
+          } catch (failure) {
+            banner(`The read-only attribute was not cleared: ${String(failure)}`, "error");
+          } finally {
+            atribut.disabled = false;
+          }
+        })();
+      });
+      box.append(label, tulis, atribut);
+      body.appendChild(box);
+    }
     if (snapshot?.www_path) {
       const where = document.createElement("div");
       where.className = "settings-path";

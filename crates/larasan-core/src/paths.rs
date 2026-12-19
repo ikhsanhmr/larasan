@@ -294,22 +294,34 @@ fn documents_pengguna() -> Option<PathBuf> {
     if !output.status.success() {
         return None;
     }
-    let teks = String::from_utf8_lossy(&output.stdout);
+    urai_documents(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Membaca nilai `Personal` dari keluaran `reg query`.
+///
+/// Nilainya `REG_EXPAND_SZ`, jadi bisa masih berisi `%USERPROFILE%`; variabel
+/// diperluas di sini. Nilai kosong, jalur relatif, atau folder yang tidak ada
+/// menghasilkan `None`, supaya pemanggil memakai `%USERPROFILE%\Documents`
+/// dan tidak pernah mendapat jalur aneh seperti "Documents" relatif.
+fn urai_documents(teks: &str) -> Option<PathBuf> {
     for baris in teks.lines() {
         let Some(posisi) = baris.find("REG_") else {
             continue;
         };
-        let nilai = baris[posisi..].split_whitespace().nth(1)?;
-        if nilai.is_empty() {
+        let nilai = baris[posisi..].split_whitespace().nth(1);
+        let Some(nilai) = nilai else {
             continue;
+        };
+        let path = PathBuf::from(perluas_env(nilai));
+        if !path.is_absolute() || !path.is_dir() {
+            return None;
         }
-        return Some(PathBuf::from(perluas_env(nilai)));
+        return Some(path);
     }
     None
 }
 
 /// Mengganti `%VAR%` di nilai registri dengan nilai lingkungannya.
-#[cfg(windows)]
 fn perluas_env(nilai: &str) -> String {
     let mut hasil = String::new();
     let mut sisa = nilai;
@@ -1084,5 +1096,57 @@ mod tests {
         std::fs::write(folder.join("a.bin"), vec![0u8; 1000]).expect("a");
         std::fs::write(folder.join("sub/b.bin"), vec![0u8; 24]).expect("b");
         assert_eq!(ukuran_folder(&folder), 1024);
+    }
+
+    #[test]
+    fn documents_kosong_atau_hilang_jatuh_ke_bawaan() {
+        // Nilai kosong: bukan jalur, jadi None (pemanggil memakai Documents).
+        let kosong = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders\r\n    Personal    REG_EXPAND_SZ    \r\n";
+        assert!(urai_documents(kosong).is_none(), "nilai kosong bukan jalur");
+        // Jalur relatif: ditolak, jangan sampai menghasilkan "Documents" relatif.
+        let relatif = "    Personal    REG_EXPAND_SZ    Documents\r\n";
+        assert!(urai_documents(relatif).is_none(), "jalur relatif ditolak");
+        // Jalur absolut yang foldernya tidak ada: ditolak juga.
+        let dir = crate::testutil::tempdir_aman();
+        let hilang = dir.path().join("tidak-ada");
+        let teks = format!("    Personal    REG_EXPAND_SZ    {}\r\n", hilang.display());
+        assert!(
+            urai_documents(&teks).is_none(),
+            "folder yang tidak ada ditolak"
+        );
+        // Jalur absolut yang ada: dipakai.
+        let teks = format!(
+            "    Personal    REG_EXPAND_SZ    {}\r\n",
+            dir.path().display()
+        );
+        assert_eq!(urai_documents(&teks).as_deref(), Some(dir.path()));
+        // Tidak ada baris Personal sama sekali.
+        assert!(urai_documents("tidak ada apa-apa\r\n").is_none());
+    }
+
+    #[test]
+    fn documents_memperluas_variabel_registri() {
+        let dir = crate::testutil::tempdir_aman();
+        // Variabel yang pasti ada di mesin uji: HOME (Linux) atau USERPROFILE.
+        let (nama, nilai) = if let Ok(home) = std::env::var("HOME") {
+            ("HOME", home)
+        } else {
+            (
+                "USERPROFILE",
+                std::env::var("USERPROFILE").unwrap_or_default(),
+            )
+        };
+        if nilai.is_empty() {
+            return;
+        }
+        let teks = format!("    Personal    REG_EXPAND_SZ    %{nama}%\r\n");
+        assert_eq!(
+            urai_documents(&teks).as_deref(),
+            Some(Path::new(&nilai)),
+            "variabel harus diperluas dulu"
+        );
+        // Variabel yang tidak dikenal dibiarkan apa adanya, bukan dihapus.
+        assert_eq!(perluas_env("%TIDAKADA_VAR%\\x"), "%TIDAKADA_VAR%\\x");
+        let _ = dir;
     }
 }
