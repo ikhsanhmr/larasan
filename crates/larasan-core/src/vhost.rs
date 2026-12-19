@@ -1174,7 +1174,10 @@ mod tests {
         site.tls = true;
         pasang_sertifikat(&layout, "blog");
         let teks = nginx_server(&site, &settings, &layout);
-        assert!(teks.contains("ssl_certificate"), "prasyarat: blok HTTPS ada: {teks}");
+        assert!(
+            teks.contains("ssl_certificate"),
+            "prasyarat: blok HTTPS ada: {teks}"
+        );
         assert_eq!(
             teks.matches("X-Content-Type-Options").count(),
             2,
@@ -1214,7 +1217,10 @@ mod tests {
         site.tls = true;
         pasang_sertifikat(&layout, "blog");
         let teks = apache_vhost(&site, &settings, &layout);
-        assert!(teks.contains("SSLEngine on"), "prasyarat: vhost HTTPS ada: {teks}");
+        assert!(
+            teks.contains("SSLEngine on"),
+            "prasyarat: vhost HTTPS ada: {teks}"
+        );
         assert_eq!(
             teks.matches("AllowOverride All").count(),
             2,
@@ -1270,9 +1276,18 @@ mod tests {
             );
         }
         let (_, changed, _) = write_vhosts(&[], &settings, &layout).expect("sinkronisasi");
-        assert!(changed, "menghapus situs harus dilaporkan sebagai perubahan");
-        assert!(!apache.exists(), "vhost Apache situs yang dihapus harus hilang");
-        assert!(!nginx.exists(), "vhost nginx situs yang dihapus harus hilang");
+        assert!(
+            changed,
+            "menghapus situs harus dilaporkan sebagai perubahan"
+        );
+        assert!(
+            !apache.exists(),
+            "vhost Apache situs yang dihapus harus hilang"
+        );
+        assert!(
+            !nginx.exists(),
+            "vhost nginx situs yang dihapus harus hilang"
+        );
     }
 
     #[test]
