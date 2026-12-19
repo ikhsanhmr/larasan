@@ -257,6 +257,16 @@ impl Larasan {
         // Penunjuk folder yang rusak atau menunjuk folder hilang: jangan
         // memindahkan apa pun ke tempat yang tidak jelas, dan jangan diam-diam
         // memakai lokasi bawaan. Layar kegagalan yang sama dipakai.
+        // Sisa proses dari sesi yang mati mendadak (Apache, PHP, mysqld)
+        // memegang folder di dalam folder aplikasi. Di Windows folder yang
+        // dipegang proses lain tidak bisa dipindah, jadi pembersihan harus
+        // berjalan sebelum migrasi, bukan sesudahnya seperti dulu.
+        let mut manager = ServiceManager::new(layout.clone());
+        let sisa_proses = if layout.penunjuk_gagal().is_some() {
+            Vec::new()
+        } else {
+            manager.cleanup_orphans()
+        };
         let migrasi = if layout.penunjuk_gagal().is_some() {
             Vec::new()
         } else {
@@ -278,12 +288,18 @@ impl Larasan {
         if let Some(laporan) = crate::cleanup::bersihkan_sekali(&layout) {
             state.load_notes.push(laporan.message.clone());
         }
+        // Proses yang dibersihkan sebelum migrasi ikut dilaporkan: pengguna
+        // perlu tahu folder lamanya baru bisa dipindah setelah itu.
+        for item in sisa_proses {
+            state.load_notes.push(format!(
+                "stopped a leftover process before moving your folders: {item}"
+            ));
+        }
         let hosts_path = state
             .settings
             .hosts_path
             .clone()
             .unwrap_or_else(platform::default_hosts_path);
-        let manager = ServiceManager::new(layout.clone());
         let mut engine = Self {
             layout,
             state,

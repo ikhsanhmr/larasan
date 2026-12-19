@@ -724,7 +724,15 @@ impl Layout {
                         .map(|isi| isi.flatten().next().is_some())
                         .unwrap_or(false)
             } else {
+                // Proyek: folder tujuan yang kosong berarti percobaan migrasi
+                // sebelumnya sudah membuatnya tetapi pemindahannya tidak
+                // selesai. Dulu syaratnya hanya "folder tujuan ada", sehingga
+                // percobaan berikutnya selalu menolak dan situs pengguna
+                // tertinggal di folder aplikasi tanpa layar gagal.
                 baru.exists()
+                    && std::fs::read_dir(&baru)
+                        .map(|isi| isi.flatten().next().is_some())
+                        .unwrap_or(false)
             };
             if tujuan_terisi {
                 catatan.push(format!(
@@ -733,6 +741,17 @@ impl Layout {
                     baru.display()
                 ));
                 continue;
+            }
+            // Folder tujuan yang kosong dilepas dulu: rename ke folder yang
+            // sudah ada gagal, dan jalur salin pun tidak bisa mengganti folder
+            // kosong itu. Hanya folder kosong yang dilepas; folder berisi
+            // sudah ditolak di atas.
+            if baru.is_dir()
+                && std::fs::read_dir(&baru)
+                    .map(|isi| isi.flatten().next().is_none())
+                    .unwrap_or(false)
+            {
+                let _ = std::fs::remove_dir(&baru);
             }
             match pindahkan_folder(&lama, &baru) {
                 Ok(()) => {
@@ -925,6 +944,66 @@ mod tests {
         assert!(!root.join("etc/certs").exists());
         // Sekali jalan: pemanggilan kedua tidak melakukan apa pun.
         assert!(layout.migrasi_sekali().is_empty());
+    }
+
+    #[test]
+    fn u1_migrasi_www_dengan_folder_tujuan_kosong_tetap_memindahkan() {
+        // Keadaan yang dilaporkan: ensure() sudah membuat folder tujuan kosong
+        // sesudah percobaan migrasi yang gagal, lalu pengguna menekan Try
+        // again. Dulu syaratnya hanya "folder tujuan ada", jadi percobaan itu
+        // menolak dan situs tertinggal di folder aplikasi.
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        let layout = Layout::with_home(&root, &home, &projects);
+        layout.ensure().expect("ensure");
+        assert!(projects.is_dir(), "ensure membuat folder tujuan kosong");
+        std::fs::create_dir_all(root.join("www/blog")).expect("www");
+        std::fs::write(root.join("www/blog/index.php"), "<?php").expect("index");
+        let catatan = layout.migrasi_sekali();
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.starts_with("moved projects")),
+            "{catatan:?}"
+        );
+        assert!(
+            !catatan.iter().any(|baris| baris.contains("already exists")),
+            "{catatan:?}"
+        );
+        assert!(projects.join("blog/index.php").is_file());
+        assert!(
+            !root.join("www").exists(),
+            "folder lama tidak boleh tertinggal"
+        );
+        // Pemanggilan berikutnya tidak melakukan apa pun: tidak ada folder lama.
+        assert!(layout.migrasi_sekali().is_empty());
+    }
+
+    #[test]
+    fn u1_migrasi_www_tidak_menyentuh_tujuan_yang_sudah_berisi() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("www/lama")).expect("www");
+        std::fs::create_dir_all(&projects).expect("tujuan");
+        std::fs::write(projects.join("milik-pengguna.txt"), "jangan disentuh").expect("isi");
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        assert!(
+            catatan.iter().any(|baris| baris.contains("left in")),
+            "{catatan:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(projects.join("milik-pengguna.txt")).expect("baca"),
+            "jangan disentuh"
+        );
+        assert!(
+            root.join("www/lama").is_dir(),
+            "isi lama tidak boleh dihapus"
+        );
     }
 
     #[test]
