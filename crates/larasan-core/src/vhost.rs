@@ -248,7 +248,7 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     // sama sekali (Apache: AH00526/AH02565) sehingga SEMUA situs ikut mati.
     // Situs yang sertifikatnya hilang turun ke HTTP biasa, dan keadaannya
     // dilaporkan di catatan sinkronisasi.
-    let tls = site.tls && crate::ssl::has_cert(layout, &site.name);
+    let tls = site.tls && crate::ssl::cert_aktif(layout, &site.name);
     if site.paused {
         return format!(
             "# {} dijeda lewat Larasan, virtual host tidak aktif\n",
@@ -318,7 +318,7 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
 pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String {
     // B-19: sama seperti Apache, server block HTTPS yang sertifikatnya hilang
     // membuat nginx menolak menyala. Situsnya turun ke HTTP biasa.
-    let tls = site.tls && crate::ssl::has_cert(layout, &site.name);
+    let tls = site.tls && crate::ssl::cert_aktif(layout, &site.name);
     if site.paused {
         return format!(
             "# {} dijeda lewat Larasan, server block tidak aktif\n",

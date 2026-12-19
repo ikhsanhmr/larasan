@@ -57,6 +57,162 @@ pub fn has_cert(layout: &Layout, name: &str) -> bool {
     pasangan_cocok(&cert_pem, &key_pem).unwrap_or(true)
 }
 
+/// Sertifikat yang bisa dipakai: ada, utuh, dan belum kedaluwarsa.
+///
+/// Sertifikat kedaluwarsa dulu dianggap ada, jadi vhost tetap menyalakan
+/// SSLEngine dan browser menolak koneksinya tanpa penjelasan dari Larasan.
+/// Sekarang sertifikat seperti itu tidak dipakai untuk HTTPS; situsnya turun ke
+/// HTTP dan pengguna diberi tahu tanggal kedaluwarsanya.
+pub fn cert_aktif(layout: &Layout, name: &str) -> bool {
+    if !has_cert(layout, name) {
+        return false;
+    }
+    match cert_expiry(layout, name) {
+        Some(kedaluwarsa) => kedaluwarsa > detik_sekarang(),
+        // Tanggalnya tidak terbaca: berkas sah dengan format yang tidak dikenal
+        // tidak boleh dianggap kedaluwarsa.
+        None => true,
+    }
+}
+
+/// Apakah sertifikat situs ada tetapi sudah lewat tanggal kedaluwarsanya.
+pub fn cert_kedaluwarsa(layout: &Layout, name: &str) -> bool {
+    if !has_cert(layout, name) {
+        return false;
+    }
+    matches!(cert_expiry(layout, name), Some(kedaluwarsa) if kedaluwarsa <= detik_sekarang())
+}
+
+/// Tanggal kedaluwarsa sertifikat situs, sebagai `YYYY-MM-DD` UTC.
+pub fn cert_expiry_date(layout: &Layout, name: &str) -> Option<String> {
+    let detik = cert_expiry(layout, name)?;
+    let hari = detik.div_euclid(86_400);
+    let (tahun, bulan, tanggal) = civil_dari_hari(hari);
+    Some(format!("{tahun:04}-{bulan:02}-{tanggal:02}"))
+}
+
+/// Detik Unix kedaluwarsa sertifikat (`notAfter`), atau `None` kalau tidak
+/// terbaca.
+pub fn cert_expiry(layout: &Layout, name: &str) -> Option<i64> {
+    let (cert, _) = cert_paths_checked(layout, name).ok()?;
+    let teks = std::fs::read_to_string(cert).ok()?;
+    let der = der_pem(&teks, "CERTIFICATE")?;
+    expiry_dari_der(&der)
+}
+
+fn detik_sekarang() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|delta| delta.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Satu elemen DER: isi dan sisa data sesudahnya.
+fn tlv(data: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    if data.first().copied()? != tag {
+        return None;
+    }
+    let pertama = *data.get(1)? as usize;
+    let (panjang, awal) = if pertama < 0x80 {
+        (pertama, 2)
+    } else {
+        let jumlah = pertama & 0x7f;
+        if jumlah == 0 || jumlah > 4 {
+            return None;
+        }
+        let mut nilai = 0usize;
+        for i in 0..jumlah {
+            nilai = (nilai << 8) | *data.get(2 + i)? as usize;
+        }
+        (nilai, 2 + jumlah)
+    };
+    let akhir = awal.checked_add(panjang)?;
+    if akhir > data.len() {
+        return None;
+    }
+    Some((&data[awal..akhir], &data[akhir..]))
+}
+
+/// `notAfter` dari DER sebuah sertifikat X.509.
+///
+/// Yang dibaca hanya jalan menuju medan `validity`: Certificate, TBSCertificate,
+/// version (opsional), serialNumber, signature, issuer, lalu validity. Tidak
+/// ada pustaka kriptografi di proyek ini, dan untuk tanggal tidak perlu tanda
+/// tangan diperiksa.
+fn expiry_dari_der(der: &[u8]) -> Option<i64> {
+    let (cert, _) = tlv(der, 0x30)?;
+    let (tbs, _) = tlv(cert, 0x30)?;
+    let mut sisa = tbs;
+    if let Some((_, setelah_versi)) = tlv(sisa, 0xa0) {
+        sisa = setelah_versi;
+    }
+    let (_, setelah_seri) = tlv(sisa, 0x02)?;
+    let (_, setelah_alg) = tlv(setelah_seri, 0x30)?;
+    let (_, setelah_issuer) = tlv(setelah_alg, 0x30)?;
+    let (validity, _) = tlv(setelah_issuer, 0x30)?;
+    let (_, setelah_mulai) = waktu(validity)?;
+    let (kedaluwarsa, _) = waktu(setelah_mulai)?;
+    Some(kedaluwarsa)
+}
+
+/// Satu medan `Time` (UTCTime atau GeneralizedTime) menjadi detik Unix.
+fn waktu(data: &[u8]) -> Option<(i64, &[u8])> {
+    let (isi, sisa) = match data.first().copied()? {
+        0x17 => tlv(data, 0x17)?,
+        0x18 => tlv(data, 0x18)?,
+        _ => return None,
+    };
+    let teks = std::str::from_utf8(isi).ok()?;
+    let angka: String = teks.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let (tahun, posisi) = if angka.len() >= 14 {
+        (angka.get(0..4)?.parse::<i64>().ok()?, 4)
+    } else {
+        let dua = angka.get(0..2)?.parse::<i64>().ok()?;
+        // UTCTime dua digit: 50-99 adalah 1950-1999, 00-49 adalah 2000-2049.
+        (if dua >= 50 { 1900 + dua } else { 2000 + dua }, 2)
+    };
+    let bulan: i64 = angka.get(posisi..posisi + 2)?.parse().ok()?;
+    let tanggal: i64 = angka.get(posisi + 2..posisi + 4)?.parse().ok()?;
+    let jam: i64 = angka.get(posisi + 4..posisi + 6)?.parse().ok()?;
+    let menit: i64 = angka.get(posisi + 6..posisi + 8)?.parse().ok()?;
+    let detik: i64 = angka.get(posisi + 8..posisi + 10)?.parse().ok()?;
+    if !(1..=12).contains(&bulan) || !(1..=31).contains(&tanggal) || jam > 23 || menit > 59 {
+        return None;
+    }
+    let hari = hari_sejak_epoch(tahun, bulan, tanggal);
+    Some((hari * 86_400 + jam * 3600 + menit * 60 + detik, sisa))
+}
+
+/// Jumlah hari sejak 1970-01-01 untuk tanggal kalender Gregorian.
+fn hari_sejak_epoch(tahun: i64, bulan: i64, tanggal: i64) -> i64 {
+    let tahun = if bulan <= 2 { tahun - 1 } else { tahun };
+    let era = if tahun >= 0 { tahun } else { tahun - 399 } / 400;
+    let tahun_di_era = tahun - era * 400;
+    let bulan_geser = if bulan > 2 { bulan - 3 } else { bulan + 9 };
+    let hari_di_tahun = (153 * bulan_geser + 2) / 5 + tanggal - 1;
+    let hari_di_era = tahun_di_era * 365 + tahun_di_era / 4 - tahun_di_era / 100 + hari_di_tahun;
+    era * 146_097 + hari_di_era - 719_468
+}
+
+/// Kebalikan [`hari_sejak_epoch`].
+fn civil_dari_hari(hari: i64) -> (i64, i64, i64) {
+    let z = hari + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let hari_di_era = z - era * 146_097;
+    let tahun_di_era =
+        (hari_di_era - hari_di_era / 1460 + hari_di_era / 36_524 - hari_di_era / 146_096) / 365;
+    let tahun = tahun_di_era + era * 400;
+    let hari_di_tahun = hari_di_era - (365 * tahun_di_era + tahun_di_era / 4 - tahun_di_era / 100);
+    let bulan_geser = (5 * hari_di_tahun + 2) / 153;
+    let tanggal = hari_di_tahun - (153 * bulan_geser + 2) / 5 + 1;
+    let bulan = if bulan_geser < 10 {
+        bulan_geser + 3
+    } else {
+        bulan_geser - 9
+    };
+    (if bulan <= 2 { tahun + 1 } else { tahun }, bulan, tanggal)
+}
+
 /// Apakah teks ini memuat satu blok PEM utuh dengan isi yang tidak kosong.
 fn pem_utuh(teks: &str, label: &str) -> bool {
     der_pem(teks, label)
@@ -382,5 +538,188 @@ mod temuan_review {
             .mode()
             & 0o777;
         assert_eq!(mode_folder, 0o700, "folder sertifikat harus 700");
+    }
+}
+
+/// Sertifikat X.509 tiruan untuk uji: strukturnya cukup untuk membaca
+/// `validity`, dan kunci publik tiruannya sama di sertifikat dan kunci privat
+/// supaya `has_cert` menerima pasangan itu.
+#[cfg(test)]
+pub(crate) mod uji_kedaluwarsa {
+    use super::*;
+
+    fn der(tag: u8, isi: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let n = isi.len();
+        if n < 0x80 {
+            out.push(n as u8);
+        } else if n < 0x100 {
+            out.push(0x81);
+            out.push(n as u8);
+        } else {
+            out.push(0x82);
+            out.push((n >> 8) as u8);
+            out.push((n & 0xff) as u8);
+        }
+        out.extend_from_slice(isi);
+        out
+    }
+
+    fn waktu(teks: &str) -> Vec<u8> {
+        der(0x17, teks.as_bytes())
+    }
+
+    fn sertifikat(not_after: &str) -> Vec<u8> {
+        let validity = der(0x30, &[waktu("200101000000Z"), waktu(not_after)].concat());
+        let serial = der(0x02, &[0x01, 0x02, 0x03]);
+        let alg = der(0x30, &[]);
+        let issuer = der(0x30, &[]);
+        let kunci_publik = der(0x04, &[0xAAu8; 32]);
+        let tbs = der(
+            0x30,
+            &[serial, alg.clone(), issuer, validity, kunci_publik].concat(),
+        );
+        der(0x30, &[tbs, alg].concat())
+    }
+
+    fn b64(data: &[u8]) -> String {
+        const ABJAD: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for potong in data.chunks(3) {
+            let b = [
+                potong[0],
+                potong.get(1).copied().unwrap_or(0),
+                potong.get(2).copied().unwrap_or(0),
+            ];
+            let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+            out.push(ABJAD[(n >> 18) as usize & 63] as char);
+            out.push(ABJAD[(n >> 12) as usize & 63] as char);
+            out.push(if potong.len() > 1 {
+                ABJAD[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            out.push(if potong.len() > 2 {
+                ABJAD[n as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn pasang(layout: &Layout, name: &str, not_after: &str) {
+        let (cert_path, key_path) = cert_paths(layout, name);
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder sertifikat");
+        let cert = sertifikat(not_after);
+        let kunci = der(
+            0x30,
+            &[der(0x02, &[0x01]), der(0x04, &[0xAAu8; 32])].concat(),
+        );
+        std::fs::write(
+            &cert_path,
+            format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                b64(&cert)
+            ),
+        )
+        .expect("cert");
+        std::fs::write(
+            &key_path,
+            format!(
+                "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+                b64(&kunci)
+            ),
+        )
+        .expect("key");
+    }
+
+    /// PEM sertifikat dan kunci tiruan dengan `notAfter` tertentu, untuk uji di
+    /// crate ini. Bukan sertifikat sungguhan: hanya strukturnya yang dipakai.
+    pub(crate) fn sertifikat_uji(not_after: &str) -> (String, String) {
+        let cert = sertifikat(not_after);
+        let kunci = der(
+            0x30,
+            &[der(0x02, &[0x01]), der(0x04, &[0xAAu8; 32])].concat(),
+        );
+        (
+            format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                b64(&cert)
+            ),
+            format!(
+                "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+                b64(&kunci)
+            ),
+        )
+    }
+
+    fn layout_uji() -> (tempfile::TempDir, Layout) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::with_home(
+            dir.path(),
+            dir.path().join("home"),
+            dir.path().join("home/www"),
+        );
+        (dir, layout)
+    }
+
+    /// Sertifikat kedaluwarsa bukan sertifikat yang bisa dipakai untuk HTTPS,
+    /// dan tanggalnya terbaca supaya bisa disebut ke pengguna.
+    #[test]
+    fn sertifikat_kedaluwarsa_tidak_aktif_dan_tanggalnya_terbaca() {
+        let (_dir, layout) = layout_uji();
+        pasang(&layout, "blog", "200101000000Z");
+        assert!(has_cert(&layout, "blog"), "prasyarat: berkasnya utuh");
+        assert!(
+            cert_kedaluwarsa(&layout, "blog"),
+            "sertifikat 2020 harus terbaca kedaluwarsa"
+        );
+        assert!(
+            !cert_aktif(&layout, "blog"),
+            "tidak boleh dipakai untuk HTTPS"
+        );
+        assert_eq!(
+            cert_expiry_date(&layout, "blog").as_deref(),
+            Some("2020-01-01")
+        );
+    }
+
+    /// Sertifikat yang masih berlaku tetap dipakai.
+    #[test]
+    fn sertifikat_masih_berlaku_tetap_aktif() {
+        let (_dir, layout) = layout_uji();
+        // UTCTime dua digit: 49 berarti 2049, masih jauh di depan.
+        pasang(&layout, "blog", "490101000000Z");
+        assert!(has_cert(&layout, "blog"));
+        assert!(!cert_kedaluwarsa(&layout, "blog"));
+        assert!(cert_aktif(&layout, "blog"));
+        assert_eq!(
+            cert_expiry_date(&layout, "blog").as_deref(),
+            Some("2049-01-01")
+        );
+    }
+
+    /// Sertifikat yang tanggalnya tidak terbaca tidak dianggap kedaluwarsa:
+    /// berkas sah dengan format lain tidak boleh mematikan HTTPS diam-diam.
+    #[test]
+    fn sertifikat_tanpa_tanggal_tetap_dianggap_aktif() {
+        let (_dir, layout) = layout_uji();
+        let (cert_path, key_path) = cert_paths(&layout, "blog");
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder");
+        let badan = "BwcH".repeat(32);
+        std::fs::write(
+            &cert_path,
+            format!("-----BEGIN CERTIFICATE-----\n{badan}\n-----END CERTIFICATE-----\n"),
+        )
+        .expect("cert");
+        std::fs::write(
+            &key_path,
+            format!("-----BEGIN PRIVATE KEY-----\n{badan}\n-----END PRIVATE KEY-----\n"),
+        )
+        .expect("key");
+        assert!(has_cert(&layout, "blog"));
+        assert!(!cert_kedaluwarsa(&layout, "blog"));
+        assert!(cert_aktif(&layout, "blog"));
     }
 }
