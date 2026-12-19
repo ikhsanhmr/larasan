@@ -1423,7 +1423,7 @@ impl Larasan {
             // sini: di Windows postgres.exe, di Linux postgres.
             let exe = crate::postgres::exe_server(&base);
             if exe.is_file() {
-                let port = crate::postgres::baca_port(&self.layout).utama();
+                let port = crate::port_aktif::baca_postgres(&self.layout).utama();
                 specs.push(crate::postgres::spec(&exe, &self.layout, port));
             }
         }
@@ -1697,7 +1697,7 @@ impl Larasan {
         let base = self.active_dir(crate::postgres::ID).ok_or_else(|| {
             Error::config("PostgreSQL is not installed, so it has no sample database".to_string())
         })?;
-        let port = crate::postgres::baca_port(&self.layout)
+        let port = crate::port_aktif::baca_postgres(&self.layout)
             .utama()
             .ok_or_else(|| {
                 Error::config(
@@ -5509,7 +5509,9 @@ impl Larasan {
                 // PostgreSQL membaca postgresql.conf lewat pembacanya sendiri,
                 // tetapi melaporkan tipe yang sama (port_aktif::PortTerbaca)
                 // supaya UI tidak punya dua cara membaca keadaan yang sama.
-                id if id == crate::postgres::ID => Some(crate::postgres::baca_port(&self.layout)),
+                id if id == crate::postgres::ID => {
+                    Some(crate::port_aktif::baca_postgres(&self.layout))
+                }
                 id if id == "php" || id.starts_with("php-") => self
                     .manager
                     .spec(id)
@@ -5608,7 +5610,7 @@ impl Larasan {
     fn database_akses(&self) -> Vec<dbinit::Access> {
         let mut daftar = vec![dbinit::access(&self.layout, self.state.settings.mysql_port)];
         if self.active_dir(crate::postgres::ID).is_some() {
-            let port = crate::postgres::baca_port(&self.layout)
+            let port = crate::port_aktif::baca_postgres(&self.layout)
                 .utama()
                 .unwrap_or(crate::postgres::DEFAULT_PORT);
             daftar.push(crate::postgres::akses(&self.layout, port));

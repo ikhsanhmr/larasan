@@ -154,54 +154,6 @@ pub fn conf_path(layout: &Layout) -> PathBuf {
     datadir(layout).join("postgresql.conf")
 }
 
-/// Port dari isi `postgresql.conf`.
-///
-/// Hanya baris yang tidak dikomentari yang dihitung: baris `#port = 5432`
-/// adalah contoh bawaan PostgreSQL, bukan keadaan server.
-pub fn port_dari_conf(teks: &str) -> Option<u16> {
-    for baris in teks.lines() {
-        let isi = match baris.find('#') {
-            Some(potong) => &baris[..potong],
-            None => baris,
-        };
-        let isi = isi.trim();
-        if isi.is_empty() {
-            continue;
-        }
-        let (kunci, nilai) = match isi.split_once('=') {
-            Some(pasangan) => pasangan,
-            None => continue,
-        };
-        if !kunci.trim().eq_ignore_ascii_case("port") {
-            continue;
-        }
-        // Nilai bisa diikuti satuan atau tanda kutip: "5432", '5432', 5432.
-        let bersih = nilai.trim().trim_matches('\'').trim_matches('"').trim();
-        let angka: String = bersih.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(port) = angka.parse::<u16>() {
-            return Some(port);
-        }
-    }
-    None
-}
-
-/// Port efektif PostgreSQL, dibaca dari `postgresql.conf` di data directory.
-pub fn baca_port(layout: &Layout) -> crate::port_aktif::PortTerbaca {
-    let path = conf_path(layout);
-    let tampil = path.to_string_lossy().to_string();
-    match std::fs::read_to_string(&path) {
-        Ok(teks) => match port_dari_conf(&teks) {
-            Some(port) => crate::port_aktif::PortTerbaca::dari_berkas(vec![port], tampil),
-            None => crate::port_aktif::PortTerbaca::dari_berkas(Vec::new(), tampil).dengan_galat(
-                "postgresql.conf has no active port line, so the port it uses is unknown"
-                    .to_string(),
-            ),
-        },
-        Err(err) => crate::port_aktif::PortTerbaca::dari_berkas(Vec::new(), tampil)
-            .dengan_galat(format!("postgresql.conf could not be read: {err}")),
-    }
-}
-
 /// Apakah data directory sudah pernah disiapkan.
 ///
 /// `PG_VERSION` ditulis `initdb` dan tidak ada di folder kosong; memakai
@@ -374,13 +326,16 @@ mod tests {
     #[test]
     fn port_dibaca_dari_baris_aktif_saja() {
         let teks = "#port = 5432\nlisten_addresses = 'localhost'\nport = 5433\n# port = 5440\n";
-        assert_eq!(port_dari_conf(teks), Some(5433));
+        assert_eq!(crate::port_aktif::port_postgres(teks), Some(5433));
         // Berkas bawaan PostgreSQL hanya punya baris komentar: tidak ada port
         // yang bisa dilaporkan.
-        assert_eq!(port_dari_conf("#port = 5432\n"), None);
+        assert_eq!(crate::port_aktif::port_postgres("#port = 5432\n"), None);
         // Bentuk lain yang sah: tanpa spasi dan dengan tanda kutip.
-        assert_eq!(port_dari_conf("port=5434\n"), Some(5434));
-        assert_eq!(port_dari_conf("port = '5435'\n"), Some(5435));
+        assert_eq!(crate::port_aktif::port_postgres("port=5434\n"), Some(5434));
+        assert_eq!(
+            crate::port_aktif::port_postgres("port = '5435'\n"),
+            Some(5435)
+        );
     }
 
     #[test]
@@ -407,7 +362,7 @@ mod tests {
             hasil.contains("shared_buffers = 128MB"),
             "baris lain tidak boleh hilang: {hasil}"
         );
-        assert_eq!(port_dari_conf(&hasil), Some(5432));
+        assert_eq!(crate::port_aktif::port_postgres(&hasil), Some(5432));
     }
 
     #[test]
@@ -426,7 +381,7 @@ mod tests {
         let dir = crate::testutil::tempdir_aman();
         let layout = Layout::new(dir.path());
         layout.ensure().expect("layout");
-        let port = baca_port(&layout);
+        let port = crate::port_aktif::baca_postgres(&layout);
         assert!(port.ports.is_empty());
         assert_eq!(port.utama(), None);
         assert!(

@@ -296,6 +296,46 @@ where
     }
 }
 
+/// Port PostgreSQL, dibaca dari `postgresql.conf` di data directory.
+///
+/// Sama seperti pembaca lain di modul ini: yang dilaporkan adalah angka di
+/// berkas yang benar-benar dipakai server, dan berkas yang tidak terbaca
+/// menghasilkan port kosong beserta sebabnya - bukan angka pengaturan.
+pub fn baca_postgres(layout: &Layout) -> PortTerbaca {
+    let path = crate::postgres::conf_path(layout);
+    baca_port(&path, "postgresql.conf", |teks| {
+        port_postgres(teks).into_iter().collect()
+    })
+}
+
+/// Port aktif di `postgresql.conf`: baris `port = N`, komentar diabaikan.
+pub fn port_postgres(teks: &str) -> Option<u16> {
+    for baris in teks.lines() {
+        let isi = match baris.find('#') {
+            Some(potong) => &baris[..potong],
+            None => baris,
+        };
+        let isi = isi.trim();
+        if isi.is_empty() {
+            continue;
+        }
+        let (kunci, nilai) = match isi.split_once('=') {
+            Some(pasangan) => pasangan,
+            None => continue,
+        };
+        if !kunci.trim().eq_ignore_ascii_case("port") {
+            continue;
+        }
+        // Nilai bisa diikuti satuan atau tanda kutip: "5432", '5432', 5432.
+        let bersih = nilai.trim().trim_matches('\'').trim_matches('"').trim();
+        let angka: String = bersih.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(port) = angka.parse::<u16>() {
+            return Some(port);
+        }
+    }
+    None
+}
+
 /// Port web server dari konfigurasi yang dipakai: httpd.conf atau nginx.conf.
 pub fn baca_http(layout: &Layout, web_server: &str) -> PortTerbaca {
     if web_server == "nginx" {
