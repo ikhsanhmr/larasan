@@ -396,8 +396,14 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             ));
             // B-08: include relatif dicari dari prefix nginx, bukan dari folder
             // conf, sehingga nginx menolak start. Pakai path absolut.
+            out.push_str("        fastcgi_index index.php;\n");
             out.push_str("        include fastcgi_params;\n");
             out.push_str("        try_files $fastcgi_script_name =404;\n");
+            // Path info dipisah seperti di blok HTTP: tanpa ini URL yang
+            // memuat path setelah .php (/index.php/artikel/1) diperlakukan
+            // berbeda oleh blok HTTPS dan blok HTTP untuk situs yang sama.
+            out.push_str("        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n");
+            out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
             out.push_str(
                 "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
             );
@@ -1851,6 +1857,42 @@ mod tests {
         assert!(
             conf.matches("try_files $fastcgi_script_name =404;").count() == 2,
             "location php di kedua blok harus sama: {conf}"
+        );
+
+        // Bukan hanya try_files: seluruh blok location php dibandingkan baris
+        // per baris. Dua blok yang menyajikan halaman yang sama tidak boleh
+        // berbeda satu baris pun, dan perbedaan sekecil apa pun harus terlihat
+        // sebagai baris yang hilang atau berlebih, bukan sebagai "lulus".
+        let blok_php = |teks: &str| -> Vec<String> {
+            let mut hasil: Vec<String> = Vec::new();
+            let mut di_dalam = false;
+            for baris in teks.lines() {
+                if baris.trim() == "location ~ \\.php$ {" {
+                    di_dalam = true;
+                }
+                if di_dalam {
+                    hasil.push(baris.to_string());
+                }
+                if di_dalam && baris.trim() == "}" {
+                    break;
+                }
+            }
+            hasil
+        };
+        let php_http = blok_php(&conf);
+        let php_https = blok_php(
+            conf.rsplit("\nserver {\n")
+                .next()
+                .expect("blok HTTPS harus ada"),
+        );
+        assert_eq!(
+            php_http.len(),
+            9,
+            "prasyarat: blok php HTTP punya 9 baris: {php_http:#?}"
+        );
+        assert_eq!(
+            php_https, php_http,
+            "location php di blok HTTPS harus sama baris per baris dengan blok HTTP"
         );
     }
 
