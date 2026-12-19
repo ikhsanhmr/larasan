@@ -9130,6 +9130,78 @@ mod tests {
         assert_eq!(engine.state().profiles.get("Milik saya"), Some(&kedua));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn profil_yang_benar_benar_berjalan_tidak_bisa_dihapus() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        // Proses nyata, bukan tiruan: yang diuji adalah service yang sedang
+        // dipakai, dan hanya proses sungguhan yang membuktikannya.
+        let skrip = root.join("jalan.sh");
+        std::fs::write(&skrip, "#!/bin/sh\nexec sleep 60\n").expect("skrip");
+        std::fs::set_permissions(&skrip, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        // Procfile menyebut jalur lengkap: perintah dengan nama program saja
+        // dicari di PATH, dan skrip uji ini tidak ada di sana.
+        std::fs::write(root.join("Procfile"), format!("web: {}\n", skrip.display()))
+            .expect("procfile");
+
+        engine.rebuild_specs();
+        let id = "blog:web".to_string();
+        assert!(
+            engine.manager.spec(&id).is_some(),
+            "service Procfile harus terdaftar sebelum dinyalakan"
+        );
+        engine
+            .manager
+            .start(&id)
+            .expect("proses nyata harus menyala");
+        assert!(
+            engine
+                .manager
+                .statuses()
+                .iter()
+                .any(|status| status.id == id && status.running),
+            "service harus benar-benar berjalan sebelum uji ini berarti"
+        );
+        engine.state_mut().profiles.insert(
+            "Jalan".into(),
+            crate::profiles::Profile::new("Jalan", "", vec![id.clone()]),
+        );
+
+        // Penghapusan dijalankan di dalam catch_unwind supaya prosesnya tetap
+        // dimatikan walau ada panic di tengah, lalu hasilnya diperiksa setelah
+        // proses benar-benar berhenti. Proses menggantung akan membuat uji
+        // berikutnya aneh.
+        let hasil = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.delete_profile("Jalan")
+        }));
+        let _ = engine.manager.stop(&id);
+        assert!(
+            !engine
+                .manager
+                .statuses()
+                .iter()
+                .any(|status| status.id == id && status.running),
+            "proses uji harus berhenti; kalau tidak, uji berikutnya terganggu"
+        );
+
+        let pesan = hasil
+            .expect("tidak boleh panic")
+            .expect_err("profil yang berjalan harus ditolak")
+            .to_string();
+        assert!(pesan.contains("is running"), "{pesan}");
+        assert!(pesan.contains("stop it first"), "{pesan}");
+        assert!(
+            engine.state().profiles.contains_key("Jalan"),
+            "profil yang ditolak tidak boleh terhapus"
+        );
+    }
+
     #[test]
     fn profil_yang_tidak_berjalan_boleh_dihapus() {
         let dir = crate::testutil::tempdir_aman();
