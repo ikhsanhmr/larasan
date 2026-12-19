@@ -37,6 +37,14 @@ type ServiceStatus = {
 
 type PortInfo = { port: number; free: boolean; state: string };
 
+// Satu versi Node.js/Python yang bisa dipasang, dari indeks resmi vendor.
+type RuntimeVersion = {
+  versi: string;
+  url: string;
+  checksum_url: string | null;
+  catatan: string | null;
+};
+
 // Satu situs di daftar situs. `php_masalah` berisi satu kalimat siap tampil
 // kalau PHP versi situs ini gagal dinyalakan; null atau tidak ada berarti
 // situs ini sehat. Field-nya opsional supaya UI tetap jalan dengan backend
@@ -104,6 +112,7 @@ type Settings = {
   web_server: string;
   hosts_path: string | null;
   backup_keep: number;
+  backup_interval_hours: number;
   autostart_on_launch: boolean;
   system_php_dir: string | null;
   theme: string;
@@ -120,6 +129,10 @@ type Snapshot = {
   hosts_path: string;
   notes: string[];
   databases?: DatabaseAccess[];
+  // Waktu backup otomatis terakhir yang berhasil (detik epoch) dan kegagalan
+  // terakhir, kalau ada. Panel Database menyebut keduanya.
+  backup_terakhir_detik?: number | null;
+  backup_gagal_terakhir?: string | null;
   www_path?: string;
   peringatan_lokasi?: string | null;
   migrasi_gagal?: string | null;
@@ -141,7 +154,15 @@ type DatabaseAccess = {
   ready: boolean;
 };
 
-type ActionReport = { started: string[]; failed: string[]; skipped: string[]; notes: string[] };
+type ActionReport = {
+  started: string[];
+  failed: string[];
+  skipped: string[];
+  // Service yang dihentikan karena tidak ada di profil yang dinyalakan.
+  // Backend lama belum mengirimnya; field yang tidak ada dianggap kosong.
+  stopped?: string[];
+  notes: string[];
+};
 
 // Hasil perintah clean_postgres_remnants: apa yang dihapus, berapa banyak, dan
 // catatan apa pun yang membuat sebagian pembersihan tidak dikerjakan.
@@ -245,6 +266,11 @@ type Profile = {
   services: string[];
   web_server?: string | null;
   php_version?: string | null;
+  mysql_version?: string | null;
+  postgres_version?: string | null;
+  // Dihitung backend (profiles::bawaan), bukan disalin ke UI: profil bawaan
+  // boleh diubah isinya, tetapi namanya tetap dan tidak bisa dihapus.
+  bawaan?: boolean;
 };
 
 type MenuNode = {
@@ -1484,7 +1510,8 @@ type FieldKey =
   | "https_port"
   | "mysql_port"
   | "php_fastcgi_port"
-  | "backup_keep";
+  | "backup_keep"
+  | "backup_interval_hours";
 
 type FieldSpec = {
   key: FieldKey;
@@ -1542,6 +1569,18 @@ function tldError(raw: string): string | null {
   return null;
 }
 
+// Interval backup: bilangan bulat jam, 0 berarti mati.
+const jamError = (raw: string): string | null => {
+  const teks = raw.trim();
+  if (teks === "") {
+    return null;
+  }
+  if (!/^\d+$/.test(teks)) {
+    return "Use whole hours, for example 6; 0 turns automatic backups off.";
+  }
+  return null;
+};
+
 const SETTINGS_FIELDS: FieldSpec[] = [
   { key: "tld", label: "TLD", type: "text", validate: tldError },
   { key: "http_port", label: "Port HTTP", type: "number", validate: portError },
@@ -1549,6 +1588,12 @@ const SETTINGS_FIELDS: FieldSpec[] = [
   { key: "mysql_port", label: "Port MySQL", type: "number", validate: portError },
   { key: "php_fastcgi_port", label: "Port PHP FastCGI", type: "number", validate: portError },
   { key: "backup_keep", label: "Keep backups", type: "number", validate: countError },
+  {
+    key: "backup_interval_hours",
+    label: "Back up automatically every (hours, 0 = off)",
+    type: "number",
+    validate: jamError,
+  },
 ];
 
 // Satu bagian Preferences: judul, satu baris penjelasan, isian, lalu tombol
@@ -1800,8 +1845,9 @@ function openSettings(): void {
       input.type = spec.type;
       input.value = String(snapshot?.settings[spec.key] ?? "");
       if (spec.type === "number") {
-        input.min = "1";
-        input.max = spec.key === "backup_keep" ? "365" : "65535";
+        input.min = spec.key === "backup_interval_hours" ? "0" : "1";
+        input.max =
+          spec.key === "backup_keep" ? "365" : spec.key === "backup_interval_hours" ? "8760" : "65535";
         input.step = "1";
         input.inputMode = "numeric";
       }
@@ -2110,6 +2156,11 @@ function openSettings(): void {
     );
     const backupGrid = sectionGrid(backupSection);
     addField(backupGrid, SETTINGS_FIELDS[5], "The oldest backup is removed when a new one would go over this number.");
+    addField(
+      backupGrid,
+      SETTINGS_FIELDS[6],
+      "0 turns automatic backups off. A schedule missed while Larasan was closed runs once at the next start.",
+    );
     const backupActions = sectionActions(backupSection);
     const folderButton = actionButton("Open data folder", () => {
       void call("open_path", { kind: "data" }).catch(() => undefined);
@@ -2312,6 +2363,9 @@ function openSettings(): void {
         mysql_port: Number(inputs.get("mysql_port")?.value ?? base.mysql_port),
         php_fastcgi_port: Number(inputs.get("php_fastcgi_port")?.value ?? base.php_fastcgi_port),
         backup_keep: Number(inputs.get("backup_keep")?.value ?? base.backup_keep),
+        backup_interval_hours: Number(
+          inputs.get("backup_interval_hours")?.value ?? base.backup_interval_hours ?? 0,
+        ),
         web_server: web.value,
         theme: themeSelect.value,
         auto_download_updates: autoBox.checked,
@@ -3347,6 +3401,24 @@ function openSiteDetail(name: string): void {
     composerBox.className = "composer-actions";
     const composerStatus = document.createElement("p");
     composerStatus.className = "site-card-hint composer-status hidden";
+    // Versi Composer yang akan dipakai dibaca dari backend, bukan ditebak dari
+    // urutan daftar di UI: yang dilaporkan adalah composer.phar yang benar-benar
+    // ada di folder komponen.
+    const composerVersi = document.createElement("p");
+    composerVersi.className = "site-card-hint composer-version";
+    composerVersi.textContent = "Checking which Composer version is installed...";
+    void (async () => {
+      try {
+        const versi = await call<string | null>("composer_terpasang", {});
+        composerVersi.textContent =
+          versi === null || versi === ""
+            ? "Composer is not installed yet. Install it in Tools > Components..., then these buttons work."
+            : `Composer ${versi} is installed and runs with this site's PHP version.`;
+      } catch {
+        composerVersi.textContent =
+          "The installed Composer version could not be read. The buttons below still try to run it.";
+      }
+    })();
     const composerButtons: HTMLButtonElement[] = [];
     const runComposer = (action: "install" | "update"): void => {
       void (async () => {
@@ -3412,11 +3484,18 @@ function openSiteDetail(name: string): void {
         }
       })();
     };
+    // Kalimat versi ditaruh sebelum tombolnya: itu keterangan yang dibaca
+    // lebih dulu, dan tombol yang tidak bisa jalan karena Composer belum
+    // terpasang jadi masuk akal.
+    composerBox.appendChild(composerVersi);
     for (const [label, action] of [
       ["Composer install", "install"],
       ["Composer update", "update"],
     ] as Array<[string, "install" | "update"]>) {
       const button = actionButton(label, () => runComposer(action));
+      // Gaya tombol yang sama dengan tombol lain di kartu ini; tanpa ini
+      // keduanya tampil sebagai teks biasa dan pengguna mengira bukan tombol.
+      button.classList.add("panel-btn");
       button.title = `Run composer ${action} in this site folder; the output goes to the site log`;
       composerButtons.push(button);
       composerBox.appendChild(button);
@@ -3427,6 +3506,104 @@ function openSiteDetail(name: string): void {
     // ada: tidak mengklaim apa pun tentang ketersediaan versi. Kalau nanti
     // pemilih versi benar-benar aktif, cukup tambahkan kontrolnya di sini.
     card("PHP", shortPhpVersion(), "PHP version for this site.", composerBox);
+
+    // Tautan publik per situs. Satu tunnel ngrok hanya menunjuk satu situs,
+    // jadi kartu ini menjawab dua hal sekaligus: situs ini yang bisa diakses
+    // dari internet atau bukan, dan lewat tautan apa.
+    const publikBox = document.createElement("div");
+    publikBox.className = "ngrok-site";
+    const publikStatus = document.createElement("p");
+    publikStatus.className = "site-card-hint ngrok-site-status";
+    publikStatus.textContent = "Checking the ngrok tunnel...";
+    const publikLink = document.createElement("a");
+    publikLink.className = "ngrok-site-link hidden";
+    publikLink.target = "_blank";
+    publikLink.rel = "noreferrer";
+    const publikTombol = actionButton("Expose with ngrok", () => {
+      publikTombol.disabled = true;
+      publikStatus.textContent = "Starting the ngrok tunnel for this site...";
+      void (async () => {
+        try {
+          const tunnel = await call<{ site: string; host: string; replaced: string | null }>(
+            "ngrok_start_situs",
+            { name: site.name },
+          );
+          const ganti = tunnel.replaced
+            ? ` ${tunnel.replaced} was exposed before and its tunnel is now replaced.`
+            : "";
+          banner(`ngrok now exposes ${tunnel.site} at ${tunnel.host}.${ganti}`, "success");
+          // ngrok butuh beberapa detik sebelum URL-nya muncul di log.
+          let url: string | null = null;
+          for (let coba = 0; coba < 4 && url === null; coba += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 700));
+            url = await call<string | null>("ngrok_url").catch(() => null);
+          }
+          tampilkanPublik(site.name, url);
+        } catch (error) {
+          publikStatus.textContent = `The ngrok tunnel could not be started: ${String(error)}`;
+        } finally {
+          publikTombol.disabled = false;
+        }
+      })();
+    });
+    // Tombol di kartu ini memakai gaya tombol yang sama dengan tombol lain di
+    // layar ini (panel-btn); tanpa itu keduanya tampil sebagai teks biasa.
+    publikTombol.classList.add("panel-btn");
+    // Salin selalu membaca keadaan sekarang, bukan tautan yang tersimpan di
+    // layar: tautan mati yang terkirim ke klien lebih mahal daripada satu
+    // panggilan tambahan.
+    const publikSalin = actionButton("Copy link", () => {
+      void (async () => {
+        const situs = await call<string | null>("ngrok_situs").catch(() => null);
+        const url = situs === site.name ? await call<string | null>("ngrok_url").catch(() => null) : null;
+        tampilkanPublik(situs, url);
+        if (situs === site.name && url) {
+          try {
+            await navigator.clipboard.writeText(url);
+            banner(`Public link for ${site.name} copied: ${url}`, "success");
+          } catch {
+            banner(`The link could not be copied: ${url}`, "error");
+          }
+          return;
+        }
+        const pesan =
+          situs === null || situs === ""
+            ? `The ngrok tunnel is not running, so ${site.name} has no public link to share.`
+            : `The ngrok tunnel currently exposes ${situs}, not ${site.name}, so there is no public link for ${site.name} to share.`;
+        try {
+          await navigator.clipboard.writeText(pesan);
+          banner(pesan, "info");
+        } catch {
+          banner(`${pesan} (It could not be copied either.)`, "error");
+        }
+      })();
+    });
+    publikSalin.classList.add("panel-btn");
+    const tampilkanPublik = (situs: string | null, url: string | null): void => {
+      const iniSitusIni = situs === site.name;
+      publikLink.classList.toggle("hidden", !(iniSitusIni && url));
+      if (iniSitusIni && url) {
+        publikLink.textContent = url;
+        publikLink.href = url;
+        publikStatus.textContent = "This site is reachable from the internet:";
+      } else if (situs === null || situs === "") {
+        publikStatus.textContent = "Not exposed. No ngrok tunnel is running.";
+      } else {
+        publikStatus.textContent = `Not exposed. The ngrok tunnel currently exposes ${situs}.`;
+      }
+    };
+    publikBox.append(publikTombol, publikSalin, publikStatus, publikLink);
+    void (async () => {
+      const situs = await call<string | null>("ngrok_situs").catch(() => null);
+      const url = situs === site.name ? await call<string | null>("ngrok_url").catch(() => null) : null;
+      tampilkanPublik(situs, url);
+    })();
+    card(
+      "Public link",
+      "Reachable from the internet through ngrok",
+      "One tunnel exposes one site. Starting it here replaces a tunnel that exposes another site.",
+      publikBox,
+    );
 
     const httpsBox = document.createElement("div");
     httpsBox.className = "site-card";
@@ -3653,8 +3830,39 @@ function openSiteDetail(name: string): void {
           action.title = entry.running
             ? `Stop ${entry.name} (${entry.command})`
             : `Start ${entry.name} (${entry.command})`;
-          row.append(nameCell, commandCell, stateCell, action);
+          // Log proses ini. Berkasnya log situs (proses Procfile menulis ke
+          // sana), dan backend yang tahu namanya - UI tidak menyusun jalur.
+          const logPre = document.createElement("pre");
+          logPre.className = "site-process-log hidden";
+          const logButton = actionButton("Log", () => {
+            void (async () => {
+              logButton.disabled = true;
+              try {
+                const baris = await call<string[]>("tail_log", {
+                  service: entry.id,
+                  lines: 40,
+                });
+                logPre.textContent = baris.length
+                  ? baris.join("\n")
+                  : "The log for this process is still empty.";
+              } catch {
+                logPre.textContent = `The log for ${entry.name} could not be read.`;
+              } finally {
+                logPre.classList.remove("hidden");
+                logButton.disabled = false;
+              }
+            })();
+          });
+          logButton.title = `Show the last lines this process wrote`;
+          // Dua tombol dibungkus satu wadah: baris proses harus tetap satu
+          // baris setinggi 26 px, dan tombol kedua yang berdiri sendiri membuat
+          // barisnya membungkus.
+          const actionsCell = document.createElement("span");
+          actionsCell.className = "site-process-actions";
+          actionsCell.append(logButton, action);
+          row.append(nameCell, commandCell, stateCell, actionsCell);
           processList.appendChild(row);
+          processList.appendChild(logPre);
         }
       } catch (error) {
         // Situs tanpa Procfile bukan galat; galat lain tetap dikatakan.
@@ -4919,8 +5127,11 @@ function sqlsanAction(access: DatabaseAccess | undefined, running: boolean): HTM
     return button;
   }
   if (!running) {
+    // Nama layanannya disebut dari aksesnya sendiri: kalimat "Start MariaDB"
+    // pada tombol PostgreSQL membuat pengguna mencari layanan yang salah.
+    const nama = access.engine === "postgres" ? "PostgreSQL" : "MariaDB";
     button.disabled = true;
-    button.title = "Start MariaDB first: SQLsan connects to a running server.";
+    button.title = `Start ${nama} first: SQLsan connects to a running server.`;
     return button;
   }
   button.title = `Open SQLsan connected to ${access.database} at 127.0.0.1:${access.port}`;
@@ -4945,7 +5156,10 @@ function sqlsanAction(access: DatabaseAccess | undefined, running: boolean): HTM
 }
 
 function openDatabase(): void {
-  const rows = (snapshot?.services ?? []).filter((service) => service.id === "mysql");
+  // MariaDB selalu ada; PostgreSQL hanya kalau terpasang.
+  const rows = (snapshot?.services ?? []).filter(
+    (service) => service.id === "mysql" || service.id === "postgres",
+  );
   const databases = snapshot?.databases ?? [];
   openPanel("Database", (body) => {
     const pre = document.createElement("pre");
@@ -4982,6 +5196,63 @@ function openDatabase(): void {
       : "Start MariaDB once so Larasan creates its database.";
     sqlsanRow.append(sqlsanAction(access, rows.some((service) => service.running)), sqlsanNote);
     body.appendChild(sqlsanRow);
+
+    // PostgreSQL: database contoh dan penggunanya dibuat Larasan sendiri, dan
+    // tombol SQLsan-nya memakai koneksi yang dilaporkan engine - bukan angka
+    // yang diketik ulang di sini.
+    const pgAccess = databases.find((item) => item.engine === "postgres");
+    if (pgAccess) {
+      const pgRow = document.createElement("div");
+      pgRow.className = "panel-actions full";
+      const pgNote = document.createElement("span");
+      pgNote.className = "panel-note";
+      pgNote.textContent = pgAccess.ready
+        ? "SQLsan opens connected to the PostgreSQL sample database. It asks for the password itself."
+        : "The PostgreSQL sample database and user are created the first time it starts, or with the button here.";
+      const pgRunning = rows.some((service) => service.id === "postgres" && service.running);
+      pgRow.append(sqlsanAction(pgAccess, pgRunning), pgNote);
+      if (!pgAccess.ready) {
+        const buat = document.createElement("button");
+        buat.className = "link-btn panel-btn";
+        buat.textContent = "Create sample database";
+        buat.title = "Create the larasan database and user in PostgreSQL";
+        buat.addEventListener("click", () => {
+          void (async () => {
+            buat.disabled = true;
+            try {
+              const pesan = await call<string>("create_postgres_database");
+              banner(pesan, "success");
+              await refresh();
+              openDatabase();
+            } catch {
+              // call() sudah menampilkan galatnya apa adanya di banner.
+              buat.disabled = false;
+            }
+          })();
+        });
+        pgRow.appendChild(buat);
+      }
+      body.appendChild(pgRow);
+    }
+
+    // Keadaan backup otomatis: keberhasilan terakhir dan kegagalan terakhir
+    // sama-sama disebut, supaya percobaan yang gagal tidak tersembunyi di
+    // balik keberhasilan lama.
+    const backupOtomatis = document.createElement("p");
+    backupOtomatis.className = "panel-note backup-otomatis";
+    const jamInterval = Number(snapshot?.settings.backup_interval_hours ?? 0);
+    const terakhir = snapshot?.backup_terakhir_detik ?? null;
+    const gagal = snapshot?.backup_gagal_terakhir ?? null;
+    const kapan = terakhir === null
+      ? "never"
+      : new Date(terakhir * 1000).toLocaleString();
+    const jadwal = jamInterval === 0
+      ? "Automatic backups are off."
+      : `Automatic backups run every ${jamInterval} hour${jamInterval === 1 ? "" : "s"}.`;
+    backupOtomatis.textContent = gagal
+      ? `${jadwal} The last automatic backup failed: ${gagal}`
+      : `${jadwal} The last automatic backup was ${kapan}.`;
+    body.appendChild(backupOtomatis);
 
     const backupHeading = document.createElement("h3");
     backupHeading.className = "help-heading";
@@ -5361,6 +5632,9 @@ function activeProfile(list: Profile[]): Profile | null {
 
 function profileReportText(name: string, report: ActionReport): { text: string; kind: BannerKind } {
   const parts: string[] = [];
+  if (report.stopped && report.stopped.length) {
+    parts.push(`stopped ${report.stopped.join(", ")}`);
+  }
   if (report.started.length) {
     parts.push(`started ${report.started.join(", ")}`);
   }
@@ -5471,17 +5745,188 @@ function openProfiles(): void {
       state.textContent = bits.join(" · ");
       const actions = document.createElement("span");
       actions.className = "setup-actions";
-      const start = actionButton("Start", () => {
+      // Berpindah, bukan menumpuk: service yang menyala dan tidak ada di
+      // profil ini akan dihentikan backend. Daftarnya ditampilkan lebih dulu,
+      // sekali, supaya pengguna tahu apa yang berhenti sebelum menekan tombol.
+      const menyalaSekarang = (snapshot?.services ?? [])
+        .filter((service) => service.running)
+        .map((service) => service.id);
+      const akanBerhenti = menyalaSekarang.filter((id) => !profile.services.includes(id));
+      const akanMenyala = profile.services.filter((id) => !menyalaSekarang.includes(id));
+      const konfirmasi = document.createElement("div");
+      konfirmasi.className = "profile-switch-confirm hidden";
+      konfirmasi.setAttribute("role", "note");
+      const ringkas = document.createElement("p");
+      ringkas.className = "panel-note";
+      ringkas.textContent =
+        `Switch to ${profile.name}: ` +
+        `stops ${akanBerhenti.length ? akanBerhenti.join(", ") : "nothing"}; ` +
+        `starts ${akanMenyala.length ? akanMenyala.join(", ") : "nothing"}.`;
+      const lanjut = actionButton("Switch now", () => {
+        lanjut.disabled = true;
+        batal.disabled = true;
+        void startProfile(profile.name);
+      });
+      const batal = actionButton("Cancel", () => {
+        konfirmasi.classList.add("hidden");
+        start.disabled = false;
+      });
+      konfirmasi.append(ringkas, lanjut, batal);
+
+      const start = actionButton("Switch to this profile", () => {
         start.disabled = true;
-        void startProfile(profile.name).finally(() => {
-          start.disabled = false;
-        });
+        konfirmasi.classList.remove("hidden");
       });
       if (takDidukung.length > 0) {
         start.disabled = true;
         start.title = `Larasan cannot start ${takDidukung.join(", ")}, so this profile cannot run`;
       }
       actions.appendChild(start);
+      row.appendChild(konfirmasi);
+
+      // Editor profil. Validasi di sini sama dengan plan() di backend, supaya
+      // pengguna melihat masalahnya saat mengisi, bukan setelah menekan Save.
+      const editor = document.createElement("div");
+      editor.className = "profile-editor hidden";
+      const namaInput = document.createElement("input");
+      namaInput.value = profile.name;
+      namaInput.setAttribute("aria-label", `Name of profile ${profile.name}`);
+      namaInput.title = "A profile keeps its name; save a new one instead of renaming.";
+      const layananBox = document.createElement("span");
+      layananBox.className = "profile-services";
+      const dikenalSemua = new Set((snapshot?.services ?? []).map((service) => service.id));
+      const pilihanLayanan = [...new Set([...dikenalSemua, ...profile.services])].sort();
+      const centang = new Map<string, HTMLInputElement>();
+      for (const id of pilihanLayanan) {
+        const label = document.createElement("label");
+        const kotak = document.createElement("input");
+        kotak.type = "checkbox";
+        kotak.checked = profile.services.includes(id);
+        centang.set(id, kotak);
+        label.append(kotak, document.createTextNode(` ${id}`));
+        layananBox.appendChild(label);
+      }
+      const webPilih = document.createElement("select");
+      webPilih.setAttribute("aria-label", `Web server for ${profile.name}`);
+      for (const [nilai, teks] of [["", "no web server"], ["apache", "Apache"], ["nginx", "Nginx"]]) {
+        const opsi = document.createElement("option");
+        opsi.value = nilai;
+        opsi.textContent = teks;
+        webPilih.appendChild(opsi);
+      }
+      webPilih.value = profile.web_server ?? "";
+      const versiInput = (label: string, nilai?: string | null): HTMLInputElement => {
+        const input = document.createElement("input");
+        input.placeholder = label;
+        input.value = nilai ?? "";
+        input.setAttribute("aria-label", `${label} version for ${profile.name}`);
+        return input;
+      };
+      const phpInput = versiInput("PHP", profile.php_version);
+      const mysqlInput = versiInput("MariaDB", profile.mysql_version);
+      const pgInput = versiInput("PostgreSQL", profile.postgres_version);
+      const editorGalat = document.createElement("p");
+      editorGalat.className = "field-error";
+      editorGalat.setAttribute("role", "alert");
+      const simpan = actionButton("Save", () => {
+        const problems: string[] = [];
+        const nama = namaInput.value.trim();
+        const layanan = pilihanLayanan.filter((id) => centang.get(id)?.checked);
+        if (nama === "") {
+          problems.push("A profile needs a name.");
+        }
+        if (layanan.length === 0) {
+          problems.push("A profile needs at least one service.");
+        }
+        const web = webPilih.value;
+        if (web !== "" && !layanan.includes(web)) {
+          problems.push(`The web server (${web}) must be one of the profile's services.`);
+        }
+        const versi: Record<string, string | null> = {};
+        for (const [kunci, input, label] of [
+          ["php_version", phpInput, "PHP"],
+          ["mysql_version", mysqlInput, "MariaDB"],
+          ["postgres_version", pgInput, "PostgreSQL"],
+        ] as Array<[string, HTMLInputElement, string]>) {
+          const teks = input.value.trim();
+          if (teks === "") {
+            versi[kunci] = null;
+            continue;
+          }
+          if (!/^\d+(\.\d+){1,2}$/.test(teks)) {
+            problems.push(`${label} version must look like 8.3.14, not "${teks}".`);
+          }
+          versi[kunci] = teks;
+        }
+        for (const [id, kunci, label] of [
+          ["mysql", "mysql_version", "MariaDB"],
+          ["postgres", "postgres_version", "PostgreSQL"],
+        ] as Array<[string, string, string]>) {
+          if (versi[kunci] !== null && !layanan.includes(id)) {
+            problems.push(`${label} ${versi[kunci]} is pinned, so ${id} must be one of the services.`);
+          }
+        }
+        editorGalat.textContent = problems.join(" ");
+        if (problems.length > 0) {
+          return;
+        }
+        simpan.disabled = true;
+        void (async () => {
+          try {
+            await call("save_profile", {
+              name: profile.name,
+              profile: {
+                name: nama,
+                description: profile.description,
+                services: layanan,
+                web_server: web === "" ? null : web,
+                php_version: versi.php_version,
+                mysql_version: versi.mysql_version,
+                postgres_version: versi.postgres_version,
+              },
+            });
+            banner(`Profile ${profile.name} saved.`, "success");
+            await loadProfiles();
+            openProfiles();
+          } catch {
+            // call() sudah menampilkan galatnya apa adanya.
+            simpan.disabled = false;
+          }
+        })();
+      });
+      const batalEdit = actionButton("Cancel", () => {
+        editor.classList.add("hidden");
+        editorGalat.textContent = "";
+      });
+      editor.append(namaInput, layananBox, webPilih, phpInput, mysqlInput, pgInput, editorGalat, simpan, batalEdit);
+      const edit = actionButton("Edit", () => {
+        editor.classList.remove("hidden");
+      });
+      actions.appendChild(edit);
+      // Menghapus profil yang sedang berjalan ditolak backend; tombolnya mati
+      // di sini supaya pengguna tidak menekan sesuatu yang pasti ditolak.
+      const hapus = actionButton("Delete", () => {
+        hapus.disabled = true;
+        void (async () => {
+          try {
+            await call("delete_profile", { name: profile.name });
+            banner(`Profile ${profile.name} deleted.`, "success");
+            await loadProfiles();
+            openProfiles();
+          } catch {
+            hapus.disabled = false;
+          }
+        })();
+      });
+      if (profile.bawaan === true) {
+        hapus.disabled = true;
+        hapus.title = `${profile.name} is built in, so it cannot be deleted; change its contents instead.`;
+      } else if (profileRunning(profile)) {
+        hapus.disabled = true;
+        hapus.title = `Stop ${profile.name} before deleting it.`;
+      }
+      actions.appendChild(hapus);
+      row.appendChild(editor);
       // Profil yang layanannya menyala mendapat tombol Stop di baris yang
       // sama; cara profil dinyalakan tidak berubah.
       if (profileRunning(profile)) {
@@ -6127,6 +6572,27 @@ function wire(): void {
   }
 }
 
+// Backup otomatis: sekali saat aplikasi siap, lalu berkala selama aplikasi
+// berjalan. Keputusan "sudah waktunya" ada di backend (backup::perlu_otomatis),
+// jadi jadwal yang terlewat karena aplikasi mati dijalankan sekali di sini,
+// bukan dikejar berkali-kali.
+function startAutomaticBackup(): void {
+  const sekali = async (): Promise<void> => {
+    try {
+      const hasil = await call<string | null>("backup_otomatis");
+      if (hasil) {
+        banner(`Automatic backup written: ${hasil}`, "success");
+        await refresh();
+      }
+    } catch {
+      // call() sudah menampilkan galatnya; kegagalannya juga tercatat di state
+      // sehingga panel Database menyebutnya.
+    }
+  };
+  void sekali();
+  window.setInterval(() => void sekali(), 15 * 60 * 1000);
+}
+
 // Penyegaran ringan: hanya status proses, tanpa rebuild_specs atau is_elevated.
 function startStatusPolling(): void {
   window.setInterval(() => {
@@ -6207,6 +6673,7 @@ window.addEventListener("DOMContentLoaded", () => {
     await refresh();
   })();
   startStatusPolling();
+  startAutomaticBackup();
 });
 
 // ---------------------------------------------------------------- pembaruan
@@ -6983,6 +7450,84 @@ function openComponents(): void {
         });
         controls.append(versionInput, checksumInput, install, repair);
 
+        // Node, Python, dan Composer: versi yang bisa dipasang dibaca dari
+        // indeks resmi vendor, supaya pengguna tidak perlu mengetik nomor versi
+        // dari ingatan. Memilih satu versi hanya mengisi kolom; pemasangannya
+        // tetap lewat tombol Install yang sama.
+        const indeksVendor: Record<string, { sumber: string; pesan: string; perintah: string }> = {
+          node: {
+            sumber: "nodejs.org",
+            pesan: "Fill in the checksum, then press Install.",
+            perintah: "runtime_versions",
+          },
+          python: {
+            sumber: "python.org",
+            pesan: "Fill in the checksum, then press Install.",
+            perintah: "runtime_versions",
+          },
+          composer: {
+            sumber: "getcomposer.org",
+            pesan: "getcomposer.org publishes the SHA256 next to the phar, so leave the checksum field empty.",
+            perintah: "composer_versions",
+          },
+          phpmyadmin: {
+            sumber: "phpmyadmin.net",
+            pesan: "phpmyadmin.net publishes the SHA256 next to the zip, so leave the checksum field empty. After installing, open it from the Database panel.",
+            perintah: "phpmyadmin_versions",
+          },
+        };
+        const indeks = indeksVendor[template.id];
+        let runtimeList: HTMLDivElement | null = null;
+        if (indeks) {
+          const daftar = document.createElement("button");
+          daftar.className = "link-btn";
+          daftar.textContent = "Available versions";
+          daftar.title = `Read the version list from ${indeks.sumber}`;
+          const list = document.createElement("div");
+          list.className = "runtime-versions";
+          list.hidden = true;
+          runtimeList = list;
+          daftar.addEventListener("click", () => {
+            void (async () => {
+              daftar.disabled = true;
+              try {
+                // Perintah Node/Python butuh id, perintah Composer/phpMyAdmin
+                // tidak: argumen yang tidak dipakai tidak dikirim, supaya
+                // tidak bergantung pada perintah yang mau mengabaikannya.
+                const args = indeks.perintah === "runtime_versions" ? { id: template.id } : {};
+                const versi = await call<RuntimeVersion[]>(indeks.perintah, args);
+                list.innerHTML = "";
+                for (const satu of versi.slice(0, 12)) {
+                  const pilih = document.createElement("button");
+                  pilih.className = "link-btn runtime-version";
+                  pilih.textContent = satu.versi;
+                  pilih.title = satu.catatan ?? `Use ${template.display} ${satu.versi}`;
+                  pilih.addEventListener("click", () => {
+                    versionInput.value = satu.versi;
+                    versionInput.dispatchEvent(new Event("input", { bubbles: true }));
+                    list.hidden = true;
+                    status.textContent = `${template.display} ${satu.versi} selected. ${
+                      satu.catatan === null || satu.catatan === undefined
+                        ? indeks.pesan
+                        : `${satu.catatan} ${indeks.pesan}`
+                    }`;
+                  });
+                  list.appendChild(pilih);
+                }
+                list.hidden = versi.length === 0;
+                if (versi.length === 0) {
+                  status.textContent = `The vendor published no installable version for ${template.display}.`;
+                }
+              } catch {
+                status.textContent = `Could not read the version list for ${template.display}.`;
+              } finally {
+                daftar.disabled = false;
+              }
+            })();
+          });
+          controls.append(daftar);
+        }
+
         if (versions.length > 1) {
           const active = document.createElement("select");
           active.setAttribute("aria-label", `Active version of ${template.display}`);
@@ -7009,6 +7554,9 @@ function openComponents(): void {
 
         head.append(name, controls);
         row.append(head, hint);
+        if (runtimeList !== null) {
+          row.appendChild(runtimeList);
+        }
         list.appendChild(row);
       }
     };

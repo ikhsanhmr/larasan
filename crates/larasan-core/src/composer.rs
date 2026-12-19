@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::download::Fetcher;
 use crate::error::{Error, Result};
 use crate::paths::Layout;
 
@@ -61,6 +62,159 @@ pub struct ComposerReport {
     pub note_written: bool,
 }
 
+/// Indeks versi resmi Composer.
+///
+/// getcomposer.org menerbitkan daftar versi beserta jalur unduhannya dalam
+/// satu berkas JSON, jadi versi yang ditawarkan tidak ditulis di kode dan
+/// tidak menua sendiri.
+pub const VERSIONS_URL: &str = "https://getcomposer.org/versions";
+
+/// Saluran rilis Composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Saluran {
+    Stable,
+    Preview,
+}
+
+/// Satu versi Composer yang bisa dipasang.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersiTersedia {
+    pub versi: String,
+    pub url: String,
+    /// Berkas checksum resmi di samping phar-nya.
+    pub checksum_url: Option<String>,
+    pub saluran: Saluran,
+    /// Yang perlu dilihat pengguna sebelum memasang versi ini.
+    pub catatan: Option<String>,
+}
+
+/// Mengurai `https://getcomposer.org/versions`.
+///
+/// Bentuk berkasnya `{"stable": [...], "preview": [...]}`, setiap entri
+/// membawa `path`, `version`, dan `min_php_version`. Stable selalu di atas
+/// preview: versi preview bisa lebih tinggi nomornya, dan menaruhnya di atas
+/// membuat pengguna memilih rilis uji tanpa sadar.
+pub fn parse_versions(json: &str) -> Vec<VersiTersedia> {
+    #[derive(Deserialize)]
+    struct Entri {
+        path: String,
+        version: String,
+        #[serde(default)]
+        min_php_version: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Indeks {
+        #[serde(default)]
+        stable: Vec<Entri>,
+        #[serde(default)]
+        preview: Vec<Entri>,
+    }
+
+    let indeks: Indeks = match serde_json::from_str(json) {
+        Ok(indeks) => indeks,
+        Err(_) => return Vec::new(),
+    };
+
+    let ubah = |daftar: Vec<Entri>, saluran: Saluran| -> Vec<VersiTersedia> {
+        let mut hasil: Vec<VersiTersedia> = Vec::new();
+        for entri in daftar {
+            let versi = entri.version.trim().to_string();
+            if versi.is_empty() {
+                continue;
+            }
+            let jalur = entri.path.trim();
+            if jalur.is_empty() {
+                continue;
+            }
+            let jalur = if jalur.starts_with('/') {
+                jalur.to_string()
+            } else {
+                format!("/{jalur}")
+            };
+            let url = format!("https://getcomposer.org{jalur}");
+            let mut catatan: Vec<String> = Vec::new();
+            if saluran == Saluran::Preview {
+                catatan.push("Preview channel: this is not the stable release.".to_string());
+            }
+            if let Some(min) = entri
+                .min_php_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|min| !min.is_empty())
+            {
+                catatan.push(format!("Needs PHP {min} or newer."));
+            }
+            hasil.push(VersiTersedia {
+                checksum_url: Some(format!("{url}.sha256sum")),
+                catatan: if catatan.is_empty() {
+                    None
+                } else {
+                    Some(catatan.join(" "))
+                },
+                versi,
+                url,
+                saluran,
+            });
+        }
+        hasil.sort_by(|a, b| crate::version::compare_versions(&b.versi, &a.versi));
+        hasil
+    };
+
+    let mut hasil = ubah(indeks.stable, Saluran::Stable);
+    for satu in ubah(indeks.preview, Saluran::Preview) {
+        if !hasil.iter().any(|ada| ada.versi == satu.versi) {
+            hasil.push(satu);
+        }
+    }
+    hasil
+}
+
+/// Versi Composer yang terpasang lewat Larasan, terbaru lebih dulu.
+///
+/// Folder versi tanpa composer.phar tidak dihitung: itu sisa pemasangan yang
+/// gagal, dan menawarkannya sebagai terpasang membuat tombol Composer
+/// menjalankan berkas yang tidak ada.
+pub fn versi_terpasang(layout: &Layout) -> Vec<String> {
+    let dasar = layout.component_dir("composer");
+    let mut hasil: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dasar) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if dir.is_dir() && dir.join("composer.phar").is_file() {
+                hasil.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    hasil.sort_by(|a, b| crate::version::compare_versions(b, a));
+    hasil
+}
+
+/// composer.phar yang akan dipakai: versi terpasang terbaru.
+pub fn berkas_terpasang(layout: &Layout) -> Option<(String, PathBuf)> {
+    let versi = versi_terpasang(layout).into_iter().next()?;
+    let path = layout
+        .component_version_dir("composer", &versi)
+        .join("composer.phar");
+    Some((versi, path))
+}
+
+/// Mengambil daftar versi yang bisa dipasang dari getcomposer.org.
+///
+/// Daftar kosong dilaporkan sebagai galat, bukan dikembalikan apa adanya:
+/// layar yang kosong tanpa penjelasan membuat pengguna mengira Composer tidak
+/// punya rilis sama sekali.
+pub fn daftar_versi(fetcher: &dyn Fetcher) -> Result<Vec<VersiTersedia>> {
+    let teks = fetcher.fetch_text(VERSIONS_URL)?;
+    let daftar = parse_versions(&teks);
+    if daftar.is_empty() {
+        return Err(Error::Download(format!(
+            "getcomposer.org returned no Composer version at {VERSIONS_URL}"
+        )));
+    }
+    Ok(daftar)
+}
+
 /// Perintah yang akan dijalankan: php.exe dari versi PHP aktif, dengan
 /// composer.phar dan aksinya.
 ///
@@ -73,18 +227,11 @@ pub fn perintah(
     aksi: Aksi,
     versi_php: Option<&str>,
 ) -> Result<(PathBuf, Vec<String>)> {
-    let composer = crate::version::installed_versions(layout, "composer")
-        .unwrap_or_default()
-        .pop()
-        .map(|versi| {
-            layout
-                .component_version_dir("composer", &versi)
-                .join("composer.phar")
-        })
-        .filter(|path| path.is_file())
-        .ok_or_else(|| {
-            Error::config("Composer is not installed. Install it from Quick Add first.".to_string())
-        })?;
+    let (_, composer) = berkas_terpasang(layout).ok_or_else(|| {
+        Error::config(
+            "Composer is not installed. Install it from Tools > Components... first.".to_string(),
+        )
+    })?;
     if !situs.join("composer.json").is_file() {
         return Err(Error::config(format!(
             "{} has no composer.json, so there is nothing to {}",
@@ -324,6 +471,113 @@ mod tests {
         let phar = dir.join("composer.phar");
         std::fs::write(&phar, "").expect("phar");
         phar
+    }
+
+    const INDEKS: &str = r#"{
+      "stable": [
+        {"path":"/download/2.8.4/composer.phar","version":"2.8.4","min_php_version":"7.2.5"},
+        {"path":"/download/2.7.9/composer.phar","version":"2.7.9","min_php_version":"7.2.5"}
+      ],
+      "preview": [
+        {"path":"/download/2.9.0-RC1/composer.phar","version":"2.9.0-RC1","min_php_version":"7.2.5"}
+      ],
+      "snapshot": {"path":"/composer.phar","version":"9d5a1b","min_php_version":"7.2.5"}
+    }"#;
+
+    #[test]
+    fn indeks_composer_menaruh_stable_di_atas_preview() {
+        let daftar = parse_versions(INDEKS);
+        let versi: Vec<&str> = daftar.iter().map(|satu| satu.versi.as_str()).collect();
+        assert_eq!(
+            versi,
+            vec!["2.8.4", "2.7.9", "2.9.0-RC1"],
+            "stable dulu dan terbaru di atas; preview di bawah walaupun nomornya lebih tinggi"
+        );
+        assert_eq!(daftar[0].saluran, Saluran::Stable);
+        assert_eq!(daftar[2].saluran, Saluran::Preview);
+        assert_eq!(
+            daftar[0].url,
+            "https://getcomposer.org/download/2.8.4/composer.phar"
+        );
+        assert_eq!(
+            daftar[0].checksum_url.as_deref(),
+            Some("https://getcomposer.org/download/2.8.4/composer.phar.sha256sum")
+        );
+        assert!(
+            daftar[0]
+                .catatan
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Needs PHP 7.2.5"),
+            "syarat PHP ikut disebut: {:?}",
+            daftar[0].catatan
+        );
+        let preview = daftar[2].catatan.as_deref().unwrap_or_default();
+        assert!(
+            preview.contains("not the stable release"),
+            "versi preview harus disebut preview: {preview}"
+        );
+        // Snapshot tidak ditawarkan: nomornya bukan versi rilis.
+        assert!(!versi.contains(&"9d5a1b"), "{versi:?}");
+    }
+
+    #[test]
+    fn indeks_composer_yang_rusak_tidak_menawarkan_apa_pun() {
+        assert!(parse_versions("bukan json").is_empty());
+        assert!(parse_versions(r#"{"stable":[],"preview":[]}"#).is_empty());
+    }
+
+    #[test]
+    fn folder_composer_tanpa_phar_bukan_versi_terpasang() {
+        let dir = tempdir_aman();
+        let layout = siapkan(dir.path());
+        let kosong = layout.component_dir("composer").join("2.8.4");
+        std::fs::create_dir_all(&kosong).expect("folder");
+        assert!(
+            versi_terpasang(&layout).is_empty(),
+            "folder tanpa composer.phar bukan versi terpasang"
+        );
+        assert!(berkas_terpasang(&layout).is_none());
+
+        let phar = pasang_composer(&layout);
+        assert_eq!(versi_terpasang(&layout), vec!["2.7.0"]);
+        let (versi, berkas) = berkas_terpasang(&layout).expect("terpasang");
+        assert_eq!(versi, "2.7.0");
+        assert_eq!(berkas, phar);
+    }
+
+    #[test]
+    fn versi_terpasang_composer_memakai_yang_terbaru() {
+        let dir = tempdir_aman();
+        let layout = siapkan(dir.path());
+        pasang_composer(&layout);
+        let baru = layout.component_dir("composer").join("2.8.4");
+        std::fs::create_dir_all(&baru).expect("folder");
+        std::fs::write(baru.join("composer.phar"), "").expect("phar");
+        assert_eq!(versi_terpasang(&layout), vec!["2.8.4", "2.7.0"]);
+        assert_eq!(
+            berkas_terpasang(&layout).expect("terpasang").0,
+            "2.8.4",
+            "versi terbaru yang dipakai"
+        );
+    }
+
+    #[test]
+    fn daftar_versi_composer_kosong_dilaporkan() {
+        struct Kosong;
+        impl Fetcher for Kosong {
+            fn fetch(&self, url: &str, _dest: &Path) -> Result<()> {
+                Err(Error::Download(format!("{url} tidak boleh diunduh")))
+            }
+            fn fetch_text(&self, _url: &str) -> Result<String> {
+                Ok("{}".to_string())
+            }
+        }
+        let pesan = daftar_versi(&Kosong)
+            .expect_err("daftar kosong harus jadi galat")
+            .to_string();
+        assert!(pesan.contains("no Composer version"), "{pesan}");
+        assert!(pesan.contains("getcomposer.org"), "{pesan}");
     }
 
     #[test]

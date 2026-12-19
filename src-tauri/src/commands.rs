@@ -179,11 +179,14 @@ fn perbaiki_apache_kalau_perlu(state: &AppState) -> Result<Option<String>, Strin
 #[tauri::command]
 pub async fn start_all(urutan: u64, state: State<'_, AppState>) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     let state = state.inner().clone();
@@ -202,11 +205,14 @@ pub async fn start_all(urutan: u64, state: State<'_, AppState>) -> Result<Action
 #[tauri::command]
 pub async fn stop_all(urutan: u64, state: State<'_, AppState>) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     let state = state.inner().clone();
@@ -362,6 +368,60 @@ pub async fn install_component(
     })
 }
 
+/// Daftar versi Node.js atau Python yang bisa dipasang, dari indeks vendor.
+#[tauri::command]
+pub async fn runtime_versions(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::runtime::VersiRuntime>, String> {
+    state.with(|core| core.runtime_versions(&id).map_err(error_text))
+}
+
+/// Daftar versi Composer yang bisa dipasang, dari getcomposer.org.
+#[tauri::command]
+pub async fn composer_versions(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::composer::VersiTersedia>, String> {
+    state.with(|core| core.composer_versions().map_err(error_text))
+}
+
+/// Menjalankan backup otomatis kalau jadwalnya sudah tiba.
+#[tauri::command]
+pub async fn backup_otomatis(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state
+        .with(|core| core.backup_otomatis().map_err(error_text))
+        .map(|hasil| hasil.map(|path| path.to_string_lossy().to_string()))
+}
+
+/// Situs yang sedang diekspos ngrok, kalau tunnel menyala.
+#[tauri::command]
+pub async fn ngrok_situs(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.with(|core| Ok(core.ngrok_situs()))
+}
+
+/// Menyalakan tunnel ngrok untuk satu situs, dengan host header situs itu.
+#[tauri::command]
+pub async fn ngrok_start_situs(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::engine::NgrokTunnel, String> {
+    state.with(|core| core.ngrok_start_situs(&name).map_err(error_text))
+}
+
+/// Daftar versi phpMyAdmin yang bisa dipasang, dari phpmyadmin.net.
+#[tauri::command]
+pub async fn phpmyadmin_versions(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::runtime::VersiRuntime>, String> {
+    state.with(|core| core.phpmyadmin_versions().map_err(error_text))
+}
+
+/// Versi Composer yang akan dipakai, kalau ada yang terpasang.
+#[tauri::command]
+pub async fn composer_terpasang(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.with(|core| Ok(core.composer_terpasang()))
+}
+
 #[tauri::command]
 pub async fn switch_version(
     id: String,
@@ -373,8 +433,26 @@ pub async fn switch_version(
 }
 
 #[tauri::command]
-pub async fn profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, String> {
+pub async fn profiles(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::engine::ProfileView>, String> {
     state.with(|core| Ok(core.profiles()))
+}
+
+/// Menyimpan profil: menambah yang baru atau mengubah isi yang sudah ada.
+#[tauri::command]
+pub async fn save_profile(
+    name: String,
+    profile: Profile,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.with(|core| core.save_profile(&name, profile).map_err(error_text))
+}
+
+/// Menghapus profil. Profil bawaan ditolak backend, bukan hanya di UI.
+#[tauri::command]
+pub async fn delete_profile(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.delete_profile(&name).map_err(error_text))
 }
 
 #[tauri::command]
@@ -384,11 +462,14 @@ pub async fn start_profile(
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     // B-30: satu profil menyalakan beberapa layanan sekaligus.
@@ -688,11 +769,14 @@ pub async fn stop_profile(
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     let state = state.inner().clone();
@@ -953,6 +1037,12 @@ pub async fn clean_postgres_remnants(
 ) -> Result<larasan_core::cleanup::CleanupReport, String> {
     let _kegiatan = state.mulai_kegiatan(Kegiatan::Pembersihan);
     state.with(|core| Ok(larasan_core::cleanup::bersihkan(core.layout())))
+}
+
+/// Membuat database contoh dan pengguna PostgreSQL dari panel Database.
+#[tauri::command]
+pub async fn create_postgres_database(state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.buat_database_postgres().map_err(error_text))
 }
 
 #[tauri::command]

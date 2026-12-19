@@ -8,6 +8,7 @@
 #
 # Baris kosong dan baris yang mulai dengan # diabaikan.
 komponen: folder versi tanpa program disebut apa adanya
+backup otomatis dipanggil sekali saat aplikasi dibuka
 sakelar 34x18 muat di baris 28 px
 Quick app hanya menawarkan Blank project dan Laravel
 dialog Quick App satu kolom nama tanpa checksum
@@ -163,7 +164,7 @@ menu memuat aksi yang dulu di bar bawah
 Startup: dua centang terpisah dan yang pertama dibaca dari autostart()
 Startup: mengubah centang memanggil set_autostart dengan nilai barunya
 Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku
-detail situs: dibuka dari nama situs dengan tiga aksi dan enam kartu
+detail situs: dibuka dari nama situs dengan tiga aksi dan tujuh kartu
 blok hosts hanya-baca dirender dan bisa diklik pada 860x560
 blok hosts hanya-baca dirender dan bisa diklik pada 150 persen (573x373)
 lencana ekstensi 'not loaded' terbaca di tema gelap
@@ -182,6 +183,8 @@ Berkas: folder dibedakan dari berkas dan ukurannya terbaca
 Berkas: waktu ubah tampil dan entri tanpa waktu dibiarkan kosong
 Catatan: berkas yang belum ada dibaca sebagai catatan kosong, bukan galat
 Catatan: Save mengirim isi kotak catatan dan menandai waktu tersimpan
+ngrok: kartu situs menyebut belum ada tunnel dan tidak menampilkan tautan
+ngrok: Copy link saat tunnel mati menyalin pesan, bukan tautan lama
 composer: dua tombol di kartu PHP, bukan aksi utama
 composer: install mengirim aksi install dan menyebut berkas lognya
 composer: hasil yang berhasil menyebut skrip proyek dilewati
@@ -192,6 +195,7 @@ composer: keluaran gagal menyebut kode keluar dan berkas lognya
 proses: bagian Processes tampil dari list_site_services
 proses: keadaan berjalan atau berhenti terbaca, perintah dipotong dengan tooltip lengkap
 proses: entri berhenti menawarkan Start, entri menyala menawarkan Stop
+proses: tombol Log menampilkan baris terakhir proses itu
 proses: Start mengirim nama situs dan nama entri, lalu keadaan diperbarui
 Catatan: penolakan karena lebih dari 1 MB ditampilkan apa adanya
 Berkas: folder kosong dikatakan kosong
@@ -242,6 +246,11 @@ Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas
 Sites: ikon situs yang dijeda terlihat mati di ketiga tema
 kontrol mati tidak memakai kursor tangan
 Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
+Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim
+Profiles: Switch now mengirim start_profile sekali
+Profiles: Delete mati untuk profil bawaan, dengan alasannya
+Profiles: editor menolak profil tanpa layanan sebelum Save
+Profiles: Save mengirim profil yang diedit ke backend
 Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya
 Database: sebelum backup, database dan tujuannya disebut
 Database: hasil backup menyebut nama berkas dan ukurannya
@@ -287,3 +296,14 @@ layanan: chip port memakai port konfigurasi, bukan port pengaturan
 detail situs: port yang berbeda dari pengaturan ditandai jelas
 layanan: port yang tidak terbaca ditulis unknown beserta berkas yang dicoba
 detail situs: port yang tidak terbaca ditulis unknown, bukan angka pengaturan
+layanan: port PostgreSQL yang tidak terbaca ditulis unknown beserta berkasnya
+layanan: port PostgreSQL tampil sebagai chip dari konfigurasinya
+Database: PostgreSQL disebut dengan port konfigurasinya dan tombol SQLsan
+Database: tombol buat database contoh memanggil perintahnya
+komponen: daftar versi Node.js dibaca dari indeks vendor
+komponen: memilih versi mengisi kolom versi, bukan langsung memasang
+komponen: daftar versi Composer dibaca dari getcomposer.org
+komponen: versi preview Composer disebut preview dan checksum tidak perlu diketik
+komponen: daftar versi phpMyAdmin dibaca dari phpmyadmin.net
+komponen: memilih phpMyAdmin mengisi versi dan menyebut checksum diambil dari vendornya
+composer: versi terpasang disebut dari backend, bukan ditebak UI

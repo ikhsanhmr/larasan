@@ -292,7 +292,7 @@ pub fn plan(layout: &Layout, mkcert_exe: &Path, tld: &str, name: &str) -> Result
     let name = vhost::validate_name(name)?;
     if !mkcert_exe.exists() {
         return Err(Error::process(format!(
-            "mkcert is not installed ({} is missing). Install it with Quick Add first",
+            "mkcert is not installed ({} is missing). Install it from Tools > Components... first",
             mkcert_exe.display()
         )));
     }

@@ -88,7 +88,7 @@
     settings: {
       tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
       php_fastcgi_port: 9000, web_server: "apache",
-      hosts_path: null, backup_keep: 7, autostart_on_launch: false,
+      hosts_path: null, backup_keep: 7, backup_interval_hours: 6, autostart_on_launch: false,
       system_php_dir: null, theme: "light", auto_download_updates: true
     },
     // port_aktif: port yang dibaca backend dari konfigurasi yang dipakai,
@@ -115,6 +115,13 @@
         uptime_secs: null, detail: "stopped",
         port_aktif: { ports: [3306], berkas: ["C:\\larasan\\etc\\mysql\\my.ini"], galat: null }
       },
+      {
+        id: "postgres", display: "PostgreSQL", running: false, pid: null, ports: [5433],
+        uptime_secs: null, detail: "stopped",
+        port_aktif: PARAMS.get("pgport") === "unknown"
+          ? { ports: [], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: "postgresql.conf could not be read: access is denied" }
+          : { ports: [5433], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: null }
+      },
       { id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null, ports: [], uptime_secs: null, detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "not installed" }
     ],
     sites: [
@@ -135,7 +142,12 @@
         port_php: { ports: [], berkas: ["C:\\larasan\\etc\\vhosts\\apache-blog.conf"], galat: "blog is paused, so its virtual host is commented out" }
       }
     ],
+    backup_terakhir_detik: PARAMS.get("backuppernah") === "1" ? 1766000000 : null,
+    backup_gagal_terakhir: PARAMS.get("backupgagal") === "1"
+      ? "mysqldump could not read the database (exit status: 2)"
+      : null,
     databases: [
+      { engine: "postgres", host: "127.0.0.1", port: 5433, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\postgres-app-password.txt", ready: PARAMS.get("pgready") === "1" },
       { engine: "mysql", host: "127.0.0.1", port: 3306, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\mysql-app-password.txt", ready: true }
     ],
     components: [
@@ -158,11 +170,11 @@
   // Lima profil bawaan engine (crates/larasan-core/src/profiles.rs). UI tidak
   // mengubah definisi ini, hanya menampilkannya.
   const PROFILES = [
-    { name: "Web klasik", description: "Apache, PHP, MySQL", services: ["apache", "php", "mysql"], web_server: "apache", php_version: "8.3.14" },
-    { name: "Web modern", description: "Nginx, PHP", services: ["nginx", "php"], web_server: "nginx", php_version: "8.3.14" },
+    { bawaan: true, name: "Web klasik", description: "Apache, PHP, MySQL", services: ["apache", "php", "mysql"], web_server: "apache", php_version: "8.3.14" },
+    { bawaan: true, name: "Web modern", description: "Nginx, PHP", services: ["nginx", "php"], web_server: "nginx", php_version: "8.3.14" },
     { name: "Node", description: "Nginx sebagai proxy, Node.js", services: ["nginx", "node"], web_server: "nginx", php_version: null },
     { name: "Python", description: "Nginx sebagai proxy, Python", services: ["nginx", "python"], web_server: "nginx", php_version: null },
-    { name: "Minimal", description: "MySQL saja", services: ["mysql"], web_server: null, php_version: null }
+    { bawaan: true, name: "Minimal", description: "MySQL saja", services: ["mysql"], web_server: null, php_version: null }
   ];
 
   // Backup yang dibuat selama sesi ini, ditambahkan ke manifest seperti backend.
@@ -220,6 +232,17 @@
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   window.__CALLS__ = [];
+  // Harness tidak punya izin clipboard, jadi tulisannya dicatat di sini supaya
+  // pemeriksaan bisa melihat apa yang benar-benar disalin pengguna.
+  window.__COPIED__ = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text) => {
+        window.__COPIED__.push(text);
+      },
+    },
+  });
   window.__TAURI_INTERNALS__ = {
     invoke: async (cmd, args) => {
       window.__CALLS__.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
@@ -347,6 +370,10 @@
       if (cmd === "set_site_paused") return syncReport();
       if (cmd === "tail_log") {
         if (LOGFAIL) throw "could not read C:\\laragon\\logs\\apache.log: access is denied";
+        // Log proses Procfile: yang ditulis proses itu, bukan log Apache.
+        if (String(args.service || "").includes(":")) {
+          return ["Larasan dev server listening on http://127.0.0.1:8081", "GET / 200 4ms"];
+        }
         // C2: berkas biner ditolak backend dengan pesan yang bisa dibaca.
         if (PARAMS.get("logbiner") === "1") {
           throw "C:\\laragon\\logs\\apache.log is not a text log: it contains binary data, so Larasan will not show it. Open it with the program that wrote it.";
@@ -370,8 +397,41 @@
       if (cmd === "read_php_ini") return "; php.ini for Larasan\nmemory_limit = 512M\n";
       if (cmd === "catalog_templates") return [
         { id: "apache", display: "Apache", homepage: "https://www.apachelounge.com", url_template: "https://x/{v}.zip", checksum_url_template: null, notes: "" },
-        { id: "php", display: "PHP", homepage: "https://windows.php.net", url_template: "https://x/{v}.zip", checksum_url_template: "https://x/{v}.sha256", notes: "" }
+        { id: "php", display: "PHP", homepage: "https://windows.php.net", url_template: "https://x/{v}.zip", checksum_url_template: "https://x/{v}.sha256", notes: "" },
+        { id: "node", display: "Node.js", homepage: "https://nodejs.org", url_template: "https://nodejs.org/dist/v{v}/node-v{v}-win-x64.zip", checksum_url_template: "https://nodejs.org/dist/v{v}/SHASUMS256.txt", notes: "" },
+        { id: "python", display: "Python (embeddable)", homepage: "https://www.python.org", url_template: "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip", checksum_url_template: null, notes: "" },
+        { id: "phpmyadmin", display: "phpMyAdmin", homepage: "https://www.phpmyadmin.net/downloads/", url_template: "https://files.phpmyadmin.net/phpMyAdmin/{v}/phpMyAdmin-{v}-all-languages.zip", checksum_url_template: "https://files.phpmyadmin.net/phpMyAdmin/{v}/phpMyAdmin-{v}-all-languages.zip.sha256", notes: "" },
+        { id: "composer", display: "Composer", homepage: "https://getcomposer.org/download/", url_template: "https://getcomposer.org/download/{v}/composer.phar", checksum_url_template: "https://getcomposer.org/download/{v}/composer.phar.sha256sum", notes: "Official composer.phar, checksum from getcomposer.org." }
       ];
+      if (cmd === "runtime_versions") {
+        if (args.id === "node") {
+          return [
+            { versi: "22.11.0", url: "https://nodejs.org/dist/v22.11.0/node-v22.11.0-win-x64.zip", checksum_url: "https://nodejs.org/dist/v22.11.0/SHASUMS256.txt", catatan: null },
+            { versi: "20.18.1", url: "https://nodejs.org/dist/v20.18.1/node-v20.18.1-win-x64.zip", checksum_url: "https://nodejs.org/dist/v20.18.1/SHASUMS256.txt", catatan: null }
+          ];
+        }
+        if (args.id === "python") {
+          return [
+            { versi: "3.13.1", url: "https://www.python.org/ftp/python/3.13.1/python-3.13.1-embed-amd64.zip", checksum_url: null, catatan: "python.org publishes no checksum file for the embeddable package, so paste its SHA256 before installing. The package has no pip." }
+          ];
+        }
+        return [];
+      }
+      // getcomposer.org/versions: stable dulu, preview di bawahnya walaupun
+      // nomor versinya lebih tinggi.
+      if (cmd === "composer_versions") return [
+        { versi: "2.8.4", url: "https://getcomposer.org/download/2.8.4/composer.phar", checksum_url: "https://getcomposer.org/download/2.8.4/composer.phar.sha256sum", saluran: "stable", catatan: "Needs PHP 7.2.5 or newer." },
+        { versi: "2.7.9", url: "https://getcomposer.org/download/2.7.9/composer.phar", checksum_url: "https://getcomposer.org/download/2.7.9/composer.phar.sha256sum", saluran: "stable", catatan: "Needs PHP 7.2.5 or newer." },
+        { versi: "2.9.0-RC1", url: "https://getcomposer.org/download/2.9.0-RC1/composer.phar", checksum_url: "https://getcomposer.org/download/2.9.0-RC1/composer.phar.sha256sum", saluran: "preview", catatan: "Preview channel: this is not the stable release. Needs PHP 7.2.5 or newer." }
+      ];
+      if (cmd === "phpmyadmin_versions") return [
+        { versi: "5.2.3", url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip", checksum_url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip.sha256", catatan: null },
+        { versi: "5.2.2", url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip", checksum_url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip.sha256", catatan: null },
+        { versi: "5.2.0-rc1", url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.0-rc1/phpMyAdmin-5.2.0-rc1-all-languages.zip", checksum_url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.0-rc1/phpMyAdmin-5.2.0-rc1-all-languages.zip.sha256", catatan: "Pre-release: this is not the stable release." }
+      ];
+      if (cmd === "composer_terpasang") {
+        return PARAMS.get("composerbelum") === "1" ? null : "2.8.4";
+      }
       if (cmd === "setup_plan") return {
         missing: ["apache", "mariadb"],
         items: [
@@ -428,7 +488,7 @@
       }
       if (cmd === "profiles") return PROFILES;
       if (cmd === "composer_run") {
-        if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Tools > Components... first.";
         if (PARAMS.get("composerjson") === "1") throw "C:\\laragon\\www\\laravel-app has no composer.json, so there is nothing to " + args.action;
         if (PARAMS.get("composerbad") === "1") {
           return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app.log", note_written: true };
@@ -436,7 +496,7 @@
         return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app.log", note_written: PARAMS.get("composernote") !== "0" };
       }
       if (cmd === "open_phpmyadmin") {
-        if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Tools > Components... first.";
         if (PARAMS.get("pmadbfail") === "1") throw "MariaDB is not running, so phpMyAdmin cannot connect. Start MariaDB first.";
         return "http://phpmyadmin.test";
       }
@@ -464,10 +524,36 @@
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
         return { started: profile.services, failed: [], skipped: [], notes: [] };
       }
+      if (cmd === "ngrok_situs") return PARAMS.get("ngroksitus") || null;
+      if (cmd === "ngrok_start_situs") {
+        return {
+          site: args.name,
+          host: `${args.name}.test`,
+          replaced: PARAMS.get("ngrokreplace") || null,
+          log_path: "C:\\larasan\\logs\\ngrok.log",
+        };
+      }
+      if (cmd === "backup_otomatis") {
+        if (PARAMS.get("backupgagal") === "1") throw "Backup of database larasan failed: mysqldump could not read the database (exit status: 2).";
+        return null;
+      }
+      if (cmd === "save_profile") return null;
+      if (cmd === "delete_profile") {
+        if (PARAMS.get("hapusbawaan") === "1") {
+          throw "profile 'Web klasik' is built in, so it cannot be deleted; change its contents instead";
+        }
+        return null;
+      }
       if (cmd === "start_profile") {
         if (PROFILEFAIL) return { started: [], failed: ["node: the service is not installed"], skipped: [], notes: ["ngrok is not installed"] };
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
-        return { started: profile.services, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
+        // Berpindah: service yang menyala dan tidak ada di profil ini
+        // dilaporkan berhenti, sama seperti backend.
+        const menyala = (SNAPSHOT.services || [])
+          .filter((service) => service.running || (MYSQL && service.id === "mysql"))
+          .map((service) => service.id);
+        const stopped = menyala.filter((id) => !profile.services.includes(id));
+        return { started: profile.services, stopped, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
       }
       if (cmd === "start_service") {
         // servicelambat=<ms>: menyalakan layanan ditahan selama itu, seperti

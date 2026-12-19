@@ -149,6 +149,12 @@ pub struct Snapshot {
     pub notes: Vec<String>,
     /// Keterangan sambungan database awal (user, database, port, berkas sandi).
     pub databases: Vec<dbinit::Access>,
+    /// Waktu backup otomatis terakhir yang berhasil (detik epoch).
+    #[serde(default)]
+    pub backup_terakhir_detik: Option<u64>,
+    /// Kegagalan backup otomatis terakhir, kalau ada.
+    #[serde(default)]
+    pub backup_gagal_terakhir: Option<String>,
     /// Folder proyek pengguna (`Documents\Larasan\www` pada pemasangan biasa).
     pub www_path: PathBuf,
     /// Peringatan tetap: folder proyek masih di dalam folder pemasangan, jadi
@@ -172,12 +178,40 @@ pub struct Snapshot {
     pub folder_data_baru: Option<PathBuf>,
 }
 
+/// Profil seperti yang dilihat UI: isinya, plus apakah profil itu bawaan.
+///
+/// Penandanya dihitung di sini, bukan disimpan di state dan bukan disalin ke
+/// UI: daftar nama bawaan hanya ada di satu tempat (`profiles::bawaan`), jadi
+/// tombol Delete di UI tidak perlu tahu namanya sendiri.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProfileView {
+    #[serde(flatten)]
+    pub profil: crate::profiles::Profile,
+    pub bawaan: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActionReport {
     pub started: Vec<String>,
     pub failed: Vec<String>,
     pub skipped: Vec<String>,
+    /// Service yang dihentikan karena tidak ada di profil yang dinyalakan.
+    /// Kosong pada laporan yang bukan perpindahan profil.
+    #[serde(default)]
+    pub stopped: Vec<String>,
     pub notes: Vec<String>,
+}
+
+/// Tunnel ngrok untuk satu situs, seperti yang dilaporkan ke UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NgrokTunnel {
+    /// Situs yang diekspos.
+    pub site: String,
+    /// Host header yang dikirim ngrok, mis. "blog.test".
+    pub host: String,
+    /// Situs yang tadinya diekspos, kalau tunnel ini menggantikannya.
+    pub replaced: Option<String>,
+    pub log_path: String,
 }
 
 /// Satu proses dari `Procfile` sebuah situs, seperti yang dilihat UI.
@@ -273,6 +307,12 @@ pub struct Larasan {
     /// Hak Administrator tidak berubah selama proses hidup, dan memeriksanya
     /// berarti membuat proses `net session` baru. Jadi dihitung sekali.
     elevated: bool,
+    /// Pekerjaan database yang sedang berjalan ("backup" atau "restore").
+    ///
+    /// Hanya di memori. Dua dump yang berjalan bersamaan bisa saling menimpa
+    /// berkas sementaranya, dan backup otomatis yang mulai di tengah restore
+    /// memotret database yang setengah dipulihkan.
+    sibuk: Option<&'static str>,
     /// Versi PHP yang gagal dinyalakan, beserta kalimat untuk situs yang
     /// memakainya. Hanya ada di memori: sesudah aplikasi dibuka lagi,
     /// kenyataannya dibaca ulang dari status proses.
@@ -396,6 +436,7 @@ impl Larasan {
             manager,
             hosts_path,
             elevated,
+            sibuk: None,
             php_gagal: std::collections::BTreeMap::new(),
             ekstensi_php: Vec::new(),
             migrasi_gagal: None,
@@ -784,6 +825,23 @@ impl Larasan {
         format!("{label} is not installed{ekor}")
     }
 
+    /// Galat untuk berkas bawaan komponen yang hilang.
+    ///
+    /// Sebabnya berbeda dan pengguna butuh kalimat yang berbeda: folder versi
+    /// yang tidak ada berarti komponennya belum terpasang, sedangkan folder
+    /// yang ada tanpa berkas bawaannya berarti pemasangannya tidak lengkap dan
+    /// jalan keluarnya Repair, bukan memasang lagi (folder versi yang sudah
+    /// ada ditolak pemasangan).
+    fn berkas_bawaan_hilang(&self, id: &str, label: &str, relative: &str) -> Error {
+        match self.active_dir(id) {
+            Some(dir) => Error::process(format!(
+                "{label} is installed at {}, but {relative} is missing from that folder. Press Repair on {label} in Components.",
+                dir.display()
+            )),
+            None => Error::process(format!("{label} is not installed")),
+        }
+    }
+
     fn component_exe(&self, id: &str, relative: &str) -> Option<PathBuf> {
         let active = self.versi_aktif_disk(id)?;
         let path = self
@@ -795,6 +853,32 @@ impl Larasan {
         } else {
             None
         }
+    }
+
+    /// Daftar versi Node.js atau Python yang bisa dipasang, dari indeks resmi
+    /// vendor. Daftarnya tidak disimpan: indeks vendor bergerak, dan daftar
+    /// yang disimpan akan menua tanpa ada yang tahu.
+    pub fn runtime_versions(&self, id: &str) -> Result<Vec<crate::runtime::VersiRuntime>> {
+        crate::runtime::daftar_versi(id, &crate::download::CurlFetcher::system())
+    }
+
+    /// Daftar versi Composer yang bisa dipasang, dari getcomposer.org.
+    pub fn composer_versions(&self) -> Result<Vec<crate::composer::VersiTersedia>> {
+        crate::composer::daftar_versi(&crate::download::CurlFetcher::system())
+    }
+
+    /// Daftar versi phpMyAdmin yang bisa dipasang, dari halaman rilis resmi.
+    pub fn phpmyadmin_versions(&self) -> Result<Vec<crate::runtime::VersiRuntime>> {
+        crate::phpmyadmin::daftar_versi(&crate::download::CurlFetcher::system())
+    }
+
+    /// Versi Composer yang akan dipakai Larasan, kalau ada yang terpasang.
+    ///
+    /// Dibaca dari folder komponen, bukan dari pengaturan: satu-satunya
+    /// composer.phar yang benar-benar bisa dijalankan adalah yang ada di
+    /// folder versi, dan itulah yang dilaporkan.
+    pub fn composer_terpasang(&self) -> Option<String> {
+        crate::composer::berkas_terpasang(&self.layout).map(|(versi, _)| versi)
     }
 
     /// PATH untuk proses yang dijalankan Larasan: folder bin komponen aktif di
@@ -1311,6 +1395,20 @@ impl Larasan {
             None => notes.push(self.catatan_komponen_mati("mariadb", "MariaDB", "")),
         }
 
+        // PostgreSQL: hanya kalau benar-benar terpasang. Portnya dari
+        // postgresql.conf, jadi service ini memakai angka yang sama dengan
+        // yang dilaporkan UI - dan kalau berkasnya tidak terbaca, portnya
+        // kosong, bukan angka karangan.
+        if let Some(base) = self.active_dir(crate::postgres::ID) {
+            // Nama programnya dihitung postgres::exe_server, bukan ditulis di
+            // sini: di Windows postgres.exe, di Linux postgres.
+            let exe = crate::postgres::exe_server(&base);
+            if exe.is_file() {
+                let port = crate::postgres::baca_port(&self.layout).utama();
+                specs.push(crate::postgres::spec(&exe, &self.layout, port));
+            }
+        }
+
         for entry in self.custom_services() {
             specs.push(entry);
         }
@@ -1553,6 +1651,9 @@ impl Larasan {
     /// Mengembalikan `None` untuk service yang bukan database. Galatnya tidak
     /// mematikan service yang sudah jalan; pemanggil menampilkannya apa adanya.
     fn prepare_database_access(&mut self, id: &str) -> Option<Result<String>> {
+        if id == crate::postgres::ID {
+            return Some(self.buat_database_postgres());
+        }
         if id != "mysql" {
             return None;
         }
@@ -1566,6 +1667,81 @@ impl Larasan {
                 access.password_path.display()
             )
         }))
+    }
+
+    /// Membuat database contoh dan pengguna PostgreSQL, sekali saja.
+    ///
+    /// Idempoten: kalau objeknya sudah ada, `psql` menjawab "already exists"
+    /// dan itu bukan kegagalan. Penandanya ditulis sesudah keduanya berhasil,
+    /// jadi panel tidak mengaku siap sebelum benar-benar ada.
+    pub fn buat_database_postgres(&mut self) -> Result<String> {
+        let base = self.active_dir(crate::postgres::ID).ok_or_else(|| {
+            Error::config("PostgreSQL is not installed, so it has no sample database".to_string())
+        })?;
+        let port = crate::postgres::baca_port(&self.layout)
+            .utama()
+            .ok_or_else(|| {
+                Error::config(
+                    "PostgreSQL's port could not be read from postgresql.conf, so the sample database cannot be created yet".to_string(),
+                )
+            })?;
+        if !self
+            .manager
+            .status(crate::postgres::ID)
+            .map(|status| status.running)
+            .unwrap_or(false)
+        {
+            return Err(Error::config(
+                "Start PostgreSQL first; the sample database is created while it is running."
+                    .to_string(),
+            ));
+        }
+        let psql = base.join("bin").join(crate::platform::exe_name("psql"));
+        if !psql.is_file() {
+            return Err(Error::config(format!(
+                "{} is missing from the PostgreSQL folder, so the sample database cannot be created",
+                psql.display()
+            )));
+        }
+        let access = crate::postgres::akses(&self.layout, port);
+        std::fs::create_dir_all(self.layout.secrets())
+            .map_err(|err| Error::io(self.layout.secrets(), err))?;
+        let sandi = match crate::secret::read(&access.password_path) {
+            Some(sandi) => sandi,
+            None => {
+                let baru = crate::secret::generate_password()?;
+                crate::secret::write(&access.password_path, &format!("{baru}\n"))?;
+                baru
+            }
+        };
+        for sql in crate::postgres::pernyataan_contoh(&sandi) {
+            let mut command = std::process::Command::new(&psql);
+            command.args(crate::postgres::argumen_psql(port, &sql));
+            command.stdin(std::process::Stdio::null());
+            crate::platform::hide_console(&mut command);
+            let output = command
+                .output()
+                .map_err(|err| Error::config(format!("psql could not be started: {err}")))?;
+            if output.status.success() {
+                continue;
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            if crate::postgres::sudah_ada(&stderr) {
+                continue;
+            }
+            return Err(Error::config(format!(
+                "PostgreSQL refused the sample database: {}",
+                stderr.trim()
+            )));
+        }
+        let marker = crate::postgres::marker_path(&self.layout);
+        crate::paths::write_atomic(&marker, b"ok\n")?;
+        Ok(format!(
+            "database {} and user {} are ready, the password is in {}",
+            access.database,
+            access.user,
+            access.password_path.display()
+        ))
     }
 
     /// Mencari port bebas mulai dari `mulai`, melewati port yang sudah dipakai
@@ -1768,8 +1944,70 @@ impl Larasan {
     pub fn ensure_database_initialised(&mut self, id: &str) -> Result<()> {
         match id {
             "mysql" => self.init_mariadb(),
+            "postgres" => self.init_postgres(),
             _ => Ok(()),
         }
+    }
+
+    /// Menyiapkan data directory PostgreSQL sekali saja.
+    ///
+    /// Idempoten lewat penanda `PG_VERSION`. Port yang ditulis ke
+    /// `postgresql.conf` adalah port bebas pertama mulai 5432, supaya
+    /// pemasangan baru tidak gagal hanya karena 5432 sudah dipakai program
+    /// lain. Sesudah itu portnya hanya dibaca, tidak pernah diubah diam-diam.
+    fn init_postgres(&mut self) -> Result<()> {
+        let Some(base) = self.active_dir(crate::postgres::ID) else {
+            return Ok(());
+        };
+        let data = crate::postgres::datadir(&self.layout);
+        if crate::postgres::sudah_disiapkan(&data) {
+            return Ok(());
+        }
+        let initdb = crate::postgres::exe_initdb(&base);
+        if !initdb.is_file() {
+            return Err(crate::postgres::galat_siapkan(
+                &data,
+                format!(
+                    "{} is missing from the PostgreSQL folder {}",
+                    initdb.display(),
+                    base.display()
+                ),
+            ));
+        }
+        std::fs::create_dir_all(&data).map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("the folder could not be created: {err}"))
+        })?;
+        let mut command = std::process::Command::new(&initdb);
+        command.args(crate::postgres::argumen_initdb(&data));
+        command.stdin(std::process::Stdio::null());
+        crate::platform::hide_console(&mut command);
+        let output = command.output().map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("initdb could not be started: {err}"))
+        })?;
+        if !output.status.success() {
+            let pesan = String::from_utf8_lossy(&output.stderr);
+            let ekor: Vec<&str> = pesan.lines().rev().take(3).collect();
+            return Err(crate::postgres::galat_siapkan(
+                &data,
+                format!(
+                    "initdb failed ({}): {}",
+                    output.status,
+                    ekor.into_iter().rev().collect::<Vec<_>>().join(" ")
+                ),
+            ));
+        }
+        // Port ditulis ke postgresql.conf, bukan diberikan lewat argumen -p:
+        // angka itu yang dibaca server dan yang dilaporkan UI.
+        let port = (crate::postgres::DEFAULT_PORT..=crate::postgres::DEFAULT_PORT + 20)
+            .find(|port| crate::ports::is_free(*port))
+            .unwrap_or(crate::postgres::DEFAULT_PORT);
+        let conf = crate::postgres::conf_path(&self.layout);
+        let teks = std::fs::read_to_string(&conf).unwrap_or_default();
+        let isi = crate::postgres::sisipkan_konfigurasi(&teks, port);
+        crate::paths::write_atomic(&conf, isi.as_bytes()).map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("postgresql.conf: {err}"))
+        })?;
+        Ok(())
     }
 
     fn init_mariadb(&mut self) -> Result<()> {
@@ -2001,13 +2239,62 @@ impl Larasan {
                 }
             }
         }
+        // Versi database yang dipatok profil diterapkan dengan aturan yang
+        // sama seperti versi PHP: hanya kalau versinya terpasang. Versi yang
+        // tidak terpasang tidak menggagalkan perpindahan profil - sisanya
+        // tetap dijalankan - tetapi disebutkan di laporan, karena diam-diam
+        // memakai versi lain membuat pengguna mengira susunannya sesuai profil.
+        let mut catatan_versi: Vec<String> = Vec::new();
+        for (id, versi) in [
+            ("mysql", plan.mysql_version.as_ref()),
+            ("postgres", plan.postgres_version.as_ref()),
+        ] {
+            let Some(versi) = versi else { continue };
+            let terpasang = self
+                .state
+                .components
+                .get(id)
+                .map(|entry| entry.versions.iter().any(|ada| ada == versi))
+                .unwrap_or(false);
+            if !terpasang {
+                let aktif = self
+                    .state
+                    .components
+                    .get(id)
+                    .and_then(|entry| entry.active.clone())
+                    .unwrap_or_else(|| "nothing".to_string());
+                catatan_versi.push(format!(
+                    "profile '{}' pins {id} {versi}, but that version is not installed; {id} stays on {aktif}",
+                    profile.name
+                ));
+                continue;
+            }
+            if let Some(entry) = self.state.components.get_mut(id) {
+                entry.active = Some(versi.clone());
+            }
+        }
         self.save()?;
 
+        // Berpindah profil, bukan menumpuk: service yang menyala dan tidak ada
+        // di profil ini dihentikan lebih dulu, dan laporannya menyebut apa
+        // yang berhenti. Membiarkannya menyala membuat pengguna mengira
+        // lingkungannya sesuai profil padahal tidak.
+        let mut report = ActionReport::default();
+        report.notes.extend(catatan_versi);
+        for status in self.manager.statuses() {
+            if !status.running || plan.services.iter().any(|id| id == &status.id) {
+                continue;
+            }
+            match self.manager.stop(&status.id) {
+                Ok(_) => report.stopped.push(status.id.clone()),
+                Err(err) => report
+                    .failed
+                    .push(format!("{}: could not be stopped: {err}", status.id)),
+            }
+        }
+
         let notes = self.rebuild_specs();
-        let mut report = ActionReport {
-            notes,
-            ..Default::default()
-        };
+        report.notes.extend(notes);
         let apache_siap = match self.siapkan_apache(fetcher) {
             Ok(Some(catatan)) => {
                 report.notes.push(catatan);
@@ -2049,8 +2336,71 @@ impl Larasan {
         Ok(report)
     }
 
-    pub fn profiles(&self) -> Vec<crate::profiles::Profile> {
-        self.state.profiles.values().cloned().collect()
+    /// Menyimpan profil: menambah yang baru atau mengubah isi yang sudah ada.
+    ///
+    /// Nama tidak bisa diubah lewat jalur ini. Profil bawaan boleh diubah
+    /// isinya, tetapi namanya tetap, karena mesin migrasi mencari profil
+    /// bawaan berdasarkan nama; mengganti nama berarti pengguna dari versi
+    /// lama tidak dikenali lagi.
+    pub fn save_profile(&mut self, name: &str, profile: crate::profiles::Profile) -> Result<()> {
+        let nama = name.trim();
+        if nama.is_empty() {
+            return Err(Error::config("profile name must not be empty"));
+        }
+        if profile.name.trim() != nama {
+            return Err(Error::config(format!(
+                "profile '{nama}' cannot be saved under the name '{}': a profile keeps its name",
+                profile.name.trim()
+            )));
+        }
+        // Isi profil diperiksa dengan aturan yang sama seperti saat dijalankan,
+        // supaya profil yang tidak bisa dinyalakan ditolak di sini, bukan nanti
+        // saat pengguna menekan Start.
+        crate::profiles::plan(&profile)?;
+        self.state.profiles.insert(nama.to_string(), profile);
+        self.save()
+    }
+
+    /// Menghapus profil. Profil bawaan tidak bisa dihapus, hanya diubah isinya.
+    ///
+    /// Profil yang sedang berjalan juga tidak bisa dihapus: menghapusnya tidak
+    /// akan menghentikan apa pun, jadi yang tersisa hanya lingkungan yang
+    /// menyala tanpa susunan yang menjelaskannya. Pengguna menghentikannya
+    /// lebih dulu, dan itu satu langkah yang terlihat.
+    pub fn delete_profile(&mut self, name: &str) -> Result<()> {
+        if crate::profiles::bawaan(name) {
+            return Err(Error::config(format!(
+                "profile '{name}' is built in, so it cannot be deleted; change its contents instead"
+            )));
+        }
+        let Some(profile) = self.state.profiles.get(name).cloned() else {
+            return Err(Error::config(format!("profile '{name}' does not exist")));
+        };
+        let menyala: Vec<String> = self
+            .manager
+            .statuses()
+            .into_iter()
+            .filter(|status| status.running)
+            .map(|status| status.id)
+            .collect();
+        if crate::profiles::berjalan(&profile, &menyala) {
+            return Err(Error::config(format!(
+                "profile '{name}' is running, so it cannot be deleted; stop it first"
+            )));
+        }
+        self.state.profiles.remove(name);
+        self.save()
+    }
+
+    pub fn profiles(&self) -> Vec<ProfileView> {
+        self.state
+            .profiles
+            .values()
+            .map(|profil| ProfileView {
+                bawaan: crate::profiles::bawaan(&profil.name),
+                profil: profil.clone(),
+            })
+            .collect()
     }
 
     /// Memindai `www`, menulis virtual host, dan memperbarui file hosts.
@@ -2242,9 +2592,10 @@ impl Larasan {
 
     /// Isi httpd.conf yang seharusnya, dibuat di memori.
     fn apache_conf_contents(&self) -> Result<String> {
-        let source = self
-            .component_exe("apache", "conf/httpd.conf")
-            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
+        let source = match self.component_exe("apache", "conf/httpd.conf") {
+            Some(path) => path,
+            None => return Err(self.berkas_bawaan_hilang("apache", "Apache", "conf/httpd.conf")),
+        };
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         let server_root = self
             .active_dir("apache")
@@ -2259,9 +2610,10 @@ impl Larasan {
 
     /// Isi nginx.conf yang seharusnya, dibuat di memori.
     fn nginx_conf_contents(&self) -> Result<String> {
-        let source = self
-            .component_exe("nginx", "conf/nginx.conf")
-            .ok_or_else(|| Error::process("Nginx is not installed".to_string()))?;
+        let source = match self.component_exe("nginx", "conf/nginx.conf") {
+            Some(path) => path,
+            None => return Err(self.berkas_bawaan_hilang("nginx", "Nginx", "conf/nginx.conf")),
+        };
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         Ok(vhost::patch_nginx_conf(
             &text,
@@ -3309,7 +3661,8 @@ impl Larasan {
     pub fn open_phpmyadmin(&mut self) -> Result<String> {
         let folder = crate::phpmyadmin::terpasang(&self.layout).ok_or_else(|| {
             Error::config(
-                "phpMyAdmin is not installed. Install it from Quick Add first.".to_string(),
+                "phpMyAdmin is not installed. Install it from Tools > Components... first."
+                    .to_string(),
             )
         })?;
         let mysql_menyala = self
@@ -4424,7 +4777,15 @@ impl Larasan {
         if !known {
             return Err(Error::config(format!("unknown service: {service}")));
         }
-        let file_name = format!("{service}.log");
+        // Nama berkas log mengikuti cara `start` menamainya: service Procfile
+        // menulis ke log situsnya (log_name), bukan ke id "situs:web" yang
+        // memuat titik dua dan tidak pernah jadi nama berkas di Windows.
+        let dasar = self
+            .manager
+            .spec(service)
+            .and_then(|spec| spec.log_name.clone())
+            .unwrap_or_else(|| service.to_string());
+        let file_name = format!("{dasar}.log");
         if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
             return Err(Error::config(format!("unknown service: {service}")));
         }
@@ -4450,11 +4811,94 @@ impl Larasan {
         }
     }
 
+    /// Menandai pekerjaan database yang sedang berjalan.
+    ///
+    /// Satu penjaga untuk dua hal: dua dump bersamaan bisa saling menimpa
+    /// berkas sementara, dan backup yang mulai di tengah restore memotret
+    /// database yang setengah dipulihkan.
+    fn mulai_sibuk(&mut self, kerja: &'static str) -> Result<()> {
+        if let Some(lain) = self.sibuk {
+            return Err(Error::config(format!(
+                "a database {lain} is already running, so {kerja} was not started"
+            )));
+        }
+        self.sibuk = Some(kerja);
+        Ok(())
+    }
+
+    fn selesai_sibuk(&mut self) {
+        self.sibuk = None;
+    }
+
+    /// Apakah ada pekerjaan database yang sedang berjalan.
+    pub fn database_sibuk(&self) -> Option<&'static str> {
+        self.sibuk
+    }
+
     pub fn backup_now(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
+        self.mulai_sibuk("backup")?;
+        let hasil = self.backup_now_inner(engine, database);
+        self.selesai_sibuk();
+        hasil
+    }
+
+    fn backup_now_inner(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
         let command = self.dump_command(engine, database)?;
         let path = backup::run(&command)?;
         let _ = backup::prune(&self.layout.backups(), self.state.settings.backup_keep);
         Ok(path)
+    }
+
+    /// Backup otomatis, kalau jadwalnya sudah tiba.
+    ///
+    /// Yang terlewat karena aplikasi tidak menyala dijalankan SEKALI saat
+    /// aplikasi dibuka berikutnya, bukan dikejar satu per satu: satu backup
+    /// untuk satu jeda yang hilang sudah cukup.
+    ///
+    /// Waktu terakhir hanya dicatat kalau berhasil, dan kegagalannya disimpan
+    /// supaya panel Database bisa menyebutnya - percobaan yang gagal tidak
+    /// boleh tersembunyi di balik keberhasilan lama.
+    pub fn backup_otomatis(&mut self) -> Result<Option<PathBuf>> {
+        let sekarang = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|durasi| durasi.as_secs())
+            .unwrap_or(0);
+        if !backup::perlu_otomatis(
+            sekarang,
+            self.state.backup_terakhir_coba_detik,
+            self.state.settings.backup_interval_hours,
+        ) {
+            return Ok(None);
+        }
+        if self.sibuk.is_some() {
+            // Restore atau backup lain sedang berjalan: lewati putaran ini,
+            // jangan antre di belakangnya.
+            return Ok(None);
+        }
+        let database = self
+            .database_akses()
+            .into_iter()
+            .find(|akses| akses.engine == backup::ENGINE)
+            .map(|akses| akses.database)
+            .unwrap_or_else(|| "larasan".to_string());
+        let hasil = self.backup_now(backup::ENGINE, &database);
+        // Waktu percobaan dicatat untuk berhasil maupun gagal: percobaan yang
+        // gagal tidak boleh diulang setiap putaran, dan jadwal berikutnya
+        // dihitung dari percobaan terakhir - satu kali, lalu maju.
+        self.state.backup_terakhir_coba_detik = Some(sekarang);
+        match hasil {
+            Ok(path) => {
+                self.state.backup_terakhir_detik = Some(sekarang);
+                self.state.backup_gagal_terakhir = None;
+                self.save()?;
+                Ok(Some(path))
+            }
+            Err(err) => {
+                self.state.backup_gagal_terakhir = Some(err.to_string());
+                self.save()?;
+                Err(err)
+            }
+        }
     }
 
     /// Restore database dari berkas backup Larasan. Cadangan pengaman dibuat
@@ -4519,7 +4963,10 @@ impl Larasan {
         confirmed: bool,
     ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore_paksa(&self.layout, database, dump, confirmed)?;
-        self.restore_dengan_rencana(plan)
+        self.mulai_sibuk("restore")?;
+        let hasil = self.restore_dengan_rencana(plan);
+        self.selesai_sibuk();
+        hasil
     }
 
     pub fn restore_backup(
@@ -4530,7 +4977,10 @@ impl Larasan {
         confirmed: bool,
     ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore(&self.layout, engine, database, dump, confirmed)?;
-        self.restore_dengan_rencana(plan)
+        self.mulai_sibuk("restore")?;
+        let hasil = self.restore_dengan_rencana(plan);
+        self.selesai_sibuk();
+        hasil
     }
 
     /// Sisa jalur restore sesudah rencananya sah: cadangan pengaman, lalu
@@ -4792,6 +5242,98 @@ impl Larasan {
         Ok(())
     }
 
+    /// Menyalakan tunnel untuk satu situs.
+    ///
+    /// Satu tunnel hanya menunjuk satu port, dan port itu melayani semua situs.
+    /// Tanpa host header, tautan publiknya membuka situs pertama - tautan yang
+    /// membuka situs yang salah lebih buruk daripada tidak ada tautan, karena
+    /// pengguna mengirimkannya ke orang lain. Karena itu host header situs ini
+    /// yang dikirim ngrok.
+    ///
+    /// Kalau tunnel lain sedang menyala untuk situs lain, tunnel itu diganti,
+    /// dan laporannya menyebut kedua nama. Tidak ada pertukaran senyap.
+    /// Situs yang digantikan tunnel baru, kalau ada.
+    ///
+    /// Satu tunnel hanya menunjuk satu situs, jadi menyalakan tunnel untuk
+    /// situs lain menggantikan yang lama. Keputusan ini dipisahkan dari
+    /// prosesnya supaya bisa diuji tanpa menjalankan ngrok sama sekali: di
+    /// sinilah satu-satunya tempat pertukaran tunnel bisa salah, dan kesalahan
+    /// di sini berarti dua tautan publik hidup tanpa ada yang menjelaskannya.
+    fn situs_yang_digantikan(sebelumnya: Option<&str>, baru: &str) -> Option<String> {
+        match sebelumnya {
+            Some(lama) if lama != baru => Some(lama.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn ngrok_start_situs(&mut self, situs: &str) -> Result<NgrokTunnel> {
+        let situs = vhost::validate_name(situs)?;
+        if !self.layout.www().join(&situs).is_dir() {
+            return Err(Error::config(format!(
+                "site '{situs}' does not exist, so there is nothing to expose"
+            )));
+        }
+        let host = format!("{}.{}", situs, self.state.settings.tld);
+        let digantikan = Self::situs_yang_digantikan(self.state.ngrok_situs.as_deref(), &situs);
+        if digantikan.is_some() {
+            // Tunnel lama dihentikan lebih dulu: ngrok hanya satu proses, dan
+            // membiarkannya menyala membuat dua tautan publik hidup untuk dua
+            // situs tanpa ada yang menjelaskannya.
+            self.manager.stop("ngrok").ok();
+        }
+
+        let exe = self
+            .component_exe("ngrok", platform::exe_name("ngrok").as_str())
+            .ok_or_else(|| Error::process("ngrok is not installed".to_string()))?;
+        let command = ngrok::command_dengan_host(
+            &self.layout,
+            &exe,
+            self.state.settings.http_port,
+            None,
+            Some(&host),
+        )?;
+        let mut spec = ServiceSpec::new(
+            "ngrok",
+            "ngrok tunnel",
+            &command.program,
+            self.layout.root(),
+        );
+        for arg in &command.args {
+            spec = spec.arg(arg.clone());
+        }
+        for (key, value) in &command.env {
+            spec = spec.env(key.clone(), value.clone());
+        }
+        self.manager.register(spec);
+        self.manager.start("ngrok")?;
+
+        self.state.ngrok_situs = Some(situs.clone());
+        self.save()?;
+
+        let log_path = self.layout.logs().join("ngrok.log");
+        // Keluaran ngrok ditulis apa adanya ke log. Kalau ngrok menggemakan
+        // token saat menolaknya, token itu tidak boleh tertinggal di berkas
+        // yang bisa dibaca pengguna.
+        self.sensor_token_di_log(&log_path);
+        Ok(NgrokTunnel {
+            site: situs,
+            host,
+            replaced: digantikan,
+            log_path: log_path.to_string_lossy().to_string(),
+        })
+    }
+
+    /// Mengganti token di log ngrok dengan penanda, kalau ada.
+    fn sensor_token_di_log(&self, path: &std::path::Path) {
+        let Ok(isi) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let bersih = ngrok::sensor_token(&self.layout, &isi);
+        if bersih != isi {
+            let _ = std::fs::write(path, bersih);
+        }
+    }
+
     pub fn ngrok_start(&mut self, domain: Option<&str>) -> Result<String> {
         let exe = self
             .component_exe("ngrok", platform::exe_name("ngrok").as_str())
@@ -4820,7 +5362,18 @@ impl Larasan {
     }
 
     pub fn ngrok_stop(&mut self) -> Result<()> {
-        self.manager.stop("ngrok").map(|_| ())
+        self.manager.stop("ngrok").map(|_| ())?;
+        // Tanpa ini, UI akan terus menyebut situs lama sebagai yang diekspos
+        // padahal tunnelnya sudah mati.
+        if self.state.ngrok_situs.take().is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Situs yang sedang diekspos ngrok, kalau tunnel menyala.
+    pub fn ngrok_situs(&self) -> Option<String> {
+        self.state.ngrok_situs.clone()
     }
 
     pub fn ngrok_public_url(&self) -> Result<Option<String>> {
@@ -4865,6 +5418,10 @@ impl Larasan {
             status.port_aktif = match status.id.as_str() {
                 "apache" | "nginx" => Some(crate::port_aktif::baca_http(&self.layout, &status.id)),
                 "mysql" => Some(crate::port_aktif::baca_mysql(&self.layout)),
+                // PostgreSQL membaca postgresql.conf lewat pembacanya sendiri,
+                // tetapi melaporkan tipe yang sama (port_aktif::PortTerbaca)
+                // supaya UI tidak punya dua cara membaca keadaan yang sama.
+                id if id == crate::postgres::ID => Some(crate::postgres::baca_port(&self.layout)),
                 id if id == "php" || id.starts_with("php-") => self
                     .manager
                     .spec(id)
@@ -4945,7 +5502,9 @@ impl Larasan {
             elevated: self.elevated,
             hosts_path: self.hosts_path.clone(),
             notes,
-            databases: vec![dbinit::access(&self.layout, self.state.settings.mysql_port)],
+            databases: self.database_akses(),
+            backup_terakhir_detik: self.state.backup_terakhir_detik,
+            backup_gagal_terakhir: self.state.backup_gagal_terakhir.clone(),
             www_path: self.layout.www(),
             peringatan_lokasi: self.peringatan_lokasi(),
             migrasi_gagal: self.migrasi_gagal.clone(),
@@ -4954,6 +5513,19 @@ impl Larasan {
             folder_data_lama: Some(self.layout.root().join("data")),
             folder_data_baru: self.layout.home().map(|home| home.join("data")),
         }
+    }
+
+    /// Koneksi database yang dikenal panel: MariaDB selalu, PostgreSQL kalau
+    /// terpasang.
+    fn database_akses(&self) -> Vec<dbinit::Access> {
+        let mut daftar = vec![dbinit::access(&self.layout, self.state.settings.mysql_port)];
+        if self.active_dir(crate::postgres::ID).is_some() {
+            let port = crate::postgres::baca_port(&self.layout)
+                .utama()
+                .unwrap_or(crate::postgres::DEFAULT_PORT);
+            daftar.push(crate::postgres::akses(&self.layout, port));
+        }
+        daftar
     }
 
     /// Apakah folder proyek masih di folder pemasangan padahal tujuannya sudah
@@ -5389,7 +5961,11 @@ mod tests {
         path
     }
 
-    /// Manifest tiga komponen bawaan dari daftar (id, versi, nama arsip, sha256).
+    /// Manifest komponen bawaan dari daftar (id, versi, nama arsip, sha256).
+    ///
+    /// Sejak PostgreSQL ikut dibundel, manifest bawaan wajib memuat empat
+    /// komponen (apache, php, mariadb, postgres); manifest uji di bawah juga
+    /// empat supaya aturan itu benar-benar diuji, bukan dilewati.
     fn manifest_uji(entri: &[(&str, &str, &str, &str)]) -> crate::bundled::Manifest {
         let komponen: Vec<String> = entri
             .iter()
@@ -5403,8 +5979,8 @@ mod tests {
             .expect("manifest uji")
     }
 
-    /// Tiga arsip uji beserta hash-nya, seperti paket yang ikut installer.
-    fn tiga_arsip(vendor: &std::path::Path) -> Vec<(&'static str, &'static str, String, String)> {
+    /// Empat arsip uji beserta hash-nya, seperti paket yang ikut installer.
+    fn arsip_bawaan(vendor: &std::path::Path) -> Vec<(&'static str, &'static str, String, String)> {
         let apache = arsip_uji(
             vendor,
             "httpd-2.4.72-261209-Win64-VS18.zip",
@@ -5423,10 +5999,19 @@ mod tests {
             "mariadb-11.4.9-winx64.zip",
             &[("bin/mysqld.exe", b"stub mysqld")],
         );
+        let postgres = arsip_uji(
+            vendor,
+            "postgresql-17.7-1-windows-x64-binaries.zip",
+            &[
+                ("pgsql/bin/postgres.exe", b"stub postgres"),
+                ("pgsql/bin/initdb.exe", b"stub initdb"),
+            ],
+        );
         [
             ("apache", "2.4.72-261209", apache),
             ("php", "8.4.29", php),
             ("mariadb", "11.4.9", mariadb),
+            ("postgres", "17.7", postgres),
         ]
         .iter()
         .map(|(id, versi, path)| {
@@ -5449,7 +6034,7 @@ mod tests {
         let mut engine = engine_di(dir.path());
         let vendor = dir.path().join("vendor");
         std::fs::create_dir_all(&vendor).expect("folder vendor");
-        let arsip = tiga_arsip(&vendor);
+        let arsip = arsip_bawaan(&vendor);
         let daftar: Vec<(&str, &str, &str, &str)> = arsip
             .iter()
             .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
@@ -5459,8 +6044,8 @@ mod tests {
         let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
         assert_eq!(
             laporan.terpasang.len(),
-            3,
-            "ketiga komponen harus terpasang: {laporan:?}"
+            4,
+            "keempat komponen (apache, php, mariadb, postgres) harus terpasang: {laporan:?}"
         );
         assert!(laporan.gagal.is_empty(), "galat: {:?}", laporan.gagal);
         assert!(laporan.tidak_ada.is_empty(), "{:?}", laporan.tidak_ada);
@@ -5493,7 +6078,7 @@ mod tests {
         let mut engine = engine_di(dir.path());
         let vendor = dir.path().join("vendor");
         std::fs::create_dir_all(&vendor).expect("folder vendor");
-        let arsip = tiga_arsip(&vendor);
+        let arsip = arsip_bawaan(&vendor);
         let salah = "0".repeat(64);
         let daftar: Vec<(&str, &str, &str, &str)> = arsip
             .iter()
@@ -5513,7 +6098,7 @@ mod tests {
         let manifest = manifest_uji(&daftar);
 
         let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
-        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.terpasang.len(), 3, "laporan: {laporan:?}");
         assert_eq!(laporan.gagal.len(), 1, "laporan: {laporan:?}");
         assert!(
             laporan.gagal[0].to_lowercase().contains("checksum"),
@@ -5541,7 +6126,7 @@ mod tests {
         let mut engine = engine_di(dir.path());
         let vendor = dir.path().join("vendor");
         std::fs::create_dir_all(&vendor).expect("folder vendor");
-        let arsip = tiga_arsip(&vendor);
+        let arsip = arsip_bawaan(&vendor);
         std::fs::remove_file(vendor.join("php-8.4.29-nts-Win32-vs17-x64.zip")).expect("hapus php");
         let daftar: Vec<(&str, &str, &str, &str)> = arsip
             .iter()
@@ -5550,7 +6135,7 @@ mod tests {
         let manifest = manifest_uji(&daftar);
 
         let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
-        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.terpasang.len(), 3, "laporan: {laporan:?}");
         assert_eq!(laporan.tidak_ada.len(), 1, "laporan: {laporan:?}");
         assert!(
             laporan.tidak_ada[0].contains("php-8.4.29-nts-Win32-vs17-x64.zip"),
@@ -6548,6 +7133,203 @@ mod tests {
         assert_eq!(
             sidik_relatif(std::path::Path::new("unduhan\\arsip.zip")),
             "unduhan/arsip.zip"
+        );
+    }
+
+    /// Layanan PostgreSQL muncul di blok Services dengan port dari
+    /// postgresql.conf, bukan angka di pengaturan.
+    #[test]
+    fn layanan_postgres_memakai_port_dari_postgresql_conf() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        // Konfigurasi ditulis lebih dulu: spec dibangun dari berkas itu, dan
+        // angka di dalamnya yang menjadi port layanan.
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "#port = 5432\nport = 5433\n").expect("conf");
+        engine.rebuild_specs();
+
+        let statuses = engine.service_statuses();
+        let postgres = statuses
+            .iter()
+            .find(|status| status.id == "postgres")
+            .expect("postgres harus muncul di blok Services");
+        assert_eq!(postgres.ports, vec![5433], "port dari postgresql.conf");
+        let port = postgres.port_aktif.clone().expect("port_aktif");
+        assert_eq!(port.ports, vec![5433]);
+        assert!(port.berkas[0].ends_with("postgresql.conf"));
+    }
+
+    /// Konfigurasi yang tidak terbaca membuat portnya "unknown" beserta berkas
+    /// yang dicoba, bukan angka karangan.
+    #[test]
+    fn postgres_tanpa_konfigurasi_menampilkan_port_unknown() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        engine.rebuild_specs();
+
+        let statuses = engine.service_statuses();
+        let postgres = statuses
+            .iter()
+            .find(|status| status.id == "postgres")
+            .expect("postgres harus muncul");
+        assert!(postgres.ports.is_empty(), "tidak boleh ada port karangan");
+        let port = postgres.port_aktif.clone().expect("port_aktif");
+        assert_eq!(port.utama(), None);
+        assert!(
+            port.berkas
+                .iter()
+                .any(|berkas| berkas.ends_with("postgresql.conf")),
+            "berkas yang dicoba harus dilaporkan: {:?}",
+            port.berkas
+        );
+        assert!(port.galat.is_some());
+    }
+
+    /// Panel Database menyebut PostgreSQL hanya kalau benar-benar terpasang,
+    /// dengan port dari konfigurasinya.
+    #[test]
+    fn panel_database_menyebut_postgres_dengan_port_konfigurasinya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        assert!(
+            !engine
+                .snapshot()
+                .databases
+                .iter()
+                .any(|akses| akses.engine == "postgres"),
+            "PostgreSQL yang tidak terpasang tidak boleh muncul di panel"
+        );
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "port = 5434\n").expect("conf");
+
+        let databases = engine.snapshot().databases;
+        let postgres = databases
+            .iter()
+            .find(|akses| akses.engine == "postgres")
+            .expect("PostgreSQL terpasang harus muncul di panel Database");
+        assert_eq!(postgres.port, 5434, "port dari postgresql.conf");
+        assert_eq!(postgres.database, "larasan");
+        assert_eq!(postgres.user, "larasan");
+        assert!(!postgres.ready, "belum dibuat, jadi belum siap");
+    }
+
+    /// Membuat database contoh menolak dengan kalimat jelas kalau PostgreSQL
+    /// belum terpasang atau belum menyala.
+    #[test]
+    fn database_contoh_menolak_dengan_alasan_yang_jelas() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let pesan = engine
+            .buat_database_postgres()
+            .expect_err("tanpa PostgreSQL harus gagal")
+            .to_string();
+        assert!(pesan.contains("not installed"), "{pesan}");
+
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "port = 5434\n").expect("conf");
+        let pesan = engine
+            .buat_database_postgres()
+            .expect_err("PostgreSQL yang berhenti harus menolak")
+            .to_string();
+        assert!(pesan.contains("Start PostgreSQL first"), "{pesan}");
+    }
+
+    /// Pembersihan sisa PostgreSQL versi lama tidak boleh menyentuh data
+    /// PostgreSQL yang baru.
+    #[test]
+    fn pembersihan_sisa_lama_tidak_menghapus_data_postgres_baru() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let data = crate::postgres::datadir(&layout);
+        std::fs::create_dir_all(&data).expect("datadir");
+        std::fs::write(data.join("PG_VERSION"), "17\n").expect("penanda");
+        assert_ne!(
+            data,
+            layout.data().join("postgres"),
+            "data directory baru tidak boleh memakai folder yang dibersihkan"
+        );
+
+        crate::cleanup::bersihkan(&layout);
+
+        assert!(
+            data.join("PG_VERSION").is_file(),
+            "pembersihan sisa lama menghapus data PostgreSQL baru"
         );
     }
 
@@ -8512,6 +9294,511 @@ mod tests {
     }
 
     #[test]
+    fn profil_bawaan_boleh_diubah_tetapi_tidak_boleh_diganti_nama_atau_dihapus() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        // Isi profil bawaan boleh diubah: pengguna boleh menyesuaikan susunan
+        // versinya tanpa memutus mesin migrasi.
+        let diubah = crate::profiles::Profile::new(
+            "Web classic",
+            "Apache, PHP 8.2 and MariaDB 11.4",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        )
+        .with_web_server("apache")
+        .with_php("8.2.20")
+        .with_mysql("11.4.4");
+        engine
+            .save_profile("Web classic", diubah.clone())
+            .expect("profil bawaan boleh diubah isinya");
+        assert_eq!(
+            engine.state().profiles.get("Web classic"),
+            Some(&diubah),
+            "isi baru harus tersimpan"
+        );
+
+        // Nama tidak boleh berubah lewat save.
+        let pesan = engine
+            .save_profile("Web classic", {
+                let mut salah = diubah.clone();
+                salah.name = "Klasik baru".to_string();
+                salah
+            })
+            .expect_err("ganti nama harus ditolak")
+            .to_string();
+        assert!(pesan.contains("keeps its name"), "{pesan}");
+
+        // Profil bawaan tidak boleh dihapus.
+        let pesan = engine
+            .delete_profile("Web classic")
+            .expect_err("profil bawaan tidak boleh dihapus")
+            .to_string();
+        assert!(pesan.contains("built in"), "{pesan}");
+
+        // Profil buatan pengguna: simpan lalu hapus.
+        let baru = crate::profiles::Profile::new(
+            "Situs Node",
+            "Nginx dan Node",
+            vec!["nginx".into(), "node".into()],
+        )
+        .with_web_server("nginx");
+        engine
+            .save_profile("Situs Node", baru)
+            .expect("simpan profil baru");
+        assert!(engine.state().profiles.contains_key("Situs Node"));
+        engine
+            .delete_profile("Situs Node")
+            .expect("hapus profil baru");
+        assert!(!engine.state().profiles.contains_key("Situs Node"));
+
+        let pesan = engine
+            .delete_profile("Situs Node")
+            .expect_err("yang sudah dihapus tidak ada")
+            .to_string();
+        assert!(pesan.contains("does not exist"), "{pesan}");
+    }
+
+    #[test]
+    fn menyimpan_dengan_nama_yang_sudah_ada_mengganti_isinya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let pertama = crate::profiles::Profile::new(
+            "Milik saya",
+            "Nginx dan PHP",
+            vec!["nginx".into(), "php".into()],
+        )
+        .with_web_server("nginx");
+        engine.save_profile("Milik saya", pertama).expect("simpan");
+        let kedua = crate::profiles::Profile::new(
+            "Milik saya",
+            "Apache dan PHP 8.2",
+            vec!["apache".into(), "php".into()],
+        )
+        .with_web_server("apache")
+        .with_php("8.2.20");
+        engine
+            .save_profile("Milik saya", kedua.clone())
+            .expect("simpan ulang");
+
+        // Satu kalimat: menyimpan dengan nama yang sudah ada mengganti isi
+        // profil itu, bukan membuat profil kedua dengan nama sama.
+        assert_eq!(
+            engine
+                .state()
+                .profiles
+                .values()
+                .filter(|profil| profil.name == "Milik saya")
+                .count(),
+            1,
+            "tidak boleh ada dua profil bernama sama"
+        );
+        assert_eq!(engine.state().profiles.get("Milik saya"), Some(&kedua));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profil_yang_benar_benar_berjalan_tidak_bisa_dihapus() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        // Proses nyata, bukan tiruan: yang diuji adalah service yang sedang
+        // dipakai, dan hanya proses sungguhan yang membuktikannya.
+        let skrip = root.join("jalan.sh");
+        std::fs::write(&skrip, "#!/bin/sh\nexec sleep 60\n").expect("skrip");
+        std::fs::set_permissions(&skrip, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        // Procfile menyebut jalur lengkap: perintah dengan nama program saja
+        // dicari di PATH, dan skrip uji ini tidak ada di sana.
+        std::fs::write(root.join("Procfile"), format!("web: {}\n", skrip.display()))
+            .expect("procfile");
+
+        engine.rebuild_specs();
+        let id = "blog:web".to_string();
+        assert!(
+            engine.manager.spec(&id).is_some(),
+            "service Procfile harus terdaftar sebelum dinyalakan"
+        );
+        engine
+            .manager
+            .start(&id)
+            .expect("proses nyata harus menyala");
+        assert!(
+            engine
+                .manager
+                .statuses()
+                .iter()
+                .any(|status| status.id == id && status.running),
+            "service harus benar-benar berjalan sebelum uji ini berarti"
+        );
+        engine.state_mut().profiles.insert(
+            "Jalan".into(),
+            crate::profiles::Profile::new("Jalan", "", vec![id.clone()]),
+        );
+
+        // Penghapusan dijalankan di dalam catch_unwind supaya prosesnya tetap
+        // dimatikan walau ada panic di tengah, lalu hasilnya diperiksa setelah
+        // proses benar-benar berhenti. Proses menggantung akan membuat uji
+        // berikutnya aneh.
+        let hasil = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.delete_profile("Jalan")
+        }));
+        let _ = engine.manager.stop(&id);
+        assert!(
+            !engine
+                .manager
+                .statuses()
+                .iter()
+                .any(|status| status.id == id && status.running),
+            "proses uji harus berhenti; kalau tidak, uji berikutnya terganggu"
+        );
+
+        let pesan = hasil
+            .expect("tidak boleh panic")
+            .expect_err("profil yang berjalan harus ditolak")
+            .to_string();
+        assert!(pesan.contains("is running"), "{pesan}");
+        assert!(pesan.contains("stop it first"), "{pesan}");
+        assert!(
+            engine.state().profiles.contains_key("Jalan"),
+            "profil yang ditolak tidak boleh terhapus"
+        );
+    }
+
+    #[test]
+    fn conf_apache_yang_hilang_bukan_berarti_apache_belum_terpasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        // Belum terpasang sama sekali.
+        let pesan = engine
+            .apache_conf_contents()
+            .expect_err("tanpa Apache harus ditolak")
+            .to_string();
+        assert!(pesan.ends_with("Apache is not installed"), "{pesan}");
+
+        // Terpasang, tetapi berkas bawaannya hilang: sebab dan jalan keluarnya
+        // berbeda, jadi kalimatnya juga harus berbeda.
+        let folder = engine.layout().component_version_dir("apache", "2.4.62");
+        std::fs::create_dir_all(&folder).expect("folder versi");
+        std::fs::write(folder.join("httpd.exe"), "").expect("exe");
+        {
+            let entry = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            entry.versions = vec!["2.4.62".to_string()];
+            entry.active = Some("2.4.62".to_string());
+        }
+        let pesan = engine
+            .apache_conf_contents()
+            .expect_err("conf hilang harus ditolak")
+            .to_string();
+        assert!(
+            pesan.contains("is installed at"),
+            "sebabnya pemasangan tidak lengkap, bukan belum terpasang: {pesan}"
+        );
+        assert!(pesan.contains("conf/httpd.conf"), "{pesan}");
+        assert!(
+            pesan.contains("Repair"),
+            "jalan keluarnya harus disebut: {pesan}"
+        );
+        assert!(!pesan.contains("Apache is not installed"), "{pesan}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_proses_procfile_dibaca_dari_log_situsnya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("situs");
+        std::fs::write(root.join("Procfile"), "web: node server.js\n").expect("procfile");
+        engine.rebuild_specs();
+
+        // Proses Procfile menulis ke log situsnya, jadi itu berkas yang harus
+        // dibaca tail_log - bukan "blog:web.log" yang tidak pernah dibuat.
+        let log = engine.layout().logs().join("blog.log");
+        std::fs::create_dir_all(engine.layout().logs()).expect("folder log");
+        std::fs::write(&log, "siap di port 3000\n").expect("log situs");
+
+        let baris = engine
+            .tail_log("blog:web", 10)
+            .expect("log proses harus terbaca");
+        assert_eq!(baris, vec!["siap di port 3000".to_string()]);
+
+        // Service yang tidak dikenal tetap ditolak.
+        let pesan = engine
+            .tail_log("tidak-ada", 10)
+            .expect_err("service tak dikenal harus ditolak")
+            .to_string();
+        assert!(pesan.contains("unknown service"), "{pesan}");
+    }
+
+    /// Argumen ngrok membawa host header situs yang diminta, dan pertukaran
+    /// tunnel diputuskan tanpa menjalankan proses apa pun.
+    ///
+    /// Di sinilah host header ditentukan, dan kesalahan di sini membuat tunnel
+    /// menunjuk situs yang salah. Karena itu ujinya tidak boleh bergantung pada
+    /// shell atau izin berkas: ia harus jalan di Linux dan Windows.
+    #[test]
+    fn argumen_ngrok_membawa_host_situs_dan_pertukaran_tunnel_diputuskan_tanpa_proses() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        // Berkas biasa sudah cukup: pembentukan argumen tidak menjalankan
+        // programnya, hanya memeriksa bahwa berkasnya ada.
+        let exe = dir.path().join(crate::platform::exe_name("ngrok"));
+        std::fs::write(&exe, b"stub").expect("berkas ngrok");
+
+        let command =
+            crate::ngrok::command_dengan_host(&layout, &exe, 8080, None, Some("blog.test"))
+                .expect("argumen ngrok");
+        assert_eq!(
+            command.args,
+            vec![
+                "http".to_string(),
+                "8080".to_string(),
+                "--log".to_string(),
+                "stdout".to_string(),
+                "--log-format".to_string(),
+                "json".to_string(),
+                "--log-level".to_string(),
+                crate::ngrok::LOG_LEVEL.to_string(),
+                "--host-header=blog.test".to_string(),
+            ],
+            "host header harus nama situs, dan port harus port web server"
+        );
+        // Tanpa host header tidak ada argumen karangan: ini jalur tunnel biasa.
+        let tanpa_host = crate::ngrok::command_dengan_host(&layout, &exe, 8080, None, None)
+            .expect("argumen ngrok tanpa host");
+        assert!(
+            !tanpa_host
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("--host-header")),
+            "tanpa situs tidak boleh ada host header: {:?}",
+            tanpa_host.args
+        );
+
+        // Pertukaran tunnel: situs lain menggantikan yang lama, situs yang sama
+        // tidak menggantikan apa pun, dan tunnel pertama tidak menggantikan apa
+        // pun.
+        assert_eq!(
+            Larasan::situs_yang_digantikan(None, "blog"),
+            None,
+            "tunnel pertama tidak menggantikan apa pun"
+        );
+        assert_eq!(
+            Larasan::situs_yang_digantikan(Some("blog"), "shop").as_deref(),
+            Some("blog"),
+            "situs lain menggantikan tunnel lama, dan yang lama harus disebut"
+        );
+        assert_eq!(
+            Larasan::situs_yang_digantikan(Some("blog"), "blog"),
+            None,
+            "menyalakan ulang situs yang sama bukan pertukaran"
+        );
+    }
+
+    /// Uji ujung ke ujung dengan stub shell: tunnel benar-benar dinyalakan,
+    /// diganti, dan situs yang tidak ada ditolak.
+    ///
+    /// Hanya jalan di Unix: stub-nya skrip `#!/bin/sh` yang harus bisa
+    /// dieksekusi, dan izin berkasnya diatur lewat std::os::unix. Bagian yang
+    /// menentukan host header dan pertukaran tunnel diuji terpisah di atas
+    /// tanpa proses, supaya cakupannya tidak hilang di Windows.
+    #[cfg(unix)]
+    #[test]
+    fn tunnel_ngrok_menunjuk_situs_yang_diminta_dan_menggantikan_yang_lama() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let exe = engine.layout().component_version_dir("ngrok", "3.0.0");
+        std::fs::create_dir_all(&exe).expect("folder ngrok");
+        let program = exe.join("ngrok");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").expect("program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let entry = engine
+                .state_mut()
+                .components
+                .entry("ngrok".to_string())
+                .or_default();
+            entry.versions = vec!["3.0.0".to_string()];
+            entry.active = Some("3.0.0".to_string());
+        }
+        for nama in ["blog", "shop"] {
+            std::fs::create_dir_all(engine.layout().www().join(nama)).expect("situs");
+        }
+
+        let pertama = engine.ngrok_start_situs("blog").expect("tunnel blog");
+        assert_eq!(pertama.site, "blog");
+        assert_eq!(pertama.host, "blog.test", "host header harus nama situs");
+        assert_eq!(pertama.replaced, None, "belum ada tunnel sebelumnya");
+        assert_eq!(
+            engine.state().ngrok_situs.as_deref(),
+            Some("blog"),
+            "situs yang diekspos harus tercatat supaya UI bisa menjawabnya"
+        );
+
+        // Situs kedua: tunnel lama diganti, dan laporannya menyebut yang lama.
+        let kedua = engine.ngrok_start_situs("shop").expect("tunnel shop");
+        assert_eq!(kedua.site, "shop");
+        assert_eq!(kedua.host, "shop.test");
+        assert_eq!(
+            kedua.replaced.as_deref(),
+            Some("blog"),
+            "pertukaran tunnel tidak boleh senyap"
+        );
+        engine.manager.stop("ngrok").ok();
+
+        // Situs yang tidak ada ditolak, bukan membuka tautan ke folder kosong.
+        let pesan = engine
+            .ngrok_start_situs("tidak-ada")
+            .expect_err("situs tidak ada harus ditolak")
+            .to_string();
+        assert!(pesan.contains("does not exist"), "{pesan}");
+    }
+
+    #[test]
+    fn dua_pekerjaan_database_tidak_berjalan_bersamaan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        // Penjaga yang sama dipakai backup dan restore: satu pekerjaan pada
+        // satu waktu.
+        engine.mulai_sibuk("restore").expect("penanda pertama");
+        assert_eq!(engine.database_sibuk(), Some("restore"));
+        let pesan = engine
+            .mulai_sibuk("backup")
+            .expect_err("pekerjaan kedua harus ditolak")
+            .to_string();
+        assert!(pesan.contains("already running"), "{pesan}");
+        assert!(pesan.contains("restore"), "sebabnya harus disebut: {pesan}");
+
+        // Backup otomatis tidak antre di belakang restore: putaran ini dilewati.
+        engine.state_mut().settings.backup_interval_hours = 6;
+        let hasil = engine
+            .backup_otomatis()
+            .expect("melewati putaran bukan kegagalan");
+        assert!(
+            hasil.is_none(),
+            "backup otomatis tidak boleh mulai saat restore berjalan"
+        );
+
+        engine.selesai_sibuk();
+        assert_eq!(engine.database_sibuk(), None);
+    }
+
+    #[test]
+    fn daftar_profil_menandai_yang_bawaan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine
+            .save_profile(
+                "Milik saya",
+                crate::profiles::Profile::new("Milik saya", "", vec!["apache".into()]),
+            )
+            .expect("simpan profil sendiri");
+
+        let daftar = engine.profiles();
+        let klasik = daftar
+            .iter()
+            .find(|satu| satu.profil.name == "Web classic")
+            .expect("profil bawaan harus ada");
+        let sendiri = daftar
+            .iter()
+            .find(|satu| satu.profil.name == "Milik saya")
+            .expect("profil sendiri harus ada");
+        assert!(klasik.bawaan, "Web classic adalah profil bawaan");
+        assert!(!sendiri.bawaan, "profil buatan pengguna bukan bawaan");
+    }
+
+    #[test]
+    fn profil_yang_tidak_berjalan_boleh_dihapus() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let profil = crate::profiles::Profile::new("Jalan", "Apache saja", vec!["apache".into()]);
+        engine.state_mut().profiles.insert("Jalan".into(), profil);
+        // Tidak ada layanan yang menyala di tes ini, jadi profilnya tidak
+        // berjalan dan boleh dihapus. Penolakan untuk profil yang benar-benar
+        // berjalan diuji lewat `profiles::berjalan` (murni) - jalur penuh
+        // dengan service nyata belum dibuktikan di tes ini.
+        engine
+            .delete_profile("Jalan")
+            .expect("profil yang tidak berjalan boleh dihapus");
+        assert!(!engine.state().profiles.contains_key("Jalan"));
+    }
+
+    #[test]
+    fn profil_isi_tidak_valid_ditolak_sebelum_disimpan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let kosong = crate::profiles::Profile::new("Kosong", "", Vec::new());
+        let pesan = engine
+            .save_profile("Kosong", kosong)
+            .expect_err("profil tanpa layanan harus ditolak")
+            .to_string();
+        assert!(pesan.contains("no services"), "{pesan}");
+        assert!(
+            !engine.state().profiles.contains_key("Kosong"),
+            "profil yang ditolak tidak boleh tersimpan"
+        );
+    }
+
+    #[test]
+    fn versi_database_profil_yang_tidak_terpasang_dilaporkan_bukan_diam_diam() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let profil = crate::profiles::Profile::new(
+            "Postgres 16",
+            "Apache, PHP, PostgreSQL 16",
+            vec!["apache".into(), "php".into(), "postgres".into()],
+        )
+        .with_web_server("apache")
+        .with_postgres("16.9");
+        engine
+            .state_mut()
+            .profiles
+            .insert("Postgres 16".into(), profil);
+
+        // Tidak ada yang terpasang dan tidak ada yang menyala: perpindahan
+        // tetap berjalan, versi yang tidak terpasang disebut di notes, dan
+        // tidak ada yang dilaporkan gagal karena itu.
+        struct TanpaUnduhan;
+        impl crate::download::Fetcher for TanpaUnduhan {
+            fn fetch(&self, url: &str, _dest: &std::path::Path) -> crate::error::Result<()> {
+                Err(crate::error::Error::msg(format!("offline: {url}")))
+            }
+            fn fetch_text(&self, url: &str) -> crate::error::Result<String> {
+                Err(crate::error::Error::msg(format!("offline: {url}")))
+            }
+        }
+        let laporan = engine
+            .start_profile("Postgres 16", &TanpaUnduhan)
+            .expect("perpindahan profil tidak boleh gagal karena versi tidak ada");
+        assert!(
+            laporan
+                .notes
+                .iter()
+                .any(|catatan| catatan.contains("pins postgres 16.9")),
+            "versi yang tidak terpasang harus disebut: {laporan:?}"
+        );
+        assert!(
+            !laporan
+                .notes
+                .iter()
+                .any(|catatan| catatan.contains("pins postgres 16.9") && catatan.contains("gagal")),
+            "catatan versi bukan kegagalan: {laporan:?}"
+        );
+    }
+
+    #[test]
     fn stop_profile_hanya_menghentikan_layanan_profil_itu() {
         let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
@@ -9049,6 +10336,53 @@ mod tests {
             spec.env.is_empty(),
             "tanpa komponen terpasang tidak ada PATH tambahan: {:?}",
             spec.env
+        );
+    }
+
+    #[test]
+    fn action_report_di_commands_rs_tidak_menulis_medan_satu_per_satu() {
+        // Crate src-tauri tidak ikut dikompilasi di mesin pengembangan Linux,
+        // jadi medan baru di ActionReport hanya ketahuan di CI Windows. Itu
+        // sudah terjadi sekali: medan `stopped` ditambahkan di sini dan empat
+        // literal di commands.rs jadi merah di CI.
+        //
+        // Rust sendiri sudah menjamin literal yang menyebut semua medan harus
+        // lengkap; yang lolos hanya karena berkasnya tidak pernah dikompilasi
+        // di sini. Penjaganya karena itu sederhana: setiap ActionReport di
+        // commands.rs wajib memakai ..Default::default(), supaya medan baru
+        // tidak perlu disentuh di sana sama sekali.
+        let jalur = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("src-tauri")
+            .join("src")
+            .join("commands.rs");
+        let isi = match std::fs::read_to_string(&jalur) {
+            Ok(isi) => isi,
+            Err(err) => {
+                eprintln!("commands.rs tidak terbaca di {}: {err}", jalur.display());
+                return;
+            }
+        };
+        let mut sisa = isi.as_str();
+        let mut jumlah = 0usize;
+        while let Some(posisi) = sisa.find("ActionReport {") {
+            jumlah += 1;
+            let sesudah = &sisa[posisi..];
+            // Literal terdekat berakhir di "});" pertama; cukup untuk memeriksa
+            // apakah ..Default::default() ada di dalamnya.
+            let akhir = sesudah.find("});").unwrap_or(sesudah.len());
+            let literal = &sesudah[..akhir];
+            assert!(
+                literal.contains("..Default::default()"),
+                "ActionReport di commands.rs harus memakai ..Default::default() supaya medan baru tidak memerahkan CI Windows: {}",
+                literal.lines().next().unwrap_or("")
+            );
+            sisa = &sesudah[akhir.min(sesudah.len())..];
+        }
+        assert!(
+            jumlah >= 4,
+            "harus ada minimal empat ActionReport di commands.rs, ketemu {jumlah}"
         );
     }
 

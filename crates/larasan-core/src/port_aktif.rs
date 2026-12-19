@@ -43,6 +43,26 @@ impl PortTerbaca {
         }
     }
 
+    /// Port yang dibaca pemanggil dari berkas lain, memakai bentuk yang sama
+    /// dengan pembaca di modul ini.
+    ///
+    /// PostgreSQL punya pembacanya sendiri (postgresql.conf), tetapi tipe yang
+    /// dilaporkan ke UI harus satu: dua tipe dengan medan sama berarti UI punya
+    /// dua cara membaca keadaan yang sama.
+    pub fn dari_berkas(ports: Vec<u16>, berkas: impl Into<String>) -> Self {
+        Self {
+            ports,
+            berkas: vec![berkas.into()],
+            galat: None,
+        }
+    }
+
+    /// Menambahkan sebab ketika port tidak terbaca.
+    pub fn dengan_galat(mut self, sebab: impl Into<String>) -> Self {
+        self.galat = Some(sebab.into());
+        self
+    }
+
     /// Port utama: yang pertama tertulis di berkas. `None` kalau tidak terbaca.
     pub fn utama(&self) -> Option<u16> {
         self.ports.first().copied()

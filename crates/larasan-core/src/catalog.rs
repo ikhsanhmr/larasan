@@ -136,6 +136,17 @@ pub fn templates() -> Vec<ComponentTemplate> {
             "Official MariaDB archive. The checksum is published on the MariaDB release page. Licence: GNU GPL version 2; the source for the exact version is linked from LICENSE-BUNDLED.txt.",
         ),
         template(
+            "postgres",
+            "PostgreSQL (EnterpriseDB binaries)",
+            ComponentKind::Database,
+            "https://www.enterprisedb.com/download-postgresql-binaries",
+            "https://get.enterprisedb.com/postgresql/postgresql-{version}-1-windows-x64-binaries.zip",
+            None,
+            InstallKind::Zip,
+            Some("pgsql"),
+            "Official Windows binaries from EnterpriseDB. EnterpriseDB does not publish a checksum file for these archives, so the SHA256 has to be entered by hand; compute it from a download you made yourself. Licence: PostgreSQL Licence.",
+        ),
+        template(
             "node",
             "Node.js",
             ComponentKind::Runtime,
@@ -199,7 +210,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             Some("https://files.phpmyadmin.net/phpMyAdmin/{version}/phpMyAdmin-{version}-all-languages.zip.sha256"),
             InstallKind::Zip,
             Some("phpMyAdmin-{version}-all-languages"),
-            "Official phpMyAdmin release with its .sha256 file.",
+            "Official phpMyAdmin release from phpmyadmin.net. Larasan publishes it as the phpmyadmin.test site and writes config.inc.php for the running MariaDB; that file holds no credentials. Licence: GNU GPL version 2.",
         ),
     ]
 }
@@ -393,6 +404,30 @@ mod temuan_review {
         unique.sort();
         unique.dedup();
         assert_eq!(ids.len(), unique.len(), "id komponen ganda: {ids:?}");
+    }
+
+    #[test]
+    fn url_phpmyadmin_menunjuk_berkas_dan_checksum_resmi() {
+        let template = find_template("phpmyadmin").expect("phpmyadmin");
+        let component = resolve(&template, "5.2.3", None).expect("resolve");
+        assert_eq!(
+            component.url,
+            "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip"
+        );
+        assert_eq!(
+            component.checksum_url.as_deref(),
+            Some("https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip.sha256")
+        );
+        assert_eq!(
+            component.strip_prefix.as_deref(),
+            Some("phpMyAdmin-5.2.3-all-languages"),
+            "folder di dalam zip harus dilepas supaya index.php ada di akar folder versi"
+        );
+        assert!(
+            template.notes.contains("GNU GPL version 2"),
+            "lisensi harus disebut: {}",
+            template.notes
+        );
     }
 
     #[test]

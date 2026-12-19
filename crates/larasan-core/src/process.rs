@@ -189,10 +189,14 @@ pub struct ServiceStatus {
     pub uptime_secs: Option<u64>,
     pub detail: String,
     /// Port yang benar-benar tertulis di konfigurasi service ini, dibaca dari
-    /// berkasnya (httpd.conf, nginx.conf, my.ini, argumen `-b`). `None` untuk
-    /// service yang memang tidak punya berkas konfigurasi. Daftar `ports` yang
-    /// kosong berarti berkasnya tidak terbaca, dan UI menulis "unknown" -
-    /// bukan mengulang angka pengaturan seolah-olah itu keadaan.
+    /// berkasnya (httpd.conf, nginx.conf, my.ini, postgresql.conf, argumen
+    /// `-b`). `None` untuk service yang memang tidak punya berkas konfigurasi.
+    /// Daftar `ports` yang kosong berarti berkasnya tidak terbaca, dan UI
+    /// menulis "unknown" - bukan mengulang angka pengaturan seolah-olah itu
+    /// keadaan.
+    ///
+    /// Satu tipe untuk semua layanan (port_aktif::PortTerbaca): PostgreSQL
+    /// memakai bentuk yang sama supaya UI tidak punya dua cara membaca.
     #[serde(default)]
     pub port_aktif: Option<crate::port_aktif::PortTerbaca>,
 }
@@ -475,14 +479,27 @@ impl ServiceManager {
                     )))
                 }
             }
-        } else if spec.program.exists() {
-            spec.program.clone()
         } else {
-            return Err(Error::process(format!(
-                "program for {} was not found at {}. Install the component with Quick Add first",
-                spec.display,
-                spec.program.display()
-            )));
+            // Path relatif di Procfile diartikan terhadap folder situs
+            // (`spec.cwd`), bukan folder kerja aplikasi: `web: ./jalan.sh`
+            // menunjuk skrip yang ada di folder situs. Tanpa ini path relatif
+            // tidak pernah bisa dipakai, dan pesannya menyalahkan komponen
+            // yang belum terpasang - sebab yang berbeda sama sekali.
+            let kandidat = if spec.program.is_absolute() {
+                spec.program.clone()
+            } else {
+                spec.cwd.join(&spec.program)
+            };
+            if kandidat.is_file() {
+                kandidat
+            } else {
+                return Err(Error::process(format!(
+                    "program for {} was not found at {}, and {} does not exist either. Write the full path to the program in the Procfile, or a program name that is in PATH",
+                    spec.display,
+                    spec.program.display(),
+                    kandidat.display()
+                )));
+            }
         };
 
         std::fs::create_dir_all(&spec.cwd).map_err(|e| Error::io(&spec.cwd, e))?;
@@ -1096,6 +1113,55 @@ mod tests {
             .expect_err("tanpa PATH komponen harus ditolak")
             .to_string();
         assert!(pesan.contains("was not found in PATH"), "{pesan}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_relatif_di_procfile_diartikan_terhadap_folder_situs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let situs = layout.www().join("blog");
+        std::fs::create_dir_all(&situs).expect("folder situs");
+        let skrip = situs.join("jalan.sh");
+        std::fs::write(&skrip, "#!/bin/sh\nexit 0\n").expect("skrip");
+        std::fs::set_permissions(&skrip, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let mut manager = ServiceManager::new(layout.clone());
+        manager.register(ServiceSpec::new(
+            "blog:web",
+            "web (blog)",
+            "./jalan.sh",
+            situs.clone(),
+        ));
+        manager
+            .start("blog:web")
+            .expect("path relatif harus dicari di folder situs");
+        manager.stop("blog:web").expect("stop");
+
+        // Skrip yang tidak ada: pesannya harus menyebut tempat yang dicari,
+        // bukan menyuruh memasang komponen.
+        let mut tanpa = ServiceManager::new(layout.clone());
+        tanpa.register(ServiceSpec::new(
+            "blog:hilang",
+            "hilang (blog)",
+            "./tidak-ada.sh",
+            situs.clone(),
+        ));
+        let pesan = tanpa
+            .start("blog:hilang")
+            .expect_err("skrip yang tidak ada harus ditolak")
+            .to_string();
+        assert!(pesan.contains("does not exist either"), "{pesan}");
+        assert!(
+            pesan.contains(&situs.display().to_string()),
+            "pesan harus menyebut folder yang dicari: {pesan}"
+        );
+        assert!(
+            !pesan.contains("Components"),
+            "sebabnya bukan komponen yang belum terpasang: {pesan}"
+        );
     }
 
     #[test]

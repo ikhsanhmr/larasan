@@ -154,6 +154,79 @@ const openPath = async (doc, labels) => {
     return;
   }
   await wait(1000);
+  // Mode tangkapan layar: buka satu keadaan, lalu berhenti. Peramban mengambil
+  // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
+  // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
+  const shoot = new URLSearchParams(location.search).get("shoot");
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan") {
+    if (shoot === "layanan") {
+      // Daftar layanan apa adanya, tanpa membuka detail situs: chip port tiap
+      // layanan (termasuk PostgreSQL) hanya terlihat di sini.
+      const baris = [...document.querySelectorAll("#service-list .svc")]
+        .find((node) => node.textContent.includes("PostgreSQL"));
+      baris?.scrollIntoView({ block: "center" });
+      await wait(400);
+      const keluaran = document.getElementById("out");
+      keluaran.textContent = "[]";
+      keluaran.setAttribute("data-done", "1");
+      return;
+    }
+    if (shoot === "preferensi") {
+      await openPath(document, ["Tools", "Preferences..."]);
+      await wait(600);
+      const bagian = [...document.querySelectorAll("#panel-body .settings-section")]
+        .find((node) => node.textContent?.includes("Keep backups")) ?? null;
+      bagian?.scrollIntoView({ block: "center" });
+      await wait(400);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
+    if (shoot === "database") {
+      await openPath(document, ["Tools", "Database..."]);
+      await wait(600);
+      const status = document.querySelector("#panel-body .backup-otomatis");
+      status?.scrollIntoView({ block: "center" });
+      await wait(300);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
+    const nama = [...document.querySelectorAll("#site-list .site-name")]
+      .find((node) => node.textContent.includes("laravel-app"));
+    if (nama) {
+      nama.click();
+      await wait(900);
+    }
+    if (shoot === "proses") {
+      const tombolLog = [...document.querySelectorAll("#panel-body .site-process .link-btn")]
+        .find((b) => b.textContent === "Log");
+      if (tombolLog) {
+        tombolLog.click();
+        await wait(700);
+      }
+    }
+    // Bagian yang diperiksa digulir ke tengah, supaya gambarnya memperlihatkan
+    // bagian itu utuh dan bukan terpotong di tepi area gulir.
+    const target =
+      shoot === "proses"
+        ? document.querySelector("#panel-body .site-process-log:not(.hidden)")
+        : document.querySelector("#panel-body .ngrok-site")?.closest(".site-card") ?? null;
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+      await wait(400);
+    }
+    const outNode = document.getElementById("out");
+    outNode.textContent = "[]";
+    outNode.setAttribute("data-done", "1");
+    return;
+  }
+  // Pemicu backup otomatis: sekali saat aplikasi siap, bukan berkali-kali.
+  // Tanpa pemeriksaan ini, pemicu yang tidak pernah jalan (atau jalan tiap
+  // penyegaran) tidak akan ketahuan sampai pengguna melihatnya sendiri.
+  const backupAwal = window.__CALLS__.filter((call) => call.cmd === "backup_otomatis");
+  ok("backup otomatis dipanggil sekali saat aplikasi dibuka",
+    backupAwal.length === 1,
+    backupAwal.length + " panggilan");
+
   const toggle = document.querySelector(".toggle");
   const toggleRect = toggle.getBoundingClientRect();
   const rowRect = document.querySelector(".svc").getBoundingClientRect();
@@ -1136,6 +1209,152 @@ const openPath = async (doc, labels) => {
   tlsFrame.remove();
 
   // Chip port membuka keadaan port.
+  // Node dan Python: daftar versi dari indeks vendor mengisi kolom versi,
+  // supaya pengguna tidak mengetik nomor versi dari ingatan.
+  await openPath(document, ["Tools", "Components..."]);
+  await wait(400);
+  const nodeCompRow = [...document.querySelectorAll("#panel-body .setup-name")]
+    .find((name) => name.textContent.includes("Node.js"))
+    ?.closest(".setup-row") ?? null;
+  const daftarTombol = nodeCompRow
+    ? [...nodeCompRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Available versions")
+    : null;
+  if (daftarTombol) {
+    daftarTombol.click();
+    await wait(400);
+  }
+  const versiTombol = [...document.querySelectorAll("#panel-body .runtime-version")];
+  ok("komponen: daftar versi Node.js dibaca dari indeks vendor",
+    !!daftarTombol && versiTombol.length === 2 &&
+      versiTombol.map((b) => b.textContent).join(",") === "22.11.0,20.18.1",
+    versiTombol.map((b) => b.textContent).join(",") || "tidak ada daftar");
+  if (versiTombol[0]) {
+    versiTombol[0].click();
+    await wait(200);
+  }
+  const nodeVersionInput = nodeCompRow ? nodeCompRow.querySelector("input") : null;
+  ok("komponen: memilih versi mengisi kolom versi, bukan langsung memasang",
+    !!nodeVersionInput && nodeVersionInput.value === "22.11.0" &&
+      !window.__CALLS__.some((call) => call.cmd === "install_component" && call.args.id === "node"),
+    nodeVersionInput ? nodeVersionInput.value : "tidak ada kolom");
+
+  // Composer: daftar versinya dari getcomposer.org, stable di atas preview.
+  const composerRow = [...document.querySelectorAll("#panel-body .setup-name")]
+    .find((name) => name.textContent.includes("Composer"))
+    ?.closest(".setup-row") ?? null;
+  const composerDaftar = composerRow
+    ? [...composerRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Available versions")
+    : null;
+  if (composerDaftar) {
+    composerDaftar.click();
+    await wait(400);
+  }
+  // Daftar Node di atas masih ada di DOM, jadi daftar Composer dicari di
+  // barisnya sendiri.
+  const composerVersiTombol = [...(composerRow?.querySelectorAll(".runtime-version") ?? [])];
+  ok("komponen: daftar versi Composer dibaca dari getcomposer.org",
+    !!composerDaftar &&
+      composerVersiTombol.map((b) => b.textContent).join(",") === "2.8.4,2.7.9,2.9.0-RC1",
+    composerVersiTombol.map((b) => b.textContent).join(",") || "tidak ada daftar");
+  const composerPreview = composerVersiTombol[2] ?? null;
+  if (composerPreview) {
+    composerPreview.click();
+    await wait(200);
+  }
+  const composerVersionInput = composerRow ? composerRow.querySelector("input") : null;
+  const composerStatusText = document.querySelector("#panel-body .panel-status")?.textContent ?? "";
+  ok("komponen: versi preview Composer disebut preview dan checksum tidak perlu diketik",
+    !!composerPreview && !!composerVersionInput &&
+      composerVersionInput.value === "2.9.0-RC1" &&
+      composerStatusText.includes("Preview channel") &&
+      composerStatusText.includes("leave the checksum field empty"),
+    (composerVersionInput ? composerVersionInput.value : "tidak ada kolom") + " / " +
+      composerStatusText.slice(0, 120));
+
+  // phpMyAdmin: rilis dari phpmyadmin.net, 4.x tidak ditawarkan, prarilis
+  // disebut apa adanya.
+  const pmaRow = [...document.querySelectorAll("#panel-body .setup-name")]
+    .find((name) => name.textContent.includes("phpMyAdmin"))
+    ?.closest(".setup-row") ?? null;
+  const pmaDaftar = pmaRow
+    ? [...pmaRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Available versions")
+    : null;
+  if (pmaDaftar) {
+    pmaDaftar.click();
+    await wait(400);
+  }
+  const pmaTombol = [...(pmaRow?.querySelectorAll(".runtime-version") ?? [])];
+  ok("komponen: daftar versi phpMyAdmin dibaca dari phpmyadmin.net",
+    !!pmaDaftar && pmaTombol.map((b) => b.textContent).join(",") === "5.2.3,5.2.2,5.2.0-rc1",
+    pmaTombol.map((b) => b.textContent).join(",") || "tidak ada daftar");
+  if (pmaTombol[0]) {
+    pmaTombol[0].click();
+    await wait(200);
+  }
+  const pmaStatus = document.querySelector("#panel-body .panel-status")?.textContent ?? "";
+  const pmaVersionInput = pmaRow ? pmaRow.querySelector("input") : null;
+  ok("komponen: memilih phpMyAdmin mengisi versi dan menyebut checksum diambil dari vendornya",
+    !!pmaVersionInput && pmaVersionInput.value === "5.2.3" &&
+      pmaStatus.includes("leave the checksum field empty") &&
+      pmaStatus.includes("Database panel"),
+    (pmaVersionInput ? pmaVersionInput.value : "tidak ada kolom") + " / " + pmaStatus.slice(0, 140));
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // Panel Database: PostgreSQL punya baris sendiri, tombol SQLsan, dan tombol
+  // membuat database contoh selama database itu belum ada.
+  click("btn-preferences");
+  await wait(400);
+  const openDb = [...document.querySelectorAll("#panel-body button")]
+    .find((b) => b.textContent === "Open Database");
+  if (openDb) {
+    openDb.click();
+    await wait(400);
+  }
+  const dbText = document.getElementById("panel-body")?.textContent ?? "";
+  const pgRowPanel = [...document.querySelectorAll("#panel-body .panel-actions.full")]
+    .find((row) => row.textContent.includes("PostgreSQL"));
+  const pgSqlsan = pgRowPanel
+    ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent === "Open in SQLsan")
+    : null;
+  const pgCreate = pgRowPanel
+    ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent === "Create sample database")
+    : null;
+  ok("Database: PostgreSQL disebut dengan port konfigurasinya dan tombol SQLsan",
+    dbText.includes("PostgreSQL: stopped, port 5433") &&
+      !!pgSqlsan && !!pgCreate &&
+      (pgSqlsan.disabled === false || /Start PostgreSQL/i.test(pgSqlsan.title)),
+    (dbText.match(/PostgreSQL[^\n]*/) || ["tidak ada baris PostgreSQL"])[0] +
+      " | sqlsan=" + String(!!pgSqlsan) + " create=" + String(!!pgCreate));
+  if (pgCreate) {
+    pgCreate.click();
+    await wait(300);
+  }
+  const pgCall = window.__CALLS__.filter((c) => c.cmd === "create_postgres_database").pop();
+  ok("Database: tombol buat database contoh memanggil perintahnya",
+    !!pgCall, JSON.stringify(pgCall && pgCall.cmd));
+  document.getElementById("panel-close").click();
+  await wait(150);
+
+  // PostgreSQL: chip portnya angka dari postgresql.conf, dan "unknown"
+  // beserta berkasnya kalau konfigurasinya tidak terbaca.
+  const pgFrame = await frame("pgport=unknown");
+  const pgDoc = pgFrame.contentWindow.document;
+  const pgRow = [...pgDoc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("PostgreSQL"));
+  const pgChip = pgRow ? pgRow.querySelector(".svc-ports .svc-port-unknown") : null;
+  ok("layanan: port PostgreSQL yang tidak terbaca ditulis unknown beserta berkasnya",
+    !!pgChip && pgChip.textContent === "unknown" &&
+      pgChip.title.includes("postgresql.conf"),
+    pgChip ? pgChip.textContent + " / " + pgChip.title : "tidak ada chip");
+  pgFrame.remove();
+  const pgOkRow = [...document.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("PostgreSQL"));
+  const pgOkChip = pgOkRow ? pgOkRow.querySelector(".port-chip") : null;
+  ok("layanan: port PostgreSQL tampil sebagai chip dari konfigurasinya",
+    !!pgOkChip && pgOkChip.textContent === "5433",
+    pgOkChip ? pgOkChip.textContent : "tidak ada chip");
+
   const s2Chip = document.querySelector("#service-list .port-chip");
   if (s2Chip) {
     s2Chip.click();
@@ -2161,9 +2380,13 @@ const openPath = async (doc, labels) => {
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
   const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
-  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan enam kartu",
+  // Tujuh kartu sejak kartu "Port", "PHP FastCGI port" (dari main) dan
+  // "Public link" (dari cabang postgres-01) semuanya ada. Daftarnya ditulis
+  // lengkap dan berurutan seperti yang digambar halaman, bukan dihitung: kartu
+  // yang hilang harus terlihat sebagai nama yang hilang.
+  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tujuh kartu",
     detailTitle === "Sites / laravel-app" && detailActions.length === 3 &&
-      detailCards.join(",") === "Folder,Document root,Port,PHP FastCGI port,PHP,HTTPS",
+      detailCards.join(",") === "Folder,Document root,Port,PHP FastCGI port,PHP,Public link,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
 
   // Nomor 7: port situs dibaca dari berkas vhost-nya, bukan dari pengaturan.
@@ -2305,6 +2528,28 @@ const openPath = async (doc, labels) => {
     (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
       " / baca " + String(bacaCatatan));
 
+  // ---- tautan publik per situs ----
+  // Tanpa tunnel: kartu mengatakannya, dan Copy link menyalin pesan bahwa
+  // tidak ada tautan - bukan tautan lama.
+  const ngrokStatus = document.querySelector("#panel-body .ngrok-site-status");
+  const ngrokLink = document.querySelector("#panel-body .ngrok-site-link");
+  const ngrokCopy = [...document.querySelectorAll("#panel-body .ngrok-site .link-btn")]
+    .find((node) => node.textContent === "Copy link");
+  ok("ngrok: kartu situs menyebut belum ada tunnel dan tidak menampilkan tautan",
+    !!ngrokStatus && ngrokStatus.textContent.includes("Not exposed") &&
+      !!ngrokLink && ngrokLink.classList.contains("hidden"),
+    ngrokStatus ? ngrokStatus.textContent : "tidak ada status");
+  const salinSebelum = (window.__COPIED__ || []).length;
+  if (ngrokCopy) {
+    ngrokCopy.click();
+    await wait(250);
+  }
+  const salinan = (window.__COPIED__ || []).slice(salinSebelum);
+  ok("ngrok: Copy link saat tunnel mati menyalin pesan, bukan tautan lama",
+    salinan.length === 1 && salinan[0].includes("has no public link to share") &&
+      !salinan[0].startsWith("http"),
+    salinan.length ? salinan[0] : "tidak ada yang disalin");
+
   // ---- composer di kartu PHP ----
   const composerBox = document.querySelector("#panel-body .composer-actions");
   const composerButtons = [...(composerBox?.querySelectorAll(".link-btn") ?? [])];
@@ -2315,6 +2560,14 @@ const openPath = async (doc, labels) => {
       composerButtons.every((b) => !b.classList.contains("primary")) &&
       !!document.querySelector("#panel-body .site-cards .site-card .composer-actions"),
     composerButtons.map((b) => b.textContent).join(","));
+  // Versi Composer yang dipakai dibaca dari backend, bukan dari urutan daftar
+  // komponen di UI: yang dilaporkan adalah composer.phar yang benar-benar ada.
+  const composerVersiLine = document.querySelector("#panel-body .composer-version");
+  ok("composer: versi terpasang disebut dari backend, bukan ditebak UI",
+    !!composerVersiLine &&
+      composerVersiLine.textContent.includes("Composer 2.8.4 is installed") &&
+      window.__CALLS__.some((call) => call.cmd === "composer_terpasang"),
+    composerVersiLine ? composerVersiLine.textContent : "tidak ada keterangan versi");
   if (composerButtons[0]) {
     composerButtons[0].click();
     await wait(500);
@@ -2376,7 +2629,7 @@ const openPath = async (doc, labels) => {
   const cfBanner = cfDoc.getElementById("banner").textContent;
   const cfStatus = cfDoc.querySelector("#panel-body .composer-status")?.textContent ?? "";
   ok("composer: penolakan backend tampil apa adanya dan statusnya jujur",
-    cfBanner.includes("Composer is not installed. Install it from Quick Add first.") &&
+    cfBanner.includes("Composer is not installed. Install it from Tools > Components... first.") &&
       cfStatus === "Composer install was not run.",
     cfBanner.slice(0, 90) + " / " + cfStatus);
   composerFailFrame.remove();
@@ -2424,11 +2677,32 @@ const openPath = async (doc, labels) => {
       Math.round(processRows[1].getBoundingClientRect().height) <= 26,
     (commandCell ? getComputedStyle(commandCell).textOverflow + " " + getComputedStyle(commandCell).whiteSpace : "tidak ada perintah") + " / tinggi " +
       Math.round(processRows[1]?.getBoundingClientRect().height ?? 0));
-  const workerAction = processRows[1]?.querySelector(".link-btn");
+  // Tombol aksi dicari dari namanya, bukan dari urutannya: baris yang sama
+  // juga punya tombol Log.
+  const tombolDi = (row, teks) =>
+    row ? [...row.querySelectorAll(".link-btn")].find((b) => b.textContent === teks) : null;
+  const stopAction = tombolDi(processRows[0], "Stop");
+  const workerAction = tombolDi(processRows[1], "Start");
   ok("proses: entri berhenti menawarkan Start, entri menyala menawarkan Stop",
-    processRows[0]?.querySelector(".link-btn")?.textContent === "Stop" &&
-      workerAction?.textContent === "Start",
-    (processRows[0]?.querySelector(".link-btn")?.textContent ?? "") + "/" + (workerAction?.textContent ?? ""));
+    !!stopAction && !!workerAction &&
+      !tombolDi(processRows[1], "Stop"),
+    (stopAction?.textContent ?? "") + "/" + (workerAction?.textContent ?? ""));
+
+  // Log proses: backend yang tahu berkasnya (proses Procfile menulis ke log
+  // situs), jadi UI hanya mengirim id layanannya.
+  const logAction = tombolDi(processRows[0], "Log");
+  if (logAction) {
+    logAction.click();
+    await wait(300);
+  }
+  const logCall = window.__CALLS__.filter((call) => call.cmd === "tail_log").pop();
+  const logPre = processRows[0]?.parentElement?.querySelector(".site-process-log");
+  ok("proses: tombol Log menampilkan baris terakhir proses itu",
+    !!logAction && !!logCall && logCall.args.service === "laravel-app:web" &&
+      !!logPre && !logPre.classList.contains("hidden") &&
+      logPre.textContent.includes("Larasan dev server listening"),
+    (logCall ? String(logCall.args.service) : "tidak ada panggilan") + " / " +
+      (logPre ? logPre.textContent.slice(0, 60) : "tidak ada log"));
   if (workerAction) {
     workerAction.click();
     await wait(600);
@@ -2438,7 +2712,8 @@ const openPath = async (doc, labels) => {
   ok("proses: Start mengirim nama situs dan nama entri, lalu keadaan diperbarui",
     !!startServiceCall && startServiceCall.args.name === "laravel-app" && startServiceCall.args.service === "worker" &&
       workerRowAfter?.classList.contains("is-running") === true &&
-      workerRowAfter?.querySelector(".link-btn")?.textContent === "Stop",
+      !!tombolDi(workerRowAfter, "Stop") &&
+      !tombolDi(workerRowAfter, "Start"),
     JSON.stringify(startServiceCall && startServiceCall.args) + " / " +
       (workerRowAfter?.querySelector(".site-process-state")?.textContent ?? ""));
   document.getElementById("panel-close").click();
@@ -2668,7 +2943,7 @@ const openPath = async (doc, labels) => {
   }
   const pmaFailBanner = pmaFailDoc.getElementById("banner").textContent;
   ok("phpMyAdmin: penolakan backend tampil apa adanya",
-    pmaFailBanner.includes("phpMyAdmin is not installed. Install it from Quick Add first."),
+    pmaFailBanner.includes("phpMyAdmin is not installed. Install it from Tools > Components... first."),
     pmaFailBanner.slice(0, 110));
   pmaFailFrame.remove();
 
@@ -3206,7 +3481,7 @@ const openPath = async (doc, labels) => {
   const nodeRow = [...profDoc.querySelectorAll("#panel-body .setup-row")]
     .find((row) => row.querySelector(".setup-name")?.textContent === "Node");
   const nodeStart = nodeRow ? [...nodeRow.querySelectorAll(".link-btn")]
-    .find((node) => node.textContent === "Start") : null;
+    .find((node) => node.textContent === "Switch to this profile") : null;
   ok("Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati",
     !!nodeRow &&
       nodeRow.querySelector(".setup-state").textContent.includes("not supported: node") &&
@@ -3216,6 +3491,93 @@ const openPath = async (doc, labels) => {
       ? nodeRow.querySelector(".setup-state").textContent.slice(0, 120) +
         " / Start mati: " + (nodeStart ? nodeStart.disabled : "tidak ada tombol")
       : "baris Node tidak ada");
+  // Berpindah profil: tombolnya bernama Switch, dan daftar apa yang berhenti
+  // serta apa yang menyala muncul sebelum apa pun dikirim ke backend.
+  const klasikRow = [...profDoc.querySelectorAll("#panel-body .setup-row")]
+    .find((row) => row.querySelector(".setup-name")?.textContent === "Web klasik");
+  const klasikSwitch = klasikRow ? [...klasikRow.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Switch to this profile") : null;
+  const sebelumKlik = profDoc.querySelectorAll("#panel-body .profile-switch-confirm:not(.hidden)").length;
+  const panggilanSebelum = window.__CALLS__.filter((call) => call.cmd === "start_profile").length;
+  if (klasikSwitch) {
+    klasikSwitch.click();
+    await wait(200);
+  }
+  const konfirmasi = klasikRow ? klasikRow.querySelector(".profile-switch-confirm") : null;
+  const teksKonfirmasi = konfirmasi ? konfirmasi.textContent ?? "" : "";
+  ok("Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim",
+    !!klasikSwitch && sebelumKlik === 0 && !!konfirmasi &&
+      !konfirmasi.classList.contains("hidden") &&
+      teksKonfirmasi.includes("Switch to Web klasik") &&
+      teksKonfirmasi.includes("stops") && teksKonfirmasi.includes("starts") &&
+      window.__CALLS__.filter((call) => call.cmd === "start_profile").length === panggilanSebelum,
+    teksKonfirmasi.slice(0, 140) || "tidak ada konfirmasi");
+  const switchNow = konfirmasi ? [...konfirmasi.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Switch now") : null;
+  if (switchNow) {
+    switchNow.click();
+    await wait(400);
+  }
+  const switchCall = window.__CALLS__.filter((call) => call.cmd === "start_profile").pop();
+  ok("Profiles: Switch now mengirim start_profile sekali",
+    !!switchNow && !!switchCall && switchCall.args.name === "Web klasik",
+    switchCall ? switchCall.args.name : "tidak ada panggilan");
+  // Editor profil: validasi yang sama dengan plan() di backend dipakai sebelum
+  // Save, jadi pengguna melihat masalahnya saat mengisi. Anggaran waktu maya
+  // harness sudah hampir penuh, jadi hanya dua jalur yang diperiksa di sini;
+  // aturan lain (versi database tanpa layanannya) diuji di larasan-core.
+  const editTombol = klasikRow ? [...klasikRow.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Edit") : null;
+  const hapusTombol = klasikRow ? [...klasikRow.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Delete") : null;
+  // Web klasik bawaan sekaligus sedang berjalan; alasan bawaan yang dipakai,
+  // karena menghapusnya ditolak backend apa pun keadaan layanannya.
+  ok("Profiles: Delete mati untuk profil bawaan, dengan alasannya",
+    !!hapusTombol && hapusTombol.disabled === true &&
+      hapusTombol.title.includes("is built in, so it cannot be deleted") &&
+      hapusTombol.title.includes("change its contents instead"),
+    hapusTombol ? hapusTombol.title : "tidak ada tombol Delete");
+  if (editTombol) {
+    editTombol.click();
+    await wait(60);
+  }
+  const editor = klasikRow ? klasikRow.querySelector(".profile-editor") : null;
+  const kotakLayanan = editor ? [...editor.querySelectorAll("input[type=checkbox]")] : [];
+  const simpanProfil = editor ? [...editor.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Save") : null;
+  const namaField = editor ? editor.querySelector("input[aria-label^='Name of profile']") : null;
+  const callsFrame = profilFrame.contentWindow.__CALLS__ ?? [];
+  const simpanSebelum = callsFrame.filter((call) => call.cmd === "save_profile").length;
+  for (const kotak of kotakLayanan) {
+    kotak.checked = false;
+  }
+  if (simpanProfil) {
+    simpanProfil.click();
+    await wait(60);
+  }
+  const galatEditor = editor ? editor.querySelector(".field-error")?.textContent ?? "" : "";
+  ok("Profiles: editor menolak profil tanpa layanan sebelum Save",
+    !!editor && !!namaField && galatEditor.includes("at least one service") &&
+      callsFrame.filter((call) => call.cmd === "save_profile").length === simpanSebelum,
+    galatEditor || "tidak ada pesan galat");
+
+  // Layanan apache dipilih lagi, web server tetap apache: sekarang isinya sah
+  // dan Save harus mengirim profil yang diedit ke backend.
+  const apacheKotak = kotakLayanan.find((kotak) => kotak.parentElement?.textContent?.trim() === "apache");
+  if (apacheKotak) {
+    apacheKotak.checked = true;
+  }
+  if (simpanProfil) {
+    simpanProfil.click();
+    await wait(120);
+  }
+  const simpanCall = callsFrame.filter((call) => call.cmd === "save_profile").pop();
+  ok("Profiles: Save mengirim profil yang diedit ke backend",
+    !!simpanCall && simpanCall.args.name === "Web klasik" &&
+      simpanCall.args.profile.services.join(",") === "apache" &&
+      simpanCall.args.profile.web_server === "apache",
+    simpanCall ? JSON.stringify(simpanCall.args.profile).slice(0, 120) : "tidak ada panggilan");
+
   ok("Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya",
     pfNotes.includes("Node.js and Python profiles are not provided") &&
       pfNotes.includes("Larasan cannot start Node.js or Python services") &&
@@ -3661,10 +4023,17 @@ server.listen(port, "127.0.0.1", () => {
     // Anggaran waktu maya harus cukup untuk seluruh pemeriksaan. Nilai lama
     // 90000 habis sebelum bagian terakhir, dan bagian yang belum sempat jalan
     // hilang tanpa galat: hasilnya tampak lulus padahal beberapa pemeriksaan
-    // tidak pernah dijalankan.
-    "--virtual-time-budget=240000",
-    "--dump-dom",
-    `http://127.0.0.1:${port}/index.html`,
+    // tidak pernah dijalankan. 240000 habis lagi setelah panel Profiles
+    // mendapat editor profil dan pemeriksaan switch; pemeriksaan penutup yang
+    // menangkapnya (bukan anggaran yang lebih longgar), jadi angkanya
+    // dinaikkan secukupnya, bukan pemeriksaannya yang dikurangi.
+    "--virtual-time-budget=360000",
+    ...(process.env.SHOOT ? [`--screenshot=${process.env.SHOOT}`] : ["--dump-dom"]),
+    `http://127.0.0.1:${port}/index.html${
+      process.env.SHOOT
+        ? `?shoot=${process.env.SHOOT_VIEW || "proses"}${process.env.SHOOT_QUERY ? `&${process.env.SHOOT_QUERY}` : ""}`
+        : ""
+    }`,
   ]);
   let dom = "";
   child.stdout.on("data", (chunk) => {
@@ -3694,6 +4063,12 @@ server.listen(port, "127.0.0.1", () => {
   child.on("close", () => {
     clearTimeout(watchdog);
     server.close();
+    // Mode tangkapan layar: peramban menulis PNG, bukan DOM, jadi tidak ada
+    // hasil pemeriksaan yang bisa dibandingkan di sini.
+    if (process.env.SHOOT) {
+      console.log(`tangkapan layar ditulis ke ${process.env.SHOOT}`);
+      process.exit(0);
+    }
     const match = dom.match(/<pre id="out"[^>]*>([\s\S]*?)<\/pre>/);
     const galatHalaman = dom.match(/<pre id="page-errors"[^>]*>([\s\S]*?)<\/pre>/);
     const galatTeks = galatHalaman ? galatHalaman[1].trim() : "";

@@ -125,6 +125,23 @@ pub fn command(
     port: u16,
     domain: Option<&str>,
 ) -> Result<NgrokCommand> {
+    command_dengan_host(layout, ngrok_exe, port, domain, None)
+}
+
+/// Sama seperti [`command`], dengan host header yang dipakai ngrok.
+///
+/// Satu tunnel menunjuk ke port HTTP, dan port itu melayani semua situs. Tanpa
+/// host header, permintaan dari internet sampai sebagai permintaan untuk
+/// `127.0.0.1`, sehingga Apache menjawab dengan situs pertama, bukan situs yang
+/// ingin dibuka. `--host-header=<situs>` membuat ngrok mengirim nama host situs
+/// itu, jadi tautan publiknya benar-benar menunjuk situs tersebut.
+pub fn command_dengan_host(
+    layout: &Layout,
+    ngrok_exe: &Path,
+    port: u16,
+    domain: Option<&str>,
+    host_header: Option<&str>,
+) -> Result<NgrokCommand> {
     if !ngrok_exe.exists() {
         return Err(Error::process(format!(
             "ngrok is not installed ({} is missing)",
@@ -137,7 +154,7 @@ pub fn command(
     };
     Ok(NgrokCommand {
         program: ngrok_exe.to_string_lossy().to_string(),
-        args: args_for(port, domain),
+        args: args_for(port, domain, host_header),
         env,
     })
 }
@@ -145,6 +162,16 @@ pub fn command(
 /// Hanya program dan argumen, tanpa authtoken: ngrok akan ditolak server.
 /// Pakai [`command`] untuk menjalankannya.
 pub fn plan(ngrok_exe: &Path, port: u16, domain: Option<&str>) -> Result<Vec<String>> {
+    plan_dengan_host(ngrok_exe, port, domain, None)
+}
+
+/// Sama seperti [`plan`], dengan host header untuk tunnel satu situs.
+pub fn plan_dengan_host(
+    ngrok_exe: &Path,
+    port: u16,
+    domain: Option<&str>,
+    host_header: Option<&str>,
+) -> Result<Vec<String>> {
     if !ngrok_exe.exists() {
         return Err(Error::process(format!(
             "ngrok is not installed ({} is missing)",
@@ -152,11 +179,11 @@ pub fn plan(ngrok_exe: &Path, port: u16, domain: Option<&str>) -> Result<Vec<Str
         )));
     }
     let mut args = vec![ngrok_exe.to_string_lossy().to_string()];
-    args.extend(args_for(port, domain));
+    args.extend(args_for(port, domain, host_header));
     Ok(args)
 }
 
-fn args_for(port: u16, domain: Option<&str>) -> Vec<String> {
+fn args_for(port: u16, domain: Option<&str>, host_header: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "http".to_string(),
         port.to_string(),
@@ -170,7 +197,26 @@ fn args_for(port: u16, domain: Option<&str>) -> Vec<String> {
     if let Some(domain) = domain {
         args.push(format!("--domain={domain}"));
     }
+    if let Some(host) = host_header.map(str::trim).filter(|host| !host.is_empty()) {
+        args.push(format!("--host-header={host}"));
+    }
     args
+}
+
+/// Menyensor authtoken dari teks yang akan dicatat.
+///
+/// ngrok bisa menggemakan token di keluarannya saat menolak, dan log Larasan
+/// dibaca pengguna. Token yang tersimpan di berkas dibaca di sini, lalu setiap
+/// kemunculannya di teks diganti penanda. Teks tanpa token tidak berubah.
+pub fn sensor_token(layout: &Layout, teks: &str) -> String {
+    let Some(token) = load_token(layout) else {
+        return teks.to_string();
+    };
+    let token = token.trim();
+    if token.len() < 8 {
+        return teks.to_string();
+    }
+    teks.replace(token, "[ngrok token hidden]")
 }
 
 /// Mengambil URL publik dari satu baris log JSON ngrok.
@@ -431,5 +477,26 @@ mod temuan_review {
         let url = public_url_from_api(&addr).expect("api");
         server.join().expect("thread");
         assert!(url.is_none());
+    }
+    #[test]
+    fn token_disensor_dari_teks_yang_dicatat() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        save_token(&layout, "2abcDEF1234567890token").expect("simpan token");
+        let teks = "ERR_NGROK_105 authtoken 2abcDEF1234567890token is invalid";
+        let hasil = sensor_token(&layout, teks);
+        assert!(!hasil.contains("2abcDEF1234567890token"), "{hasil}");
+        assert!(hasil.contains("[ngrok token hidden]"), "{hasil}");
+        assert!(
+            hasil.contains("ERR_NGROK_105"),
+            "sebabnya tetap terbaca: {hasil}"
+        );
+
+        // Tanpa token tersimpan, teks tidak berubah.
+        let dir2 = crate::testutil::tempdir_aman();
+        let layout2 = Layout::new(dir2.path());
+        layout2.ensure().expect("layout");
+        assert_eq!(sensor_token(&layout2, "tidak ada token"), "tidak ada token");
     }
 }

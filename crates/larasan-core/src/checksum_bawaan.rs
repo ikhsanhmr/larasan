@@ -44,6 +44,15 @@ pub const DAFTAR: &[Bawaan] = &[
         version: "11.4.9",
         sha256: "802f9f40a9dca774a3ba62f39c21093942954f178d6d7d458dc51453929bcdda",
     },
+    // PostgreSQL 17.7: postgresql-17.7-1-windows-x64-binaries.zip dari
+    // https://get.enterprisedb.com/postgresql/. Hash-nya dihitung sendiri dari
+    // dua unduhan terpisah (EnterpriseDB tidak menerbitkan berkas checksum
+    // untuk arsip binernya); lihat hash_note di vendor/manifest.json.
+    Bawaan {
+        id: "postgres",
+        version: "17.7",
+        sha256: "2aacc055d9bac49763ac0164759c13866bc0235123d7ffdbb6a6aaa20dc25d9a",
+    },
     // PHP 8.3.14: arsipnya sudah dipindahkan windows.php.net ke
     // /downloads/releases/archives/, jadi URL katalog 404 dan download.rs
     // mencoba URL cadangan itu.
