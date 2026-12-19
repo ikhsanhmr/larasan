@@ -259,3 +259,7 @@ composer: catatan yang gagal ditulis tidak menunjuk berkas log
 database: galat backup tampil sebagai kalimat dari backend apa adanya
 penutup: seluruh pemeriksaan dijalankan sampai akhir
 Preferences: semua isian angka sama lebar
+layar galat: jalur buka menyatakan tidak ada yang berubah
+layar galat: tidak ada kalimat yang mendorong penghapusan berkas
+layar galat: jalur pemulihan menyebut nama berkas karantina
+layar galat: jalur pemulihan tidak mengaku tidak ada yang berubah
