@@ -17,9 +17,73 @@ permissions:
   contents: read
 
 jobs:
+  gerbang:
+    name: Gerbang sebelum rilis (fmt + clippy + tes inti)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # tauri build tidak memakai -D warnings, jadi warning tingkat lint
+      # (mis. dead_code) bisa lolos ke rilis. Clippy -D warnings di sini yang
+      # menahannya sebelum apa pun dibangun atau diunggah.
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy seluruh workspace (crate inti)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tes crate inti
+        run: cargo test -p larasan-core
+
+      # Penjaga termurah dan paling menentukan: rilis hanya boleh jalan kalau
+      # run CI terbaru di main hijau DAN commit yang ditandai benar-benar
+      # leluhur dari commit yang diuji run itu. Tag di cabang kerja yang belum
+      # pernah diuji, atau tag saat main merah, berhenti di sini.
+      - name: Tag harus lulus CI terbaru di main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          # Dua pemeriksaan, keduanya wajib:
+          # 1) run CI TERBARU di main harus hijau (bukan sekadar ada run hijau
+          #    di suatu titik), supaya main yang merah tidak bisa dilewati;
+          # 2) commit tag harus leluhur dari commit yang diuji run itu.
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&per_page=1"
+          runs=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$api")
+          ci_sha=$(echo "$runs" | jq -r '.workflow_runs[0].head_sha // empty')
+          ci_koncl=$(echo "$runs" | jq -r '.workflow_runs[0].conclusion // empty')
+          if [ -z "$ci_sha" ]; then
+            echo "::error::tidak ada run CI di main; rilis ditolak"
+            exit 1
+          fi
+          if [ "$ci_koncl" != "success" ]; then
+            echo "::error::run CI terbaru di main belum hijau (conclusion: ${ci_koncl:-belum selesai}). Rilis ditolak sampai main hijau."
+            exit 1
+          fi
+          git fetch --no-tags origin "$ci_sha" >/dev/null 2>&1 || true
+          if git merge-base --is-ancestor "$sha" "$ci_sha"; then
+            echo "OK: $sha adalah leluhur dari CI hijau $ci_sha"
+          else
+            echo "::error::$sha bukan leluhur dari commit yang lulus CI terbaru di main ($ci_sha). Rilis ditolak: commit ini belum lulus CI di main."
+            exit 1
+          fi
+
   build:
     name: Installer Windows x64 (NSIS + MSI)
     runs-on: windows-latest
+    needs: gerbang
     outputs:
       version: ${{ steps.versi.outputs.version }}
     steps:

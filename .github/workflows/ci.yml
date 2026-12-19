@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Cabang kerja ikut diuji: sebelumnya perbaikan P0 bisa hidup di cabang
+    # yang tidak pernah lewat CI sampai digabung ke main.
+    branches: [main, "fix/**", "review/**"]
   pull_request:
   workflow_dispatch:
 

@@ -1,0 +1,112 @@
+name: Build installer uji (tanpa rilis)
+
+# Alur ini hanya untuk membuktikan installer benar-benar bisa dikompilasi dari
+# cabang kerja, termasuk skrip NSIS. Tidak ada tag, tidak ada rilis, tidak ada
+# unggahan ke GitHub Releases: hasilnya artefak alur kerja yang bisa dipasang
+# dan diperiksa di Windows.
+on:
+  workflow_dispatch:
+    inputs:
+      catatan:
+        description: "Catatan untuk membedakan build uji (bebas)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  uji-installer:
+    name: Kompilasi installer uji (NSIS + MSI)
+    if: github.ref_type != 'tag'
+    runs-on: windows-latest
+    steps:
+      - name: Tolak kalau dipicu dari tag
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            Write-Error "Alur ini tidak boleh dijalankan dari tag. Rilis hanya lewat alur rilis."
+            exit 1
+          }
+          Write-Host "Build uji dari ref: ${{ github.ref }} (commit ${{ github.sha }})"
+          Write-Host "Catatan: ${{ inputs.catatan }}"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Dependensi ui
+        working-directory: ui
+        run: npm ci
+
+      - name: Build ui
+        working-directory: ui
+        run: npm run build
+
+      # Kompilasi ini yang menjadi bukti: makensis menolak skrip NSIS yang
+      # salah, jadi build yang lulus berarti hook-nya sah.
+      - name: Kompilasi installer (NSIS + MSI)
+        working-directory: src-tauri
+        run: npx --yes @tauri-apps/cli@^2 build --bundles nsis,msi --config tauri.uji.conf.json --verbose
+
+      - name: Cetak ukuran dan sha256 installer
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle" -Include *.exe,*.msi -ErrorAction SilentlyContinue
+          if (-not $files) { Write-Error "tidak ada installer yang dihasilkan"; exit 1 }
+          foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLower()
+            $baris = "{0}  {1} byte  sha256 {2}" -f $f.Name, $f.Length, $h
+            Write-Host $baris
+            $baris | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
+          }
+
+      - name: Bukti skrip NSIS ikut dikompilasi
+        shell: pwsh
+        run: |
+          $hooks = Get-ChildItem -Recurse -Path "src-tauri" -Filter installer-hooks.nsh -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $hooks) {
+            Write-Host "Tidak ada installer-hooks.nsh di repo ini; tidak ada skrip hook yang perlu dibuktikan."
+            exit 0
+          }
+          Write-Host "Berkas hook: $($hooks.FullName)"
+          $nsi = Get-ChildItem -Recurse -Path "src-tauri/target" -Filter installer.nsi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($nsi) {
+            $isi = Get-Content $nsi.FullName -Raw
+            if ($isi -match "installer-hooks\.nsh") { Write-Host "Skrip NSIS hasil generate memuat installer-hooks.nsh: OK" }
+            else { Write-Error "Skrip NSIS hasil generate TIDAK memuat installer-hooks.nsh"; exit 1 }
+            foreach ($pola in @("Delete app data", "PREUNINSTALL")) {
+              if ($isi -match [regex]::Escape($pola)) { Write-Host "Teks '$pola' ada di skrip NSIS hasil generate" }
+              else { Write-Host "Teks '$pola' tidak ada di skrip NSIS hasil generate" }
+            }
+          } else {
+            Write-Host "installer.nsi hasil generate tidak ditemukan; bukti kompilasi bersandar pada build yang lulus."
+          }
+          $setup = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($setup) {
+            $teks = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($setup.FullName))
+            foreach ($pola in @("Delete app data", "PREUNINSTALL")) {
+              if ($teks.Contains($pola)) { Write-Host "Teks '$pola' ditemukan di dalam installer" }
+              else { Write-Host "Teks '$pola' tidak ditemukan di dalam installer; isi skrip NSIS terkompresi, jadi ini bukan bukti gagal" }
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-uji-larasan
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
