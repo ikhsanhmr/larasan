@@ -2019,6 +2019,17 @@ const openPath = async (doc, labels) => {
     s2First.length === 3 && s2EmptyDoc.getElementById("site-head").classList.contains("hidden") &&
       s2EmptyDoc.querySelectorAll("#site-list .site-row").length === 0,
     s2First.length + " langkah");
+  // Panduan harus berada SEBELUM blok Services, bukan di dalam blok situs di
+  // bawahnya: di jendela minimum 860x560 blok Services mendorong panduan ke
+  // bawah lipatan (diukur di bagian tata letak 860x560).
+  const s2Panduan = s2EmptyDoc.querySelector(".first-run");
+  const s2Services = s2EmptyDoc.querySelector(".services-block");
+  ok("pertama kali: panduan berdiri sebelum blok Services",
+    !!s2Panduan && !!s2Services && s2Panduan.parentElement === s2EmptyDoc.getElementById("dashboard") &&
+      !!(s2Panduan.compareDocumentPosition(s2Services) & Node.DOCUMENT_POSITION_FOLLOWING),
+    s2Panduan && s2Services
+      ? "induk " + s2Panduan.parentElement.className + ", sesudah panduan: " + s2Services.className
+      : "tidak ada panduan atau blok Services");
   ok("pertama kali: langkahnya web server, PHP, lalu situs pertama",
     s2First[0].textContent.includes("web server") && s2First[1].textContent.includes("PHP") &&
       s2First[2].textContent.includes("first site") &&
@@ -2465,6 +2476,38 @@ const openPath = async (doc, labels) => {
     !!kotakTombol && kotakTombol.width > 0 && kotakTombol.right <= 860,
     kotakTombol ? Math.round(kotakTombol.right) + " px" : "tidak ada tombol");
   kecilFrame.remove();
+
+  // Panduan pertama kali (belum ada situs) diukur di jendela minimum yang
+  // sama. Dulu panduan berada di dalam blok situs, sedangkan blok Services
+  // berdiri lebih dulu di halaman, sehingga ketiga langkah beserta tombolnya
+  // berada di bawah lipatan pada 860x560.
+  const panduanFrame = document.createElement("iframe");
+  panduanFrame.width = "860";
+  panduanFrame.height = "560";
+  panduanFrame.src = location.pathname + "?nosites=1";
+  document.body.appendChild(panduanFrame);
+  await new Promise((resolve) => { panduanFrame.onload = resolve; });
+  await wait(950);
+  const pDoc = panduanFrame.contentWindow.document;
+  const pDash = pDoc.getElementById("dashboard");
+  const pBingkai = pDash.getBoundingClientRect();
+  const pPanduan = pDoc.querySelector(".first-run");
+  const pPanduanKotak = pPanduan ? pPanduan.getBoundingClientRect() : null;
+  const pBatas = pBingkai.top + pDash.clientHeight;
+  const pTombol = [...pDoc.querySelectorAll(".first-step .link-btn")].map((node) => node.getBoundingClientRect());
+  const pTerakhir = pTombol.length > 0 ? pTombol[pTombol.length - 1] : null;
+  ok("tata letak 860x560: panduan pertama kali muat tanpa menggulir",
+    !!pPanduanKotak && pPanduanKotak.top >= pBingkai.top - 1 && pPanduanKotak.bottom <= pBatas + 1,
+    pPanduanKotak
+      ? "panduan " + Math.round(pPanduanKotak.top) + "-" + Math.round(pPanduanKotak.bottom) +
+        " px, batas " + Math.round(pBatas) + " px"
+      : "tidak ada panduan");
+  ok("tata letak 860x560: ketiga tombol panduan terlihat penuh di dalam jendela",
+    pTombol.length === 3 &&
+      pTombol.every((kotak) => kotak.width > 0 && kotak.top >= pBingkai.top - 1 && kotak.bottom <= pBatas + 1) &&
+      !!pTerakhir && pTerakhir.bottom <= 560,
+    pTombol.length + " tombol, terakhir di " + (pTerakhir ? Math.round(pTerakhir.bottom) : "?") + " px");
+  panduanFrame.remove();
 
   // Layar galat juga harus muat di jendela minimum, termasuk tiga tombol dan
   // baris alasan yang muncul setelah percobaan kedua gagal.

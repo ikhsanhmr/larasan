@@ -536,6 +536,10 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
 .site-none { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
 
 /* ---------- panduan pertama kali ---------- */
+/* Panduan hanya ada saat belum ada situs sama sekali, dan saat itu ia berdiri
+   langsung di dalam #dashboard sebelum blok Services. Blok situs yang kosong
+   disembunyikan supaya tidak menyisakan celah kosong di bawah Services. */
+body.tanpa-situs .sites-block { display: none; }
 .first-run { max-width: 560px; padding: 4px 0 6px; }
 .first-run h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; color: var(--fg); }
 .first-intro { margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
@@ -1362,6 +1366,9 @@ select:focus-visible,
   .page-head { grid-area: head; }
   .sites-block { grid-area: sites; }
   .services-block { grid-area: services; }
+  /* Di jendela lebar panduan tetap menempati kolom situs, bukan baris baru di
+     bawah kedua kolom: kolom itu kosong saat belum ada situs. */
+  .dashboard > .first-run { grid-area: sites; }
 }
 
 /* Di jendela sempit blok Services memang sudah berada sebelum daftar situs di

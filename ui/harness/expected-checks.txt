@@ -279,3 +279,6 @@ detail situs: penyegaran menampilkan keadaan baru, bukan hanya cap waktu
 kartu salinan lain berjalan tetap utuh sesudah jendela kembali fokus
 penampil log menandai baris yang dipotong dan membiarkan baris lain apa adanya
 penampil log menolak berkas biner dengan pesan yang menyebut sebabnya
+pertama kali: panduan berdiri sebelum blok Services
+tata letak 860x560: panduan pertama kali muat tanpa menggulir
+tata letak 860x560: ketiga tombol panduan terlihat penuh di dalam jendela

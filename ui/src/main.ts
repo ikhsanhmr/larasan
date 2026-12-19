@@ -2316,9 +2316,19 @@ function updateSummary(): void {
   }
 }
 
-// Langkah pertama sebelum ada situs sama sekali: tiga langkah, bukan daftar
-// kosong yang membingungkan.
-function renderFirstRun(container: HTMLElement): void {
+// Panduan pertama kali digambar sebagai anak langsung #dashboard, tepat
+// SEBELUM blok Services. Dulu kotak ini berada di dalam blok situs, dan karena
+// blok Services berdiri lebih dulu di halaman, panduan terdorong ke bawah
+// lipatan di jendela minimum 860x560: tiga langkah dan tombol Preferences /
+// Components / + New site baru terlihat setelah menggulir.
+function bersihkanPanduanPertama(): void {
+  document.body.classList.remove("tanpa-situs");
+  for (const node of document.querySelectorAll("#dashboard > .first-run")) {
+    node.remove();
+  }
+}
+
+function renderFirstRun(): void {
   const box = document.createElement("div");
   box.className = "first-run";
   // Penanda merek: berkas ikon yang sama dengan ikon jendela, bukan gambar
@@ -2385,7 +2395,18 @@ function renderFirstRun(container: HTMLElement): void {
   step(false, "Create your first site", "Larasan creates the folder, writes the vhost and hosts entry, and opens it.", actionButton("+ New site", openNewSite));
 
   box.append(logo, title, intro, list);
-  container.appendChild(box);
+  // Sebelum blok Services, bukan sesudahnya: panduan adalah hal pertama yang
+  // harus dibaca orang yang baru memasang Larasan.
+  const dash = el<HTMLDivElement>("dashboard");
+  const services = dash.querySelector(".services-block");
+  if (services) {
+    dash.insertBefore(box, services);
+  } else {
+    dash.appendChild(box);
+  }
+  // Blok situs yang kosong ikut disembunyikan: tanpa kelas ini blok itu hanya
+  // menyisakan celah 18 px di bawah Services.
+  document.body.classList.add("tanpa-situs");
 }
 
 // Keadaan 1 katalog: pemindahan folder data gagal saat pertama dijalankan.
@@ -2769,6 +2790,10 @@ function renderSites(sites: SiteView[]): void {
   const head = el<HTMLDivElement>("site-head");
   list.innerHTML = "";
   empty.innerHTML = "";
+  // Panduan pertama kali berdiri sendiri di antara kepala halaman dan blok
+  // Services; setiap penggambaran ulang daftar situs membuangnya dulu, karena
+  // keadaan tanpa situs bisa berakhir kapan saja (situs pertama dibuat).
+  bersihkanPanduanPertama();
 
   // Kartu "salinan lain berjalan" menutupi daftar situs. Kepala tabelnya ikut
   // disembunyikan, karena kepala tanpa baris membuat layar terlihat rusak.
@@ -2795,8 +2820,8 @@ function renderSites(sites: SiteView[]): void {
   if (sites.length === 0) {
     list.classList.add("hidden");
     head.classList.add("hidden");
-    empty.classList.remove("hidden");
-    renderFirstRun(empty);
+    empty.classList.add("hidden");
+    renderFirstRun();
     updateSummary();
     return;
   }
