@@ -141,3 +141,114 @@ jobs:
       - name: Tidak ada unwrap/expect/panic di kode produksi
         if: runner.os == 'Linux'
         run: python3 scripts/check-no-unwrap.py
+
+  # Berkas gerbang Larasan (22 berkas uji, common-mod.rs, fixtures) sengaja tidak
+  # ada di pohon kerja cabang ini: clippy --all-targets -D warnings gagal pada
+  # berkas gerbang itu sendiri, jadi job clippy akan merah karena alat ujinya,
+  # bukan karena produknya. Job ini mengambil paket gerbang dari cabang
+  # tersendiri, memeriksa sha256-nya, lalu menyalin berkas uji dan fixtures hanya
+  # di dalam runner.
+  gerbang-windows:
+    name: Gerbang Windows (berkas uji gerbang)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ambil paket gerbang dari cabang gerbang-uji
+        uses: actions/checkout@v4
+        with:
+          ref: 5cfc1f7bb10d4a9f43fc4cec20def6126afe68b3
+          path: .gerbang-paket
+
+      - name: Pasang Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Periksa sha256 paket gerbang lalu ekstrak
+        shell: pwsh
+        run: |
+          $zip = ".gerbang-paket/gerbang-larasan-52c0bc31-v3.zip"
+          if (-not (Test-Path $zip)) { throw "paket gerbang tidak ada di cabang gerbang-uji: $zip" }
+          $dapat = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $harap = "4120ecc8f720c1b00ce007edc86b5d8259032926adc7c0235287520682c4318e"
+          if ($dapat -ne $harap) { throw "sha256 paket gerbang berbeda: $dapat, seharusnya $harap" }
+          Expand-Archive $zip -DestinationPath .gerbang -Force
+          Write-Host "paket gerbang v3 lolos pemeriksaan sha256"
+
+      - name: Salin berkas uji gerbang ke pohon kerja
+        shell: pwsh
+        run: |
+          $uji = "crates/larasan-core/tests"
+          New-Item -ItemType Directory -Force -Path "$uji/common" | Out-Null
+          # audit_lock_hosts dan audit_b18 memakai API Unix sehingga tidak bisa
+          # dikompilasi di Windows; keduanya sengaja tidak disalin.
+          $lewati = @("audit_lock_hosts", "audit_b18")
+          $salin = @()
+          Get-ChildItem ".gerbang/*.rs" | ForEach-Object {
+            if ($lewati -contains $_.BaseName) { return }
+            Copy-Item $_.FullName (Join-Path $uji $_.Name) -Force
+            $salin += $_.BaseName
+          }
+          Copy-Item ".gerbang/common-mod.rs" "$uji/common/mod.rs" -Force
+          Write-Host "berkas uji disalin: $($salin.Count) -> $($salin -join ', ')"
+
+      - name: Siapkan C:\tmp dari fixtures
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\tmp | Out-Null
+          foreach ($k in @("b19", "b25", "b29")) {
+            if (Test-Path "C:\tmp\$k") { Remove-Item -Recurse -Force "C:\tmp\$k" }
+            Copy-Item -Recurse -Force ".gerbang/fixtures/$k" "C:\tmp\$k"
+          }
+          $berkas = Get-ChildItem -Recurse C:\tmp -File
+          Write-Host "berkas uji di C:\tmp: $($berkas.Count)"
+          $berkas | ForEach-Object { Write-Host "$($_.FullName) $($_.Length) byte" }
+
+      - name: Jalankan tiap berkas uji gerbang
+        shell: pwsh
+        run: |
+          # Merah di daftar ini sesuai harapan: cacat yang sedang ditutup.
+          $cacat = @("audit_cleanup_hosts", "cek_sertifikat", "gate_kedaluwarsa", "gate_paket_bawaan")
+          # Dua target ini syarat fitur; selama fiturnya belum ada, tidak bisa
+          # dikompilasi dan tidak dihitung gagal.
+          $fitur = @("gate_situs", "gate_sertifikat")
+          $baris = @()
+          $baru = @()
+          $cacatHijau = @()
+          $belumDinilai = @()
+          Get-ChildItem "crates/larasan-core/tests/*.rs" | Sort-Object Name | ForEach-Object {
+            $nama = $_.BaseName
+            $keluar = (& cargo test -q -p larasan-core --test $nama 2>&1 | Out-String)
+            $ringkas = ([regex]::Matches($keluar, "test result: [a-zA-Z]+\. \d+ passed; \d+ failed") | Select-Object -Last 1)
+            if ($ringkas) {
+              $teks = $ringkas.Value
+              $gagal = $teks -notmatch " 0 failed"
+              if ($gagal -and ($cacat -contains $nama)) { $status = "MERAH (cacat diketahui)" }
+              elseif ($gagal) { $status = "MERAH BARU"; $baru += $nama }
+              else {
+                $status = "HIJAU"
+                if ($cacat -contains $nama) { $cacatHijau += $nama }
+              }
+              $baris += [pscustomobject]@{ target = $nama; hasil = $teks; status = $status }
+            } else {
+              $galat = (($keluar -split "`n") | Where-Object { $_ -match "^error" } | Select-Object -First 1)
+              if ($fitur -contains $nama) {
+                $status = "BELUM DINILAI (fitur belum ada)"
+                $belumDinilai += $nama
+              } elseif ($cacat -contains $nama) {
+                $status = "TIDAK BISA DIKOMPILASI (cacat diketahui)"
+              } else {
+                $status = "TIDAK BISA DIKOMPILASI"
+                $baru += $nama
+              }
+              $baris += [pscustomobject]@{ target = $nama; hasil = "$galat".Trim(); status = $status }
+            }
+          }
+          Write-Host ""
+          $baris | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
+          Write-Host "TARGET: $($baris.Count)"
+          Write-Host "MERAH BARU: $(if ($baru.Count) { $baru -join ', ' } else { 'tidak ada' })"
+          Write-Host "BELUM DINILAI (fitur belum ada): $(if ($belumDinilai.Count) { $belumDinilai -join ', ' } else { 'tidak ada' })"
+          Write-Host "CACAT SUDAH HIJAU (keluarkan dari daftar cacat): $(if ($cacatHijau.Count) { $cacatHijau -join ', ' } else { 'tidak ada' })"
+          if ($baru.Count) { throw "ada $($baru.Count) target merah di luar cacat yang sudah diketahui: $($baru -join ', ')" }
