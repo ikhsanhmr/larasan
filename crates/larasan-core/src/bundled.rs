@@ -13,7 +13,9 @@
 //! manifest yang salah membuat build gagal, bukan menghasilkan installer yang
 //! diam-diam memakai berkas lain.
 
-use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
@@ -167,9 +169,98 @@ fn tanggal_terisi(teks: &str) -> bool {
     angka[0] >= 2024 && (1..=12).contains(&angka[1]) && (1..=31).contains(&angka[2])
 }
 
+/// Folder paket bawaan di dalam folder aplikasi, tempat installer menaruh
+/// arsip yang ikut dibundel. `None` berarti build ini tidak membundel apa pun,
+/// dan pemasangan memakai unduhan seperti biasa.
+pub fn folder_bawaan(layout: &crate::paths::Layout) -> PathBuf {
+    layout.root().join("vendor")
+}
+
+/// Pengunduh yang membaca arsip dari folder paket bawaan, tanpa jaringan.
+///
+/// Dipakai pemasangan saat pertama jalan: arsipnya sudah ada di folder
+/// aplikasi, jadi tidak ada yang perlu diunduh. Berkas yang tidak ada
+/// dilaporkan sebagai galat yang menyebut namanya, bukan diganti unduhan
+/// diam-diam: pemanggil yang memutuskan mau mencoba jaringan atau tidak.
+pub struct BawaanFetcher<'a> {
+    pub folder: &'a Path,
+}
+
+impl crate::download::Fetcher for BawaanFetcher<'_> {
+    fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+        let nama = url.rsplit('/').next().unwrap_or(url);
+        let sumber = self.folder.join(nama);
+        if !sumber.is_file() {
+            return Err(Error::config(format!(
+                "the installer did not include {nama}, so it has to be downloaded"
+            )));
+        }
+        if let Some(induk) = dest.parent() {
+            std::fs::create_dir_all(induk).map_err(|err| Error::io(induk, err))?;
+        }
+        std::fs::copy(&sumber, dest).map_err(|err| Error::io(&sumber, err))?;
+        Ok(())
+    }
+
+    /// Berkas checksum vendor tidak ikut dibundel: checksum untuk paket
+    /// bawaan dibaca dari manifest, yang sudah diperiksa sebelum dipakai.
+    fn fetch_text(&self, url: &str) -> Result<String> {
+        Err(Error::config(format!(
+            "{url} is not part of the bundled files; the checksum comes from the bundled manifest"
+        )))
+    }
+}
+
+/// Hasil pemasangan dari paket bawaan.
+///
+/// Kegagalan satu komponen tidak menghentikan yang lain dan tidak membuat
+/// aplikasi tidak bisa dipakai: laporannya yang menjelaskan apa yang kurang.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaporanBawaan {
+    /// Komponen yang benar-benar terpasang, mis. "PHP 8.4.29".
+    pub terpasang: Vec<String>,
+    /// Komponen yang arsipnya tidak ikut installer, beserta jalur yang dicoba.
+    pub tidak_ada: Vec<String>,
+    /// Komponen yang arsipnya ada tetapi gagal dipasang, beserta sebabnya.
+    pub gagal: Vec<String>,
+}
+
+impl LaporanBawaan {
+    pub fn kosong(&self) -> bool {
+        self.terpasang.is_empty() && self.tidak_ada.is_empty() && self.gagal.is_empty()
+    }
+}
+
+/// Komponen katalog untuk satu entri manifest bawaan.
+///
+/// Versi dan checksum diambil dari manifest, bukan dari jaringan: paket yang
+/// ikut installer harus bisa dipasang tanpa internet.
+pub fn komponen(entri: &Entri) -> crate::catalog::Component {
+    use crate::catalog::{Component, ComponentKind, InstallKind};
+    let kind = match entri.id.as_str() {
+        "apache" | "nginx" => ComponentKind::WebServer,
+        "php" => ComponentKind::Php,
+        "mariadb" => ComponentKind::Database,
+        _ => ComponentKind::Tool,
+    };
+    Component {
+        id: entri.id.clone(),
+        display: entri.display.clone(),
+        kind,
+        version: entri.version.clone(),
+        url: entri.url.clone(),
+        checksum_url: None,
+        checksum: Some(entri.sha256.clone()),
+        install: InstallKind::Zip,
+        strip_prefix: entri.strip_prefix.clone(),
+        homepage: entri.source_url.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download::Fetcher;
 
     /// Manifest yang ditanam di aplikasi harus lolos aturannya sendiri.
     #[test]
@@ -238,6 +329,66 @@ mod tests {
             .expect_err("komponen asing harus ditolak")
             .to_string();
         assert!(pesan.contains("postgres"), "{pesan}");
+    }
+
+    /// Arsip yang tidak ikut installer dilaporkan dengan namanya, bukan
+    /// diganti unduhan diam-diam.
+    #[test]
+    fn arsip_yang_tidak_ada_disebut_namanya() {
+        let dir = crate::testutil::tempdir_aman();
+        let fetcher = BawaanFetcher { folder: dir.path() };
+        let pesan = fetcher
+            .fetch(
+                "https://windows.php.net/downloads/releases/php-8.4.29-nts-Win32-vs17-x64.zip",
+                &dir.path().join("salinan.zip"),
+            )
+            .expect_err("arsip yang tidak ada harus gagal")
+            .to_string();
+        assert!(
+            pesan.contains("php-8.4.29-nts-Win32-vs17-x64.zip"),
+            "pesan harus menyebut berkasnya: {pesan}"
+        );
+        assert!(
+            pesan.contains("installer did not include"),
+            "pesan harus menyebut sebabnya: {pesan}"
+        );
+        assert!(
+            !dir.path().join("salinan.zip").exists(),
+            "tidak boleh ada berkas kosong yang tertinggal"
+        );
+    }
+
+    /// Arsip yang ada disalin apa adanya, dan checksum di manifest yang
+    /// menentukan sah-tidaknya: fetcher ini tidak menghitung hash sendiri.
+    #[test]
+    fn arsip_yang_ada_disalin_apa_adanya() {
+        let dir = crate::testutil::tempdir_aman();
+        let isi = b"bukan zip sungguhan, hanya untuk menyalin";
+        std::fs::write(dir.path().join("php-8.4.29-nts-Win32-vs17-x64.zip"), isi).expect("arsip");
+        let fetcher = BawaanFetcher { folder: dir.path() };
+        let tujuan = dir.path().join("unduhan").join("salinan.zip");
+        fetcher
+            .fetch(
+                "https://windows.php.net/downloads/releases/php-8.4.29-nts-Win32-vs17-x64.zip",
+                &tujuan,
+            )
+            .expect("salin");
+        assert_eq!(std::fs::read(&tujuan).expect("baca"), isi);
+    }
+
+    /// Komponen yang dibuat dari manifest membawa versi dan checksum manifest,
+    /// bukan nilai lain, dan tidak menunjuk berkas checksum vendor.
+    #[test]
+    fn komponen_dari_manifest_membawa_checksum_manifest() {
+        let manifest = semua().expect("manifest");
+        for entri in &manifest.komponen {
+            let component = komponen(entri);
+            assert_eq!(component.id, entri.id);
+            assert_eq!(component.version, entri.version);
+            assert_eq!(component.checksum.as_deref(), Some(entri.sha256.as_str()));
+            assert!(component.checksum_url.is_none());
+            assert_eq!(component.strip_prefix, entri.strip_prefix);
+        }
     }
 
     /// Tanggal unduh harus terisi: asal-usul paket harus bisa dilacak.

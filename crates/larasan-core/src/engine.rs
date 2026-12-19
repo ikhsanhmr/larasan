@@ -3464,6 +3464,79 @@ impl Larasan {
         Ok(report)
     }
 
+    /// Memasang komponen dari paket yang ikut installer, tanpa jaringan.
+    ///
+    /// Dipakai saat pertama jalan kalau build ini membundel arsipnya. Arsip
+    /// yang tidak ada atau hash-nya tidak cocok dilaporkan apa adanya, bukan
+    /// diganti unduhan diam-diam: aplikasi tetap bisa dipakai, dan pengguna
+    /// bisa mencoba lagi lewat Setup biasa.
+    pub fn pasang_dari_bawaan(
+        &mut self,
+        folder: &std::path::Path,
+    ) -> crate::bundled::LaporanBawaan {
+        match crate::bundled::semua() {
+            Ok(manifest) => self.pasang_bawaan_menurut(&manifest, folder),
+            Err(err) => crate::bundled::LaporanBawaan {
+                terpasang: Vec::new(),
+                tidak_ada: Vec::new(),
+                gagal: vec![err.to_string()],
+            },
+        }
+    }
+
+    /// Sama seperti `pasang_dari_bawaan`, tetapi manifest-nya diberikan
+    /// pemanggil. Dipakai uji untuk memakai arsip kecil dengan checksum yang
+    /// benar-benar cocok, dan supaya aturan pemasangan bisa diuji tanpa
+    /// menyentuh manifest yang ditanam di aplikasi.
+    pub fn pasang_bawaan_menurut(
+        &mut self,
+        manifest: &crate::bundled::Manifest,
+        folder: &std::path::Path,
+    ) -> crate::bundled::LaporanBawaan {
+        let mut laporan = crate::bundled::LaporanBawaan::default();
+        let fetcher = crate::bundled::BawaanFetcher { folder };
+        for entri in &manifest.komponen {
+            let arsip = folder.join(&entri.archive);
+            if !arsip.is_file() {
+                laporan
+                    .tidak_ada
+                    .push(format!("{} ({})", entri.display, arsip.display()));
+                continue;
+            }
+            let component = crate::bundled::komponen(entri);
+            match crate::download::install_component(&component, &self.layout, &fetcher) {
+                Ok(report) => {
+                    let entry = self
+                        .state
+                        .components
+                        .entry(component.id.clone())
+                        .or_default();
+                    if !entry.versions.iter().any(|versi| versi == &report.version) {
+                        entry.versions.push(report.version.clone());
+                    }
+                    crate::version::sort_versions(&mut entry.versions);
+                    if entry.active.is_none() {
+                        entry.active = Some(report.version.clone());
+                    }
+                    entry
+                        .checksums
+                        .insert(report.version.clone(), report.checksum.clone());
+                    entry
+                        .urls
+                        .insert(report.version.clone(), component.url.clone());
+                    let _ = self.save();
+                    let _ = self.prepare_component_config(&component.id);
+                    laporan
+                        .terpasang
+                        .push(format!("{} {}", component.display, report.version));
+                }
+                Err(err) => laporan.gagal.push(format!("{}: {}", entri.id, err)),
+            }
+        }
+        let _ = self.rebuild_specs();
+        laporan
+    }
+
     pub fn components(&self) -> Vec<ComponentView> {
         let mut views: Vec<ComponentView> = Vec::new();
         for template in crate::catalog::templates() {
@@ -5284,6 +5357,197 @@ mod tests {
             saved.settings.http_port, 8080,
             "state harus menyimpan port baru"
         );
+    }
+
+    /// Arsip zip kecil untuk uji paket bawaan: beberapa berkas di dalamnya.
+    fn arsip_uji(
+        folder: &std::path::Path,
+        nama: &str,
+        isi: &[(&str, &[u8])],
+    ) -> std::path::PathBuf {
+        use std::io::Write;
+        let path = folder.join(nama);
+        let berkas = std::fs::File::create(&path).expect("berkas zip");
+        let mut zip = zip::ZipWriter::new(berkas);
+        let opsi: zip::write::FileOptions<'_, ()> =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (nama_berkas, isi_berkas) in isi {
+            zip.start_file(*nama_berkas, opsi).expect("entri zip");
+            zip.write_all(isi_berkas).expect("tulis entri");
+        }
+        zip.finish().expect("selesai zip");
+        path
+    }
+
+    /// Manifest tiga komponen bawaan dari daftar (id, versi, nama arsip, sha256).
+    fn manifest_uji(entri: &[(&str, &str, &str, &str)]) -> crate::bundled::Manifest {
+        let komponen: Vec<String> = entri
+            .iter()
+            .map(|(id, versi, arsip, sha)| {
+                format!(
+                    r#"{{"id":"{id}","display":"{id}","vendor":"uji","version":"{versi}","archive":"{arsip}","url":"https://contoh.invalid/{arsip}","sha256":"{sha}","downloaded_at":"2026-12-19","strip_prefix":null,"license":"uji","license_file":"uji.txt","source_url":"https://contoh.invalid/"}}"#
+                )
+            })
+            .collect();
+        crate::bundled::muat(&format!(r#"{{"komponen":[{}]}}"#, komponen.join(",")))
+            .expect("manifest uji")
+    }
+
+    /// Tiga arsip uji beserta hash-nya, seperti paket yang ikut installer.
+    fn tiga_arsip(vendor: &std::path::Path) -> Vec<(&'static str, &'static str, String, String)> {
+        let apache = arsip_uji(
+            vendor,
+            "httpd-2.4.72-261209-Win64-VS18.zip",
+            &[("bin/httpd.exe", b"stub httpd")],
+        );
+        let php = arsip_uji(
+            vendor,
+            "php-8.4.29-nts-Win32-vs17-x64.zip",
+            &[
+                ("php-cgi.exe", b"stub php-cgi"),
+                ("php.ini-development", b"ini"),
+            ],
+        );
+        let mariadb = arsip_uji(
+            vendor,
+            "mariadb-11.4.9-winx64.zip",
+            &[("bin/mysqld.exe", b"stub mysqld")],
+        );
+        [
+            ("apache", "2.4.72-261209", apache),
+            ("php", "8.4.29", php),
+            ("mariadb", "11.4.9", mariadb),
+        ]
+        .iter()
+        .map(|(id, versi, path)| {
+            let nama = path
+                .file_name()
+                .expect("nama")
+                .to_string_lossy()
+                .to_string();
+            let sha = crate::checksum::sha256_file(path).expect("hash");
+            (*id, *versi, nama, sha)
+        })
+        .collect()
+    }
+
+    /// Paket bawaan dipasang dari berkas lokal dan didaftarkan di state, tanpa
+    /// menyentuh jaringan.
+    #[test]
+    fn paket_bawaan_dipasang_dari_berkas_lokal_dan_didaftarkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = tiga_arsip(&vendor);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
+        assert_eq!(
+            laporan.terpasang.len(),
+            3,
+            "ketiga komponen harus terpasang: {laporan:?}"
+        );
+        assert!(laporan.gagal.is_empty(), "galat: {:?}", laporan.gagal);
+        assert!(laporan.tidak_ada.is_empty(), "{:?}", laporan.tidak_ada);
+        let program = engine
+            .layout()
+            .component_version_dir("php", "8.4.29")
+            .join("php-cgi.exe");
+        assert!(program.is_file(), "php-cgi.exe harus terpasang");
+        let tersimpan = crate::state::State::load(&engine.layout().state_file()).expect("state");
+        let php = tersimpan.components.get("php").expect("komponen php");
+        assert_eq!(php.versions, vec!["8.4.29".to_string()]);
+        assert_eq!(php.active.as_deref(), Some("8.4.29"));
+        let sha_php = arsip
+            .iter()
+            .find(|(id, _, _, _)| *id == "php")
+            .map(|(_, _, _, sha)| sha.clone())
+            .expect("sha php");
+        assert_eq!(
+            php.checksums.get("8.4.29").map(String::as_str),
+            Some(sha_php.as_str()),
+            "checksum arsip harus tercatat di state"
+        );
+    }
+
+    /// Arsip yang hash-nya tidak cocok dengan manifest tidak dipasang, dan
+    /// aplikasi tetap bisa dipakai: yang dikembalikan laporan, bukan panik.
+    #[test]
+    fn paket_bawaan_dengan_hash_salah_tidak_dipasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = tiga_arsip(&vendor);
+        let salah = "0".repeat(64);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| {
+                (
+                    *id,
+                    *versi,
+                    nama.as_str(),
+                    if *id == "php" {
+                        salah.as_str()
+                    } else {
+                        sha.as_str()
+                    },
+                )
+            })
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
+        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.gagal.len(), 1, "laporan: {laporan:?}");
+        assert!(
+            laporan.gagal[0].to_lowercase().contains("checksum"),
+            "galat harus menyebut checksum: {:?}",
+            laporan.gagal
+        );
+        assert!(
+            !engine
+                .layout()
+                .component_version_dir("php", "8.4.29")
+                .exists(),
+            "folder versi tidak boleh dibuat dari arsip yang hash-nya salah"
+        );
+        let tersimpan = crate::state::State::load(&engine.layout().state_file()).expect("state");
+        assert!(
+            !tersimpan.components.contains_key("php"),
+            "komponen yang gagal tidak boleh terdaftar"
+        );
+    }
+
+    /// Arsip yang tidak ikut installer dilaporkan beserta jalurnya.
+    #[test]
+    fn paket_bawaan_yang_tidak_ada_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = tiga_arsip(&vendor);
+        std::fs::remove_file(vendor.join("php-8.4.29-nts-Win32-vs17-x64.zip")).expect("hapus php");
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
+        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.tidak_ada.len(), 1, "laporan: {laporan:?}");
+        assert!(
+            laporan.tidak_ada[0].contains("php-8.4.29-nts-Win32-vs17-x64.zip"),
+            "jalur yang dicoba harus disebut: {:?}",
+            laporan.tidak_ada
+        );
+        assert!(laporan.gagal.is_empty(), "galat: {:?}", laporan.gagal);
     }
 
     /// Port Apache dibaca dari httpd.conf yang dipakai, bukan dari pengaturan.
