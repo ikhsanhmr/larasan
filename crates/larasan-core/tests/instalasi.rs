@@ -107,6 +107,17 @@ fn copot_tidak_menyentuh_folder_pengguna() {
         hooks.contains("$INSTDIR == \"$APPDATA\"") && hooks.contains("$INSTDIR == \"$PROFILE\""),
         "hook harus menolak menghapus kalau folder pemasangan menunjuk folder pengguna"
     );
+    // Dua syarat murah tambahan: nama produk tidak kosong, dan jalur punya
+    // sekurangnya tiga pemisah, jadi akar drive dan folder tingkat satu tidak
+    // pernah dihapus.
+    assert!(
+        hooks.contains("\"${PRODUCTNAME}\" == \"\""),
+        "hook harus menolak menghapus kalau nama produk kosong"
+    );
+    assert!(
+        hooks.contains("StrLen $R2 $INSTDIR") && hooks.contains("$R0 < 3"),
+        "hook harus menghitung pemisah jalur dan menolak jalur dengan kurang dari tiga"
+    );
 
     let template = baca("src-tauri/nsis/installer.nsi");
     let posisi_centang = template
