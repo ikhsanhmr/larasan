@@ -408,6 +408,20 @@ pub fn hosts_entries(sites: &[Site], settings: &Settings) -> Vec<(String, String
 }
 
 /// Menulis semua virtual host ke `etc/vhosts/`.
+/// Penanda yang ditulis Larasan di baris pertama setiap konfigurasi buatannya.
+const PENANDA_LARASAN: &str = "# dibuat otomatis oleh Larasan";
+
+/// Apakah berkas konfigurasi ini ditulis Larasan.
+///
+/// Berkas yang tidak bisa dibaca dianggap bukan milik Larasan: lebih baik satu
+/// berkas sisa tertinggal daripada berkas pengguna terhapus.
+fn ditulis_larasan(path: &Path) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(isi) => isi.starts_with(PENANDA_LARASAN),
+        Err(_) => false,
+    }
+}
+
 pub fn write_vhosts(
     sites: &[Site],
     settings: &Settings,
@@ -452,7 +466,15 @@ pub fn write_vhosts(
             if desired.contains_key(&name) {
                 continue;
             }
+            // B-24: folder vhost di-Include oleh httpd.conf, jadi pengguna
+            // wajar menaruh berkasnya sendiri di sana, dan nama seperti
+            // `apache-toko-sendiri.conf` tidak boleh ikut terhapus hanya karena
+            // berawalan sama. Yang dihapus hanya berkas yang benar-benar
+            // ditulis Larasan, dikenali dari penanda di baris pertamanya.
             let path = entry.path();
+            if !ditulis_larasan(&path) {
+                continue;
+            }
             if std::fs::remove_file(&path).is_ok() {
                 changed = true;
             }
@@ -819,6 +841,45 @@ mod tests {
         assert!(validate_name("toko online").is_err());
         assert!(validate_name("").is_err());
         assert!(validate_name("-awal").is_err());
+    }
+
+    /// B-24: berkas vhost buatan pengguna tidak dihapus oleh sinkronisasi.
+    /// Uji ini merah kalau syarat penanda dicabut.
+    #[test]
+    fn vhost_buatan_pengguna_tidak_dihapus_sinkronisasi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = crate::paths::Layout::with_home(
+            dir.path(),
+            &dir.path().join("home"),
+            dir.path().join("home/www"),
+        );
+        let settings = Settings::default();
+        std::fs::create_dir_all(layout.vhost_dir()).expect("folder");
+        let milik_pengguna = layout.vhost_dir().join("apache-toko-sendiri.conf");
+        let isi = "# vhost buatan saya sendiri\n<VirtualHost *:80>\n  ServerName toko.local\n</VirtualHost>\n";
+        std::fs::write(&milik_pengguna, isi).expect("tulis");
+        // Berkas Larasan untuk situs yang sudah tidak ada tetap dibersihkan.
+        let sisa = layout.vhost_dir().join("apache-situs-lama.conf");
+        std::fs::write(
+            &sisa,
+            format!(
+                "{PENANDA_LARASAN}, jangan diedit manual\n<VirtualHost *:80>\n</VirtualHost>\n"
+            ),
+        )
+        .expect("tulis sisa");
+
+        let _ = write_vhosts(&[site_uji("blog")], &settings, &layout);
+
+        assert!(milik_pengguna.is_file(), "vhost pengguna terhapus");
+        assert_eq!(
+            std::fs::read_to_string(&milik_pengguna).expect("baca"),
+            isi,
+            "isi vhost pengguna berubah"
+        );
+        assert!(
+            !sisa.exists(),
+            "vhost buatan Larasan yang situsnya hilang harus dibersihkan"
+        );
     }
 
     #[test]
