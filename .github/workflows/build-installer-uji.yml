@@ -103,6 +103,34 @@ jobs:
             }
           }
 
+
+      # Bukti pasang, bukan hanya bukti kompilasi: installer dijalankan senyap
+      # lalu hasilnya diperiksa.
+      - name: Pasang senyap dan periksa hasilnya
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { Write-Error "tidak ada setup.exe untuk dipasang"; exit 1 }
+          $produk = ($setup.BaseName -split '_')[0]
+          Write-Host "Produk: $produk"
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
+          Write-Host "kode keluar installer: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Write-Error "installer senyap gagal dengan kode $($p.ExitCode)"; exit 1 }
+          Start-Sleep -Seconds 5
+          $exe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA $produk) -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { Write-Error "aplikasi tidak ditemukan di LOCALAPPDATA\$produk setelah pemasangan"; exit 1 }
+          $versi = $exe.VersionInfo.FileVersion
+          Write-Host "terpasang: $($exe.FullName) versi berkas $versi"
+          $daftar = @()
+          foreach ($akar in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+            if (Test-Path $akar) {
+              $daftar += Get-ChildItem $akar -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like "$produk*" }
+            }
+          }
+          if (-not $daftar) { Write-Error "tidak ada pendaftaran uninstaller untuk $produk di registry"; exit 1 }
+          foreach ($d in $daftar) { Write-Host "registry: $($d.DisplayName) $($d.DisplayVersion)" }
+          "PASANG OK: $produk $versi di $($exe.DirectoryName); uninstaller terdaftar" | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: installer-uji-larasan
