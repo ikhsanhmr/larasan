@@ -256,6 +256,35 @@ fn adalah_tautan(path: &Path) -> bool {
     }
 }
 
+/// Hasil satu putaran penggabungan folder.
+///
+/// B-18: penyalinan dan penghapusan sengaja dipisah. Fase salin tidak
+/// menghapus apa pun, jadi kalau satu berkas gagal disalin, folder lama masih
+/// utuh dan pesan "the old files are still in the app folder" tetap benar.
+/// Penghapusan sumber baru dijalankan setelah seluruh salinan berhasil.
+#[derive(Default)]
+struct HasilGabung {
+    /// Nama relatif yang sudah ada di tujuan dan dibiarkan di folder lama.
+    bentrok: Vec<String>,
+    /// Berkas sumber yang isinya sudah ada di tujuan, siap dihapus.
+    disalin: Vec<PathBuf>,
+    /// Berkas atau folder tujuan yang baru dibuat, dipakai untuk gulung balik.
+    dibuat: Vec<PathBuf>,
+    /// Tautan yang sengaja dilewati beserta alasannya.
+    tautan_dilewati: Vec<String>,
+}
+
+/// Boleh tidaknya isi sebuah tautan disalin ke tujuan.
+///
+/// Tautan tidak pernah dibuat ulang: yang disalin isinya. Tetapi tautan yang
+/// menunjuk ke dalam folder tujuan (atau ke folder induk tujuan) akan menyalin
+/// folder ke dalam dirinya sendiri tanpa henti, dan tautan ke folder induknya
+/// sendiri juga berputar. Ketiga keadaan itu ditolak; sisanya, termasuk tautan
+/// ke luar folder sumber, disalin isinya.
+fn boleh_disalin_tautan(tautan: &Path, sasaran: &Path, tujuan: &Path) -> bool {
+    !(sasaran.starts_with(tujuan) || tujuan.starts_with(sasaran) || tautan.starts_with(sasaran))
+}
+
 /// Menggabungkan isi folder lama ke folder tujuan yang sudah berisi, per berkas,
 /// tanpa menimpa apa pun. Nama yang sudah ada di tujuan dilaporkan dan berkas
 /// lamanya dibiarkan di tempatnya, supaya tidak ada berkas pengguna yang hilang
@@ -263,8 +292,40 @@ fn adalah_tautan(path: &Path) -> bool {
 fn gabung_folder(
     lama: &Path,
     baru: &Path,
-    bentrok: &mut Vec<String>,
     dasar: &Path,
+    hasil: &mut HasilGabung,
+    gagal_hapus: &mut Vec<String>,
+) -> std::io::Result<()> {
+    let mut jalan = HasilGabung::default();
+    match salin_gabung(lama, baru, dasar, &mut jalan) {
+        Ok(()) => {
+            hasil.bentrok.append(&mut jalan.bentrok);
+            hasil.tautan_dilewati.append(&mut jalan.tautan_dilewati);
+            hapus_sumber(&jalan.disalin, gagal_hapus);
+            // Folder sumber yang isinya sudah pindah semua ikut dilepas. Dulu
+            // folder kosongnya tertinggal, dan folder lama yang "masih berisi"
+            // memicu layar kegagalan padahal migrasinya berhasil.
+            bersihkan_folder_kosong(lama);
+            Ok(())
+        }
+        Err(err) => {
+            // Gulung balik: hanya berkas tujuan yang benar-benar baru dibuat
+            // yang dilepas, dan folder lama tidak pernah disentuh.
+            for path in jalan.dibuat.iter().rev() {
+                let _ = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir_all(path));
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Fase salin: menyalin semua yang belum ada di tujuan, tanpa menghapus apa pun
+/// di folder lama.
+fn salin_gabung(
+    lama: &Path,
+    baru: &Path,
+    dasar: &Path,
+    hasil: &mut HasilGabung,
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(baru)?;
     for item in std::fs::read_dir(lama)? {
@@ -275,35 +336,112 @@ fn gabung_folder(
             .map(|rel| rel.to_path_buf())
             .unwrap_or_else(|_| path.clone());
         let tujuan = baru.join(item.file_name());
-        if item.file_type()?.is_dir() && !adalah_tautan(&path) {
-            gabung_folder(&path, &tujuan, bentrok, dasar)?;
-            // P1-2: folder sumber yang isinya sudah pindah semua harus ikut
-            // dihapus. Dulu folder kosongnya tertinggal, dan folder lama yang
-            // "masih berisi" memicu layar kegagalan padahal migrasinya berhasil.
-            let kosong = std::fs::read_dir(&path)
-                .map(|isi| isi.flatten().next().is_none())
-                .unwrap_or(false);
-            if kosong {
-                let _ = std::fs::remove_dir(&path);
-            }
+        let tautan = adalah_tautan(&path);
+        let jenis = item.file_type()?;
+        if jenis.is_dir() && !tautan {
+            salin_gabung(&path, &tujuan, dasar, hasil)?;
             continue;
         }
         if tujuan.exists() {
-            bentrok.push(relatif.display().to_string());
+            hasil.bentrok.push(relatif.display().to_string());
             continue;
         }
-        if item.file_type()?.is_dir() {
-            // Tautan ke folder: isinya disalin, tautannya sendiri tidak ikut.
-            salin_folder(&path, &tujuan)?;
+        if tautan {
+            // B-18: dulu tautan jatuh ke fs::copy. Untuk tautan ke folder,
+            // fs::copy gagal dan penggabungan berhenti di tengah; untuk tautan
+            // ke berkas, isi sasarannya disalin tanpa diperiksa ke mana
+            // tautannya menunjuk.
+            let sasaran = match std::fs::canonicalize(&path) {
+                Ok(sasaran) => sasaran,
+                Err(err) => {
+                    // Tautan rusak: sasarannya sudah tidak ada, jadi tidak ada
+                    // yang bisa disalin. Tautannya dibiarkan di folder lama dan
+                    // dilaporkan, bukan menggagalkan seluruh migrasi.
+                    hasil
+                        .tautan_dilewati
+                        .push(format!("{} (target is gone: {err})", relatif.display()));
+                    continue;
+                }
+            };
+            if !boleh_disalin_tautan(&path, &sasaran, baru) {
+                hasil.tautan_dilewati.push(format!(
+                    "{} (points inside the new folder)",
+                    relatif.display()
+                ));
+                continue;
+            }
+            if sasaran.is_dir() {
+                salin_folder_dalam(&sasaran, &tujuan, baru, 0)?;
+            } else {
+                std::fs::copy(&sasaran, &tujuan)?;
+            }
+        } else if jenis.is_dir() {
+            salin_folder_dalam(&path, &tujuan, baru, 0)?;
         } else {
             std::fs::copy(&path, &tujuan)?;
         }
-        std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path))?;
+        hasil.dibuat.push(tujuan);
+        hasil.disalin.push(path);
     }
     Ok(())
 }
 
+/// Fase hapus: hanya berkas yang salinannya sudah lengkap di tujuan. Kegagalan
+/// di sini tidak menghilangkan data (kedua salinan ada), jadi dilaporkan
+/// sebagai catatan, bukan sebagai kegagalan migrasi.
+fn hapus_sumber(disalin: &[PathBuf], gagal_hapus: &mut Vec<String>) {
+    for path in disalin {
+        let hasil = std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+        if let Err(err) = hasil {
+            gagal_hapus.push(format!("{} ({err})", path.display()));
+        }
+    }
+}
+
+/// Melepas folder sumber yang sudah kosong, dari yang paling dalam.
+fn bersihkan_folder_kosong(dir: &Path) {
+    let Ok(isi) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for item in isi.flatten() {
+        let path = item.path();
+        if path.is_dir() && !adalah_tautan(&path) {
+            bersihkan_folder_kosong(&path);
+        }
+    }
+    let kosong = std::fs::read_dir(dir)
+        .map(|isi| isi.flatten().next().is_none())
+        .unwrap_or(false);
+    if kosong && dir.parent().is_some() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 fn salin_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
+    salin_folder_dalam(lama, baru, baru, 0)
+}
+
+/// Menyalin isi folder, mengikuti tautan yang ada di dalamnya.
+///
+/// `akar` adalah folder tujuan tingkat atas, dipakai untuk menolak tautan yang
+/// menunjuk ke dalam tujuan itu sendiri. `kedalaman` adalah jaring pengaman
+/// terakhir: tautan yang saling menunjuk akan berputar tanpa henti, dan
+/// kedalaman yang wajar sudah cukup untuk menghentikannya.
+fn salin_folder_dalam(
+    lama: &Path,
+    baru: &Path,
+    akar: &Path,
+    kedalaman: u32,
+) -> std::io::Result<()> {
+    if kedalaman > 32 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "folder {} is nested too deeply; a link inside it probably points back to a parent",
+                lama.display()
+            ),
+        ));
+    }
     std::fs::create_dir_all(baru)?;
     for item in std::fs::read_dir(lama)? {
         let item = item?;
@@ -313,15 +451,22 @@ fn salin_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
         // menggagalkan seluruh migrasi. Isi yang ditunjuk disalin, tautannya
         // tidak dibuat ulang, supaya hasilnya bisa dipindah dan dicadangkan.
         if adalah_tautan(&sumber) {
-            if sumber.is_dir() {
-                salin_folder(&sumber, &tujuan)?;
+            let Ok(sasaran) = std::fs::canonicalize(&sumber) else {
+                // Tautan rusak: tidak ada isi untuk disalin.
+                continue;
+            };
+            if !boleh_disalin_tautan(&sumber, &sasaran, akar) {
+                continue;
+            }
+            if sasaran.is_dir() {
+                salin_folder_dalam(&sasaran, &tujuan, akar, kedalaman + 1)?;
             } else {
-                std::fs::copy(&sumber, &tujuan)?;
+                std::fs::copy(&sasaran, &tujuan)?;
             }
             continue;
         }
         if item.file_type()?.is_dir() {
-            salin_folder(&sumber, &tujuan)?;
+            salin_folder_dalam(&sumber, &tujuan, akar, kedalaman + 1)?;
         } else {
             std::fs::copy(&sumber, &tujuan)?;
         }
@@ -918,25 +1063,42 @@ impl Layout {
             // pindah dan hilang saat Larasan dicopot.
             if tujuan_terisi {
                 {
-                    let mut bentrok = Vec::new();
-                    match gabung_folder(&lama, &baru, &mut bentrok, &lama) {
+                    let mut hasil = HasilGabung::default();
+                    let mut gagal_hapus = Vec::new();
+                    match gabung_folder(&lama, &baru, &lama, &mut hasil, &mut gagal_hapus) {
                         Ok(()) => {
                             let sisa = daftar_isi(&lama);
                             if sisa.is_empty() {
                                 let _ = std::fs::remove_dir(&lama);
                             }
                             kunci_izin(&baru, label, &mut catatan);
-                            let tambahan = if bentrok.is_empty() {
-                                String::new()
-                            } else {
-                                format!(
-                                " {} file(s) were already in {} and were kept there; the old copies stay in {}: {}",
-                                bentrok.len(),
-                                baru.display(),
-                                lama.display(),
-                                bentrok.join(", ")
-                            )
-                            };
+                            let mut tambahan = String::new();
+                            if !hasil.bentrok.is_empty() {
+                                tambahan.push_str(&format!(
+                                    " {} file(s) were already in {} and were kept there; the old copies stay in {}: {}",
+                                    hasil.bentrok.len(),
+                                    baru.display(),
+                                    lama.display(),
+                                    hasil.bentrok.join(", ")
+                                ));
+                            }
+                            if !hasil.tautan_dilewati.is_empty() {
+                                tambahan.push_str(&format!(
+                                    " {} link(s) stay in {}: {}",
+                                    hasil.tautan_dilewati.len(),
+                                    lama.display(),
+                                    hasil.tautan_dilewati.join(", ")
+                                ));
+                            }
+                            if !gagal_hapus.is_empty() {
+                                tambahan.push_str(&format!(
+                                    " the copy in {} is complete, but {} old file(s) could not be removed from {}: {}; both copies exist",
+                                    baru.display(),
+                                    gagal_hapus.len(),
+                                    lama.display(),
+                                    gagal_hapus.join(", ")
+                                ));
+                            }
                             catatan.push(format!(
                                 "merged {label} from {} into {}{tambahan}",
                                 lama.display(),
@@ -1327,6 +1489,107 @@ mod tests {
             "tidak boleh ada catatan simpanan: {catatan:?}"
         );
         assert!(projects.join("ada.txt").is_file());
+    }
+
+    #[test]
+    fn b18_tautan_yang_berputar_atau_masuk_ke_tujuan_dilewati() {
+        let tujuan = Path::new("/home/u/www");
+        // Tautan ke folder lain di luar: isinya boleh disalin.
+        assert!(boleh_disalin_tautan(
+            Path::new("/app/www/blog/tautan"),
+            Path::new("/srv/proyek-besar"),
+            tujuan
+        ));
+        // Tautan ke dalam folder tujuan: menyalin tujuan ke dalam dirinya.
+        assert!(!boleh_disalin_tautan(
+            Path::new("/app/www/blog/tautan"),
+            Path::new("/home/u/www/blog"),
+            tujuan
+        ));
+        // Sasaran memuat folder tujuan: menyalin induk tujuan.
+        assert!(!boleh_disalin_tautan(
+            Path::new("/app/www/tautan"),
+            Path::new("/home/u"),
+            tujuan
+        ));
+        // Tautan ke folder induknya sendiri: berputar tanpa henti.
+        assert!(!boleh_disalin_tautan(
+            Path::new("/app/www/blog/tautan"),
+            Path::new("/app/www"),
+            tujuan
+        ));
+    }
+
+    /// Fase salin tidak boleh menghapus apa pun. Kalau penghapusan dikembalikan
+    /// ke dalam fase ini, uji ini merah: berkas yang sudah tersalin akan hilang
+    /// dari folder lama sebelum penggabungan selesai.
+    #[cfg(unix)]
+    #[test]
+    fn b18_fase_salin_tidak_menghapus_berkas_lama() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let lama = dir.path().join("lama/blog");
+        let baru = dir.path().join("baru/blog");
+        std::fs::create_dir_all(&lama).expect("lama");
+        std::fs::create_dir_all(&baru).expect("baru");
+        std::fs::write(lama.join("a.php"), "<?php").expect("a");
+        std::fs::write(lama.join("z.php"), "<?php").expect("z");
+        // z.php tidak bisa dibaca, jadi fase salin pasti gagal.
+        std::fs::set_permissions(lama.join("z.php"), std::fs::Permissions::from_mode(0o000))
+            .expect("izin");
+
+        let mut hasil = HasilGabung::default();
+        let galat = salin_gabung(&lama, &baru, &lama, &mut hasil);
+        assert!(
+            galat.is_err(),
+            "salin harus gagal karena z.php tidak terbaca"
+        );
+        assert!(
+            lama.join("a.php").is_file() && lama.join("z.php").is_file(),
+            "fase salin tidak boleh menghapus berkas di folder lama"
+        );
+        // Gulung balik juga tidak boleh menyentuh folder lama.
+        std::fs::set_permissions(lama.join("z.php"), std::fs::Permissions::from_mode(0o644))
+            .expect("izin balik");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn b18_gabung_gagal_tidak_memindah_sebagian() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("home");
+        let lama = root.join("www");
+        std::fs::create_dir_all(lama.join("blog")).expect("lama");
+        std::fs::create_dir_all(home.join("www")).expect("tujuan");
+        std::fs::write(home.join("www/index.html"), "berkas pengguna").expect("tujuan isi");
+        for nama in ["a.php", "b.php", "c.php"] {
+            std::fs::write(lama.join("blog").join(nama), "<?php").expect("berkas");
+        }
+        std::fs::write(lama.join("blog/z.php"), "<?php").expect("z");
+        std::fs::set_permissions(
+            lama.join("blog/z.php"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .expect("izin");
+        let layout = Layout::with_home(&root, &home, home.join("www"));
+        let catatan = layout.migrasi_sekali();
+        std::fs::set_permissions(
+            lama.join("blog/z.php"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("izin balik");
+        let gagal = catatan.iter().any(|b| b.contains("could not be merged"));
+        assert!(gagal, "prasyarat: penggabungan harus gagal: {catatan:?}");
+        // Pesan "the old files are still in the app folder" harus benar untuk
+        // SEMUA berkas, bukan hanya yang kebetulan belum tersalin.
+        for nama in ["a.php", "b.php", "c.php", "z.php"] {
+            assert!(
+                lama.join("blog").join(nama).is_file(),
+                "{nama} hilang dari folder lama padahal pesannya bilang masih di sana: {catatan:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
