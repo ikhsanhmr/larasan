@@ -839,6 +839,61 @@ function openPortInfo(port: number): void {
     void load();
   });
 }
+// ---------------------------------------------------------------- zoom
+//
+// Skala tampilan dikendalikan aplikasi, bukan zoom bawaan WebView2: nilai
+// disimpan di state, dijepit ke 100-150 persen, dan selalu bisa dikembalikan ke
+// 100 persen dari menu atau Ctrl+0. Pengguna pernah memperbesar sampai UI tidak
+// bisa dipakai dan tidak menemukan jalan kembali.
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 1.5;
+const ZOOM_STEP = 0.1;
+let zoomSkala = 1;
+
+function batasiZoom(nilai: number): number {
+  if (!Number.isFinite(nilai)) {
+    return 1;
+  }
+  const dijepit = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, nilai));
+  return Math.round(dijepit * 100) / 100;
+}
+
+function terapkanZoom(nilai: number): void {
+  zoomSkala = batasiZoom(nilai);
+  // Backend menyimpan pilihan ini di state dan menerapkannya ke webview, jadi
+  // nilainya tidak bergantung pada zoom bawaan peramban.
+  void call("set_ui_zoom", { scale: zoomSkala }).catch(() => undefined);
+}
+
+function pasangPintasanZoom(): void {
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!event.ctrlKey || event.altKey) {
+        return;
+      }
+      const tombol = event.key;
+      if (tombol === "0") {
+        event.preventDefault();
+        terapkanZoom(1);
+        return;
+      }
+      if (tombol === "+" || tombol === "=") {
+        event.preventDefault();
+        terapkanZoom(zoomSkala + ZOOM_STEP);
+        return;
+      }
+      if (tombol === "-" || tombol === "_") {
+        event.preventDefault();
+        terapkanZoom(zoomSkala - ZOOM_STEP);
+      }
+    },
+    // Capture: pintasan tetap bekerja walau fokus ada di dalam dialog atau di
+    // kolom teks, dan tidak tertelan kontrol yang punya arti sendiri untuk "+".
+    true,
+  );
+}
+
 // ---------------------------------------------------------------- panel
 
 function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
@@ -3484,6 +3539,9 @@ function menuNodes(): MenuNode[] {
         { label: "Root folder", action: () => void call("open_path", { kind: "root" }) },
         { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
+        // Reset satu tindakan: pengguna yang memperbesar tampilan sampai tidak
+        // bisa dipakai harus selalu punya jalan kembali ke 100 persen.
+        { label: "Reset zoom to 100%", action: () => terapkanZoom(1) },
         { label: "Help", icon: "m_help", action: openHelp },
       ],
     },
@@ -4709,6 +4767,7 @@ function startStatusPolling(): void {
 
 window.addEventListener("DOMContentLoaded", () => {
   wire();
+  pasangPintasanZoom();
   syncBannerSpace();
   void refresh();
   startStatusPolling();

@@ -402,13 +402,19 @@ html, body {
 .section-note { font-size: 12px; color: var(--muted); }
 
 /* ---------- daftar situs ---------- */
-.sites-block { display: flex; flex-direction: column; max-width: 1180px; }
+/* Isi yang lebih lebar dari jendela harus bisa digeser, bukan dipotong: baris
+   situs punya lebar minimum 582 px, jadi di jendela yang lebih sempit blok ini
+   menggulir mendatar. */
+.sites-block { display: flex; flex-direction: column; max-width: 1180px; overflow-x: auto; }
 .services-block { max-width: 1180px; }
 .site-head, .site-row {
   display: grid;
   grid-template-columns: minmax(104px, 1.1fr) minmax(126px, 1.2fr) minmax(104px, 1fr) 52px 68px 60px;
   align-items: center;
   gap: 12px;
+  /* Lebar minimum 582 px (kolom + celah + padding). Di bawah itu baris tidak
+     dipepetkan sampai tak terbaca, tetapi blok situs menggulir mendatar. */
+  min-width: 582px;
 }
 .site-head {
   padding: 0 4px 6px;

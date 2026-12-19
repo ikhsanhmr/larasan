@@ -1344,6 +1344,52 @@ const openPath = async (doc, labels) => {
     upCatatan ? "terlihat " + upTerlihat + ", teks " + upTeks.slice(0, 60) : "tidak ada #update-note");
   upFrame.remove();
 
+  // Zoom: naik sampai batas lalu Ctrl+0 mengembalikan ke 100 persen. Nilai
+  // dikirim ke backend (set_ui_zoom), jadi bisa diperiksa dari panggilannya.
+  const zoomFrame = await frame("");
+  const zoomWin = zoomFrame.contentWindow;
+  const zoomDoc = zoomFrame.contentWindow.document;
+  const tekanZoom = (key) => {
+    const ev = new zoomWin.KeyboardEvent("keydown", {
+      key,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    (zoomDoc.activeElement || zoomDoc.body).dispatchEvent(ev);
+  };
+  for (let i = 0; i < 12; i += 1) {
+    tekanZoom("+");
+    await wait(15);
+  }
+  const panggilanZoom = () =>
+    (zoomWin.__CALLS__ || []).filter((c) => c && c.cmd === "set_ui_zoom");
+  const tertinggi = panggilanZoom().reduce(
+    (maks, c) => Math.max(maks, Number(c.args && c.args.scale)),
+    0,
+  );
+  ok("zoom: perbesaran berhenti di batas dan tidak melewatinya",
+    tertinggi > 1 && tertinggi <= 1.5,
+    "skala tertinggi " + tertinggi);
+  tekanZoom("0");
+  await wait(30);
+  const terakhir = panggilanZoom().pop();
+  ok("zoom: Ctrl+0 mengembalikan ke 100 persen",
+    !!terakhir && Number(terakhir.args && terakhir.args.scale) === 1,
+    terakhir ? "skala " + terakhir.args.scale : "tidak ada panggilan");
+  // Menu menyediakan reset satu tindakan.
+  const zoomMenuBtn = zoomDoc.getElementById("menu-button");
+  zoomMenuBtn.click();
+  await wait(200);
+  const resetItem = [...zoomDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label") &&
+      /Reset zoom/i.test(node.querySelector(".label").textContent || ""),
+  );
+  ok("zoom: menu punya tombol reset ke 100 persen",
+    !!resetItem,
+    resetItem ? resetItem.querySelector(".label").textContent : "tidak ada item");
+  zoomFrame.remove();
+
   const merekFrame = await frame("nosites=1");
   const merekDoc = merekFrame.contentWindow.document;
   const merekLogo = merekDoc.querySelector(".first-logo");

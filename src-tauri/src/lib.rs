@@ -94,6 +94,19 @@ pub fn run() -> Result<(), String> {
             })
             .build(app)?;
 
+            // Ukuran jendela dan skala tampilan dipulihkan dari state, lalu
+            // dijepit ke area kerja layar: ukuran tersimpan yang lebih besar
+            // dari layar (mis. dari monitor eksternal) membuat judul dan tepi
+            // jendela berada di luar layar dan tidak bisa dijangkau.
+            if let Some(window) = app.get_webview_window("main") {
+                jepit_ukuran_jendela(&window);
+                let skala = app
+                    .state::<AppState>()
+                    .with(|core| Ok(core.state().settings.ui_zoom))
+                    .unwrap_or(1.0);
+                let _ = window.set_zoom(skala);
+            }
+
             // Pemeriksaan pembaruan berjalan di latar belakang setelah jendela
             // siap, jadi jaringan tidak pernah menahan startup.
             update::spawn_background(app.handle().clone());
@@ -170,6 +183,7 @@ pub fn run() -> Result<(), String> {
             update::download_update,
             update::install_update,
             update::restart_app,
+            commands::set_ui_zoom,
             setup::setup_plan,
             setup::setup_start,
             setup::setup_progress,
@@ -238,5 +252,45 @@ fn message_box(title: &str, text: &str) {
             title_wide.as_ptr(),
             0x0004_0010,
         );
+    }
+}
+
+/// Mengecilkan jendela kalau ukurannya melebihi area kerja monitor yang sekarang.
+///
+/// Ukuran jendela yang tersimpan bisa berasal dari layar yang lebih besar, dan
+/// jendela yang lebih besar dari layar kehilangan judul serta tepinya: pengguna
+/// tidak bisa lagi menggeser atau memperkecilnya. Area kerja dipakai (bukan
+/// ukuran monitor) supaya taskbar tidak tertutup.
+fn jepit_ukuran_jendela(window: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let area = monitor.work_area();
+    let lebar_maks = area.size.width as f64;
+    let tinggi_maks = area.size.height as f64;
+    let Ok(ukuran) = window.outer_size() else {
+        return;
+    };
+    let lebar = (ukuran.width as f64).min(lebar_maks);
+    let tinggi = (ukuran.height as f64).min(tinggi_maks);
+    if lebar < ukuran.width as f64 || tinggi < ukuran.height as f64 {
+        let _ = window.set_size(tauri::LogicalSize::new(lebar, tinggi));
+    }
+    // Posisi juga dijepit: jendela yang dibuka di luar area kerja tidak bisa
+    // digeser karena judulnya tidak terlihat.
+    if let Ok(posisi) = window.outer_position() {
+        let kiri_maks = area.position.x as f64 + lebar_maks - lebar;
+        let atas_maks = area.position.y as f64 + tinggi_maks - tinggi;
+        let x = (posisi.x as f64).clamp(
+            area.position.x as f64,
+            kiri_maks.max(area.position.x as f64),
+        );
+        let y = (posisi.y as f64).clamp(
+            area.position.y as f64,
+            atas_maks.max(area.position.y as f64),
+        );
+        if x != posisi.x as f64 || y != posisi.y as f64 {
+            let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+        }
     }
 }

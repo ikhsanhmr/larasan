@@ -64,6 +64,23 @@ pub async fn repair_component(
     ))
 }
 
+/// Menyimpan dan menerapkan skala tampilan antarmuka.
+///
+/// Nilai dijepit di backend (bukan hanya di UI): berkas state bisa disunting
+/// tangan, dan antarmuka yang terbuka pada 300 persen tidak bisa dipakai.
+/// Batasnya 100-150 persen; 100 persen selalu bisa dicapai dari menu.
+#[tauri::command]
+pub async fn set_ui_zoom(
+    scale: f64,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<f64, String> {
+    let skala = larasan_core::state::jepit_zoom(scale);
+    state.with(|core| core.set_ui_zoom(skala).map_err(error_text))?;
+    window.set_zoom(skala).map_err(|err| err.to_string())?;
+    Ok(skala)
+}
+
 fn error_text(err: larasan_core::Error) -> String {
     err.to_string()
 }

@@ -83,7 +83,7 @@ pub struct ComponentView {
     pub repair_checksum: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Snapshot {
     pub root: PathBuf,
     pub services: Vec<ServiceStatus>,
@@ -297,6 +297,18 @@ impl Larasan {
 
     /// Akses state untuk pengujian dan untuk komponen yang perlu mengubah
     /// pilihan versi sebelum menyimpan.
+    /// Menyimpan skala tampilan antarmuka yang sudah dijepit. Dipisah dari UI
+    /// supaya nilainya ikut state dan tidak bergantung pada zoom bawaan
+    /// peramban.
+    pub fn set_ui_zoom(&mut self, skala: f64) -> Result<()> {
+        let dijepit = crate::state::jepit_zoom(skala);
+        if (self.state.settings.ui_zoom - dijepit).abs() < f64::EPSILON {
+            return Ok(());
+        }
+        self.state.settings.ui_zoom = dijepit;
+        self.save()
+    }
+
     pub fn state_mut(&mut self) -> &mut crate::state::State {
         &mut self.state
     }
