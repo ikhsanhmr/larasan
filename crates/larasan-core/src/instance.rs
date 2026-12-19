@@ -96,9 +96,11 @@ impl InstanceLock {
         for _ in 0..3 {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
-                    // PID ditulis supaya instance berikutnya bisa memeriksa
-                    // apakah pemegang kunci masih hidup.
+                    // PID dan jalur exe ditulis supaya instance berikutnya bisa
+                    // membuktikan bahwa PID itu masih Larasan. Nama proses saja
+                    // tidak cukup: exe yang diganti nama tetap Larasan.
                     writeln!(file, "{pid}")?;
+                    writeln!(file, "{}", exe_kita())?;
                     file.sync_all()?;
                     remember(&path);
                     return Ok(Self { path, pid });
@@ -107,7 +109,9 @@ impl InstanceLock {
                     match read_pid(&path) {
                         // Pemegang kunci masih hidup: tolak. Ini inti B-02,
                         // jendela kedua tidak boleh jalan.
-                        Some(other) if other != pid && holds_larasan(other) => {
+                        Some(other)
+                            if other != pid && pemegang_sah(other, read_exe(&path).as_deref()) =>
+                        {
                             return Err(LockError::AlreadyRunning(other));
                         }
                         // Berkas sisa: prosesnya sudah mati, isinya bukan PID
@@ -146,26 +150,71 @@ impl Drop for InstanceLock {
     }
 }
 
-/// Apakah PID itu benar-benar Larasan. PID yang sudah dipakai ulang proses
-/// lain tidak boleh membuat aplikasi menolak start selamanya.
-fn holds_larasan(pid: u32) -> bool {
+/// Jalur exe proses ini, ditulis ke berkas kunci. Kosong kalau sistem tidak
+/// bisa melaporkannya; berkas kunci seperti itu diperlakukan seperti berkas
+/// lama (hanya PID) saat dibaca instance lain.
+fn exe_kita() -> String {
+    std::env::current_exe()
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// Apakah PID itu benar-benar Larasan yang memegang kunci ini.
+///
+/// D-1: kecocokan ditentukan oleh jalur exe, bukan nama proses. Exe yang
+/// diganti nama (`mylarasan.exe`) tetap Larasan dan tetap harus menolak
+/// instance kedua pada folder data yang sama; sebaliknya PID yang sudah dipakai
+/// ulang proses lain tidak boleh memblokir aplikasi selamanya.
+fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
     if !crate::platform::pid_alive(pid) {
         return false;
     }
-    match crate::platform::process_name(pid) {
-        Some(name) => {
-            let name = name.to_ascii_lowercase();
-            name.starts_with("larasan")
-        }
-        // Nama proses tidak bisa dibaca: anggap pemegang kunci masih hidup,
-        // karena menolak start lebih aman daripada dua instance menimpa state.
+    let Some(tercatat) = exe_tercatat.filter(|path| !path.as_os_str().is_empty()) else {
+        // Berkas kunci dari versi lama (hanya PID, tanpa jalur exe): dipakai
+        // aturan lama, yaitu nama proses. Kalau dipaksa "dipegang", berkas
+        // sisa dari 0.1.13 akan memblokir aplikasi selamanya setelah update.
+        return match crate::platform::process_name(pid) {
+            Some(nama) => nama.to_ascii_lowercase().starts_with("larasan"),
+            None => true,
+        };
+    };
+    match crate::platform::process_exe(pid) {
+        Some(sekarang) => sama_exe(&sekarang, tercatat),
+        // Jalur tidak bisa dibaca (hak akses): anggap masih dipegang, dan
+        // pemanggil menampilkan pesan yang menyebut berkas kuncinya.
         None => true,
     }
 }
 
+/// Perbandingan jalur exe. Windows tidak membedakan huruf besar-kecil dan
+/// menerima dua pemisah, jadi keduanya dinormalkan dulu.
+fn sama_exe(kiri: &Path, kanan: &Path) -> bool {
+    let normal = |path: &Path| {
+        let teks = path.to_string_lossy().replace('\\', "/");
+        if cfg!(windows) {
+            teks.to_ascii_lowercase()
+        } else {
+            teks
+        }
+    };
+    normal(kiri) == normal(kanan)
+}
+
 fn read_pid(path: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(path).ok()?;
-    text.trim().parse::<u32>().ok()
+    text.lines().next()?.trim().parse::<u32>().ok()
+}
+
+/// Jalur exe yang tercatat di berkas kunci (baris kedua). `None` untuk berkas
+/// dari versi lama yang hanya memuat PID.
+fn read_exe(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let baris = text.lines().nth(1)?.trim();
+    if baris.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(baris))
+    }
 }
 
 #[cfg(test)]
@@ -235,5 +284,102 @@ mod tests {
         std::fs::write(&path, "1\n").expect("tulis kunci");
         let _lock = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Menyalin sebuah binary ke nama lain, mis. `mylarasan`, dan menjalankannya.
+    /// Inilah keadaan yang dilaporkan penguji: exe diganti nama, instance kedua
+    /// tetap harus ditolak.
+    fn jalankan_biner_dengan_nama(nama: &str) -> (std::process::Child, PathBuf) {
+        let dir = crate::testutil::tempdir_aman();
+        let sumber = ["/bin/sleep", "/usr/bin/sleep"]
+            .iter()
+            .map(std::path::Path::new)
+            .find(|path| path.is_file())
+            .expect("sleep harus ada");
+        let tujuan = dir.path().join(nama);
+        std::fs::copy(sumber, &tujuan).expect("salin biner");
+        let child = std::process::Command::new(&tujuan)
+            .arg("30")
+            .spawn()
+            .expect("jalankan biner");
+        // Folder sementara tidak boleh dihapus selama proses hidup, jadi
+        // penjaganya dilepas di sini: biner sudah disalin dan sedang berjalan.
+        std::mem::forget(dir);
+        (child, tujuan)
+    }
+
+    fn tulis_kunci(path: &Path, pid: u32, exe: Option<&Path>) {
+        let mut isi = format!("{pid}\n");
+        if let Some(exe) = exe {
+            isi.push_str(&exe.to_string_lossy());
+            isi.push('\n');
+        }
+        std::fs::write(path, isi).expect("tulis kunci");
+    }
+
+    #[test]
+    fn d1_exe_diganti_nama_tetap_menolak_instance_kedua() {
+        let (mut child, exe) = jalankan_biner_dengan_nama("mylarasan");
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("larasan.lock");
+        tulis_kunci(&path, child.id(), Some(&exe));
+
+        let hasil = InstanceLock::acquire(&path);
+        assert!(
+            matches!(hasil, Err(LockError::AlreadyRunning(pid)) if pid == child.id()),
+            "instance kedua harus ditolak walau namanya bukan larasan: {:?}",
+            hasil.map(|_| ())
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn d1_pemegang_dengan_exe_berbeda_tidak_memblokir() {
+        let (mut child, _exe) = jalankan_biner_dengan_nama("bukan-larasan");
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("larasan.lock");
+        // PID hidup, tetapi jalur exe yang tercatat bukan exe proses itu.
+        tulis_kunci(&path, child.id(), Some(Path::new("/bin/true")));
+
+        let kunci = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
+        assert_eq!(kunci.pid(), std::process::id());
+        drop(kunci);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn d1_pemegang_yang_dibunuh_tidak_memblokir_instance_baru() {
+        let (mut child, exe) = jalankan_biner_dengan_nama("mylarasan");
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("larasan.lock");
+        tulis_kunci(&path, child.id(), Some(&exe));
+        assert!(InstanceLock::acquire(&path).is_err(), "harus ditolak dulu");
+        child.kill().expect("bunuh");
+        child.wait().expect("tunggu");
+        // PID mati: berkas sisa dibuang dan kunci bisa diambil.
+        let kunci = InstanceLock::acquire(&path).expect("kunci bisa diambil lagi");
+        assert_eq!(kunci.pid(), std::process::id());
+    }
+
+    #[test]
+    fn d1_berkas_kunci_mencatat_pid_dan_jalur_exe() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("larasan.lock");
+        let kunci = InstanceLock::acquire(&path).expect("kunci");
+        let isi = std::fs::read_to_string(&path).expect("isi kunci");
+        let baris: Vec<&str> = isi.lines().collect();
+        assert_eq!(baris[0].trim(), std::process::id().to_string());
+        assert_eq!(
+            baris[1].trim(),
+            std::env::current_exe()
+                .expect("exe")
+                .to_string_lossy()
+                .to_string(),
+            "jalur exe harus tercatat di berkas kunci"
+        );
+        drop(kunci);
+        assert!(!path.exists(), "kunci dihapus saat dilepas");
     }
 }

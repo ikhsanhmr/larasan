@@ -363,6 +363,52 @@ pub fn process_name(pid: u32) -> Option<String> {
         .map(|text| text.trim().to_string())
 }
 
+/// Jalur executable lengkap dari sebuah PID.
+///
+/// Dipakai kunci satu instance: nama proses saja tidak cukup, karena exe yang
+/// diganti nama (mis. `mylarasan.exe`) tetap Larasan dan tetap harus menolak
+/// instance kedua pada folder data yang sama. Jalur yang tidak bisa dibaca
+/// (hak akses) menghasilkan `None`, dan pemanggil memperlakukannya sebagai
+/// "masih dipegang" — menolak start lebih aman daripada dua instance menimpa
+/// state.
+#[cfg(windows)]
+pub fn process_exe(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: handle ditutup pada semua jalur setelah dipakai, dan buffer
+    // ditulis hanya oleh API dengan panjang yang dilaporkan API itu sendiri.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buffer = vec![0u16; 32_768];
+        let mut panjang = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut panjang);
+        CloseHandle(handle);
+        if ok == 0 || panjang == 0 {
+            return None;
+        }
+        let teks = std::ffi::OsString::from_wide(&buffer[..panjang as usize]);
+        Some(PathBuf::from(teks))
+    }
+}
+
+/// Jalur executable dari sebuah PID, dibaca dari `/proc`.
+#[cfg(not(windows))]
+pub fn process_exe(pid: u32) -> Option<PathBuf> {
+    if pid == 0 {
+        return None;
+    }
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
 /// Apakah sebuah PID masih dipakai proses yang hidup.
 ///
 /// Dipakai oleh kunci satu instance dan oleh pemeriksaan proses sisa: berkas
