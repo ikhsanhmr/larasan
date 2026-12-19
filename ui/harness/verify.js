@@ -2009,6 +2009,21 @@ const openPath = async (doc, labels) => {
     (writeCall ? writeCall.args.text.slice(0, 20) : "tidak ada write") + " / " +
       (notesStatus ? notesStatus.textContent : ""));
 
+  // C23: penyegaran panel tidak boleh menghapus ketikan yang belum disimpan,
+  // dan berkas catatan tidak dibaca ulang setiap panel dibangun ulang.
+  const notesBeforeRefresh = document.querySelector("#panel-body .site-notes");
+  if (notesBeforeRefresh) {
+    notesBeforeRefresh.value = "Draf yang belum disimpan";
+    window.dispatchEvent(new Event("focus"));
+    await wait(200);
+  }
+  const notesAfterRefresh = document.querySelector("#panel-body .site-notes");
+  const bacaCatatan = window.__CALLS__.filter((call) => call.cmd === "read_site_notes").length;
+  ok("Catatan: penyegaran panel mempertahankan ketikan dan tidak membaca ulang berkasnya",
+    !!notesAfterRefresh && notesAfterRefresh.value === "Draf yang belum disimpan" && bacaCatatan === 1,
+    (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
+      " / baca " + String(bacaCatatan));
+
   // ---- composer di kartu PHP ----
   const composerBox = document.querySelector("#panel-body .composer-actions");
   const composerButtons = [...(composerBox?.querySelectorAll(".link-btn") ?? [])];
