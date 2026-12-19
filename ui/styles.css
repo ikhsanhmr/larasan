@@ -67,6 +67,9 @@
   --banner-error-bg: #fdecec;
   --banner-error-border: #f3c9c9;
   --banner-error-fg: #7a1f1f;
+  /* Latar lencana galat kecil (mis. "not loaded" pada ekstensi). Teks di
+     atasnya --banner-error-fg; pasangan ini 9,0:1 di tema terang. */
+  --galat-latar: #fdecec;
 
   /* Peringatan (misalnya PHP satu situs gagal): latar lembut, teks gelap
      yang lolos kontras di latar itu. */
@@ -147,6 +150,10 @@ html[data-theme="dark"] {
   --banner-error-bg: #3a2c2c;
   --banner-error-border: #5a3a3a;
   --banner-error-fg: #f3d6d6;
+  /* Tema gelap: dulu token ini tidak punya nilai, jadi lencana memakai latar
+     terang #FDECEC dengan teks #F3D6D6 = 1,19:1. #4A2B2B dengan teks yang
+     sama = 9,21:1. */
+  --galat-latar: #4a2b2b;
 
   --warn-bg: #3a3320;
   --warn-border: #6d5a2c;
@@ -218,6 +225,7 @@ html[data-theme="blue"] {
   --banner-error-bg: #fdecec;
   --banner-error-border: #f3c9c9;
   --banner-error-fg: #7a1f1f;
+  --galat-latar: #fdecec;
 
   --warn-bg: #fdf0d6;
   --warn-border: #dfbd7c;
@@ -1365,6 +1373,21 @@ select:focus-visible,
 .hosts-actions button[disabled] { opacity: .5; cursor: default; }
 .hosts-keterangan { margin: 0; font-size: var(--fs-115, 11.5px); color: var(--muted); }
 .hosts-galat { margin: var(--sp-2, 4px) 0 0; font-size: var(--fs-115, 11.5px); color: var(--galat, #B3261E); }
+
+/* Jendela pendek (mis. 860x560): kartu kegagalan pemindahan harus muat tanpa
+   menggulir, karena tombolnya satu-satunya jalan keluar. Padding dan jarak
+   dikecilkan, ukuran huruf badan tetap terbaca. */
+@media (max-height: 640px) {
+  .dash-error { padding: 10px 12px; }
+  .dash-error .keadaan-judul { font-size: var(--fs-150, 15px); margin: 0 0 var(--sp-2, 4px); }
+  .keadaan-jaminan { margin: 0 0 var(--sp-2, 4px); padding: var(--sp-2, 4px) var(--sp-3, 6px); font-size: var(--fs-115, 11.5px); }
+  .keadaan-ket { margin: 0 0 var(--sp-2, 4px); font-size: var(--fs-115, 11.5px); }
+  .keadaan-paths { margin: 0 0 var(--sp-2, 4px); gap: 1px var(--sp-3, 6px); }
+  .keadaan-actions { margin-bottom: var(--sp-2, 4px); }
+  .keadaan-saran { margin: 0 0 var(--sp-2, 4px); }
+  .keadaan-details { margin-top: var(--sp-2, 4px); }
+  .keadaan-rincian { margin: var(--sp-2, 4px) 0; }
+}
 
 /* Layar kegagalan migrasi: menutupi daftar situs sampai pengguna memilih. */
 .migrasi-panel { max-width: 620px; margin: 24px auto; padding: 18px 20px; border: 1px solid var(--border); border-left: 4px solid var(--banner-error-fg, #B3261E); border-radius: 8px; background: var(--panel-bg, #FFFFFF); }

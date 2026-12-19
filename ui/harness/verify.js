@@ -1145,6 +1145,105 @@ const openPath = async (doc, labels) => {
     rpChecksumPhp ? rpChecksumPhp.value.slice(0, 12) + "..." : "tidak ada kolom");
   repairPanel.remove();
 
+  // Blok hosts hanya-baca ada di panel Preferences. Pada jendela minimum dan
+  // pada 150 persen, blok itu harus benar-benar dirender dan bisa diklik.
+  for (const [lebar, tinggi, label] of [[860, 560, "860x560"], [577, 373, "150 persen (573x373)"]]) {
+    const f = document.createElement("iframe");
+    f.width = lebar;
+    f.height = tinggi;
+    f.src = location.pathname + "?mysql=1";
+    document.body.appendChild(f);
+    await new Promise((resolve) => { f.onload = resolve; });
+    await wait(700);
+    const w = f.contentWindow;
+    const d = w.document;
+    const tombolPref = d.getElementById("btn-preferences");
+    if (tombolPref) {
+      tombolPref.click();
+      await wait(500);
+    }
+    const blok = d.querySelector("#panel-body .hosts-keadaan");
+    const kotak = blok ? blok.getBoundingClientRect() : null;
+    const diTengah = kotak
+      ? d.elementFromPoint(kotak.left + kotak.width / 2, kotak.top + kotak.height / 2)
+      : null;
+    const bisaKlik = !!blok && !!diTengah && (diTengah === blok || blok.contains(diTengah));
+    ok("blok hosts hanya-baca dirender dan bisa diklik pada " + label,
+      !!blok && bisaKlik && kotak.width > 0 && kotak.right <= w.innerWidth + 0.5,
+      blok
+        ? "lebar " + Math.round(kotak.width) + ", kanan " + Math.round(kotak.right) +
+          "/" + w.innerWidth + ", klik " + (bisaKlik ? "ya" : "TIDAK")
+        : "blok tidak ada");
+    f.remove();
+  }
+
+  // Kontras lencana "not loaded" di tema gelap.
+  {
+    const f = await frame("theme=dark&mysql=1");
+    const w = f.contentWindow;
+    const d = w.document;
+    const baris = d.createElement("div");
+    baris.className = "ext-row";
+    const lencana = d.createElement("span");
+    lencana.className = "ext-state-bad";
+    lencana.textContent = "not loaded";
+    baris.appendChild(lencana);
+    d.body.appendChild(baris);
+    await wait(80);
+    const kanal = (c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    const angka = (teks) => (teks.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+    const lum = (teks) => {
+      const [r, g, b] = angka(teks).map(kanal);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const gaya = w.getComputedStyle(lencana);
+    const a = lum(gaya.color);
+    const b = lum(gaya.backgroundColor);
+    const kontras = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    ok("lencana ekstensi 'not loaded' terbaca di tema gelap",
+      kontras >= 4.5,
+      "kontras " + kontras.toFixed(2) + ":1, teks " + gaya.color + ", latar " + gaya.backgroundColor);
+    f.remove();
+  }
+
+  // Kartu kegagalan pemindahan pada jendela minimum 860x560: kartu harus muat
+  // dan semua tombolnya terlihat tanpa menggulir, karena inilah layar pertama
+  // yang dilihat pemilik kalau pemindahan folder data gagal.
+  {
+    const f = document.createElement("iframe");
+    f.width = 860 + 4;
+    f.height = 560;
+    f.src = location.pathname + "?migrasigagal=1";
+    document.body.appendChild(f);
+    await new Promise((resolve) => { f.onload = resolve; });
+    await wait(900);
+    const d = f.contentWindow.document;
+    const tinggi = f.contentWindow.innerHeight;
+    const kartu = d.getElementById("dashboard-error");
+    const kotakKartu = kartu.getBoundingClientRect();
+    const tombol = [...kartu.querySelectorAll(".keadaan-actions button")];
+    const bawahTombol = tombol.length
+      ? Math.max(...tombol.map((b) => b.getBoundingClientRect().bottom))
+      : kotakKartu.bottom;
+    const semuaTerlihat = tombol.length >= 2 && tombol.every((b) => {
+      const k = b.getBoundingClientRect();
+      return k.bottom <= tinggi + 0.5 && k.top >= 0 && k.width > 0;
+    });
+    // Badan kartu tidak boleh terpotong: teks terakhir harus berada di dalam
+    // kartu, bukan terpotong di tengah kalimat.
+    const teks = [...kartu.querySelectorAll("p")];
+    const terpotong = teks.filter((p) => p.scrollHeight > p.clientHeight + 1).length;
+    ok("kartu kegagalan pemindahan muat di 860x560 dan tombolnya terlihat",
+      semuaTerlihat && terpotong === 0 && kotakKartu.bottom <= tinggi + 0.5,
+      "tinggi " + tinggi + ", kartu bawah " + Math.round(kotakKartu.bottom) +
+        ", tombol terakhir bawah " + Math.round(bawahTombol) +
+        ", tombol " + tombol.length + ", teks terpotong " + terpotong);
+    f.remove();
+  }
+
   // Zoom 150 persen di jendela minimum 860x560: viewport tata letak menyusut
   // menjadi 573x373 px (860/1.5 x 560/1.5), sama seperti pembesaran halaman di
   // webview. Seluruh isi harus bisa dijangkau dengan menggulir, dan bilah judul

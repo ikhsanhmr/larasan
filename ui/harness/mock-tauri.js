@@ -205,6 +205,13 @@
         if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
         if (PARAMS.get("noready") === "1") snap.databases = snap.databases.map((item) => ({ ...item, ready: false }));
         if (PARAMS.get("nosites") === "1") snap.sites = [];
+        // migrasigagal=1: pemindahan folder data gagal, layar kegagalan tampil.
+        if (PARAMS.get("migrasigagal") === "1") {
+          snap.migrasi_gagal =
+            "Access is denied. (os error 5) while moving C:\\Users\\Muhammad Ikhsan\\Documents\\laragon\\data to D:\\Larasan\\data: the destination folder is open in another program";
+          snap.folder_data_lama = "C:\\Users\\Muhammad Ikhsan\\Documents\\laragon\\data";
+          snap.folder_data_baru = "D:\\Larasan\\data";
+        }
         const tlsParam = PARAMS.get("tls");
         if (tlsParam) {
           for (const name of tlsParam.split(",")) TLS.add(name.trim());
