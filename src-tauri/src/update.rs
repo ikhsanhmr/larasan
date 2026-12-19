@@ -264,7 +264,10 @@ fn try_auto_install(app: &AppHandle) {
                 "Version {versi} could not be installed. Larasan will not try it again; the next release installs automatically."
             )),
         );
-        log_line(app, &format!("update {versi} is not retried after a failed install"));
+        log_line(
+            app,
+            &format!("update {versi} is not retried after a failed install"),
+        );
         return;
     }
 
@@ -284,7 +287,11 @@ fn try_auto_install(app: &AppHandle) {
 
     let app_state = app.state::<AppState>();
     if let Some(alasan) = app_state.alasan_menahan_pemasangan(true) {
-        set_stage(app, "ready", Some(format!("The update installs as soon as {alasan} finishes.")));
+        set_stage(
+            app,
+            "ready",
+            Some(format!("The update installs as soon as {alasan} finishes.")),
+        );
         return;
     }
 
@@ -296,7 +303,11 @@ fn try_auto_install(app: &AppHandle) {
     // Keadaan bisa berubah selama pemberitahuan tampil; periksa sekali lagi
     // alih-alih memotong pekerjaan yang baru dimulai.
     if let Some(alasan) = app_state.alasan_menahan_pemasangan(true) {
-        set_stage(app, "ready", Some(format!("The update installs as soon as {alasan} finishes.")));
+        set_stage(
+            app,
+            "ready",
+            Some(format!("The update installs as soon as {alasan} finishes.")),
+        );
         return;
     }
 
@@ -520,7 +531,10 @@ pub fn install_on_exit(app: &AppHandle) {
     };
     let versi = pending.update.version.clone();
     if attempt_blocked(app, &versi) {
-        log_line(app, &format!("install on exit skipped: {versi} already failed once"));
+        log_line(
+            app,
+            &format!("install on exit skipped: {versi} already failed once"),
+        );
         return;
     }
     let update = pending.update.restart_after_install(false);
