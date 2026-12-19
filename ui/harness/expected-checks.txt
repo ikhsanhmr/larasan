@@ -136,6 +136,7 @@ lebar 1366 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1400 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1440 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1600 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+banner tidak menggeser isi halaman
 zoom: perbesaran berhenti di batas dan tidak melewatinya
 zoom: Ctrl+0 mengembalikan ke 100 persen
 zoom: menu punya tombol reset ke 100 persen
@@ -159,7 +160,7 @@ menu memuat aksi yang dulu di bar bawah
 Startup: dua centang terpisah dan yang pertama dibaca dari autostart()
 Startup: mengubah centang memanggil set_autostart dengan nilai barunya
 Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku
-detail situs: dibuka dari nama situs dengan tiga aksi dan tiga kartu
+detail situs: dibuka dari nama situs dengan tiga aksi dan empat kartu
 detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs
 detail situs: PHP ditampilkan sebagai teks, bukan pemilih
 detail situs: Open in browser membuka alamat situs

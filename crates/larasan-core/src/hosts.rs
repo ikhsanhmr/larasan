@@ -189,14 +189,20 @@ pub fn backup_path(path: &Path) -> PathBuf {
 
 /// Menulis file hosts kalau isinya berubah. Mengembalikan true kalau ada
 /// perubahan yang benar-benar ditulis.
+///
+/// Berkas dibaca sebagai BYTE, bukan teks: hosts Windows sering berisi byte
+/// ANSI (mis. 0xE9 di komentar) kalau pernah disunting alat lama, dan membaca
+/// sebagai UTF-8 membuat seluruh fitur hosts gagal dengan pesan teknis. Baris
+/// di luar blok terkelola ditulis kembali byte-per-byte, jadi encoding dan
+/// akhir baris berkas pengguna tidak pernah berubah.
 pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
-    let original = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
+    let original: Vec<u8> = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
         Err(err) => return Err(Error::io(path, err)),
     };
 
-    let updated = apply_block(&original, entries);
+    let updated = apply_block_bytes(&original, entries);
     if updated == original {
         return Ok(false);
     }
@@ -212,9 +218,129 @@ pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
 
     // Tulis lewat berkas sementara lalu rename, supaya hosts tidak pernah
     // setengah tertulis kalau proses berhenti di tengah.
-    crate::paths::write_atomic(path, updated.as_bytes())
-        .map_err(|err| elevation_error(path, err))?;
+    crate::paths::write_atomic(path, &updated).map_err(|err| elevation_error(path, err))?;
     Ok(true)
+}
+
+/// Apakah satu baris (termasuk akhir barisnya) kosong.
+fn baris_kosong(baris: &[u8]) -> bool {
+    let isi = baris
+        .strip_suffix(b"\n")
+        .unwrap_or(baris)
+        .strip_suffix(b"\r")
+        .unwrap_or_else(|| baris.strip_suffix(b"\n").unwrap_or(baris));
+    isi.iter().all(|b| *b == b' ' || *b == b'\t' || *b == b'\r')
+}
+
+fn penanda_cocok(baris: &[u8], penanda: &str) -> bool {
+    // Penanda ditulis Larasan sendiri dan seluruhnya ASCII; perbandingan
+    // dilakukan tanpa mengubah byte lain di berkas.
+    let tanpa_akhir = baris
+        .strip_suffix(b"\n")
+        .unwrap_or(baris)
+        .strip_suffix(b"\r")
+        .unwrap_or_else(|| baris.strip_suffix(b"\n").unwrap_or(baris));
+    let teks = String::from_utf8_lossy(tanpa_akhir);
+    teks.trim() == penanda
+}
+
+fn render_block_bytes(entries: &[(String, String)], nl: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(BEGIN.as_bytes());
+    out.extend_from_slice(nl);
+    for (ip, host) in entries {
+        out.extend_from_slice(ip.as_bytes());
+        out.push(b'\t');
+        out.extend_from_slice(host.as_bytes());
+        out.extend_from_slice(nl);
+    }
+    out.extend_from_slice(END.as_bytes());
+    out.extend_from_slice(nl);
+    out
+}
+
+/// Versi byte dari `apply_block`: hanya baris di antara penanda yang diganti,
+/// semua byte lain dipertahankan apa adanya.
+pub fn apply_block_bytes(original: &[u8], entries: &[(String, String)]) -> Vec<u8> {
+    let crlf = original.windows(2).any(|jendela| jendela == b"\r\n");
+    let nl: &[u8] = if crlf { b"\r\n" } else { b"\n" };
+    // Pisahkan baris tanpa kehilangan satu byte pun (akhir baris ikut disimpan).
+    let mut lines: Vec<&[u8]> = Vec::new();
+    let mut mulai = 0usize;
+    for (posisi, byte) in original.iter().enumerate() {
+        if *byte == b'\n' {
+            lines.push(&original[mulai..posisi + 1]);
+            mulai = posisi + 1;
+        }
+    }
+    if mulai < original.len() {
+        lines.push(&original[mulai..]);
+    }
+
+    let mut sisa: Vec<&[u8]> = Vec::new();
+    let mut index = 0usize;
+    while index < lines.len() {
+        if penanda_cocok(lines[index], BEGIN) {
+            let mut akhir = None;
+            for (offset, baris) in lines.iter().enumerate().skip(index + 1) {
+                if penanda_cocok(baris, END) {
+                    akhir = Some(offset);
+                    break;
+                }
+                if penanda_cocok(baris, BEGIN) {
+                    break;
+                }
+            }
+            match akhir {
+                Some(akhir) => {
+                    // Baris kosong pemisah sebelum blok ikut dibuang, supaya
+                    // berkas kembali persis seperti sebelum blok ditulis.
+                    if sisa
+                        .last()
+                        .map(|baris| baris_kosong(baris))
+                        .unwrap_or(false)
+                    {
+                        sisa.pop();
+                    }
+                    index = akhir + 1;
+                }
+                // Tanpa END, hanya baris BEGIN yang hilang: baris pengguna
+                // tidak boleh ikut terbuang.
+                None => index += 1,
+            }
+            continue;
+        }
+        sisa.push(lines[index]);
+        index += 1;
+    }
+
+    if entries.is_empty() {
+        let mut out: Vec<u8> = Vec::new();
+        for baris in sisa {
+            out.extend_from_slice(baris);
+        }
+        return out;
+    }
+
+    while sisa
+        .last()
+        .map(|baris| baris_kosong(baris))
+        .unwrap_or(false)
+    {
+        sisa.pop();
+    }
+    let mut out: Vec<u8> = Vec::new();
+    for baris in &sisa {
+        out.extend_from_slice(baris);
+    }
+    if !out.is_empty() {
+        if !out.ends_with(b"\n") {
+            out.extend_from_slice(nl);
+        }
+        out.extend_from_slice(nl);
+    }
+    out.extend_from_slice(&render_block_bytes(entries, nl));
+    out
 }
 
 fn elevation(path: &Path, err: std::io::Error) -> Error {

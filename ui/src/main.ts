@@ -37,6 +37,9 @@ type SiteView = {
   tls: boolean;
   php: boolean;
   php_masalah?: string | null;
+  document_root?: string | null;
+  document_root_path?: string;
+  butuh_htaccess?: boolean;
 };
 
 // Kalimat masalah PHP satu situs, atau null kalau tidak ada. Backend lama
@@ -1128,6 +1131,7 @@ async function openExtensions(): Promise<void> {
     note.className = "panel-note";
     note.textContent = "Changes are written to php.ini. Restart PHP for them to take effect.";
     body.appendChild(note);
+    const rows: { extension: Extension; state: HTMLSpanElement }[] = [];
     for (const extension of extensions) {
       const row = document.createElement("label");
       row.className = "ext-row";
@@ -1154,9 +1158,43 @@ async function openExtensions(): Promise<void> {
       });
       row.appendChild(box);
       row.appendChild(document.createTextNode(extension.name));
+      const state = document.createElement("span");
+      state.className = "ext-state";
+      row.appendChild(state);
       row.appendChild(error);
       body.appendChild(row);
+      rows.push({ extension, state });
     }
+
+    // Satu baris per ekstensi: apa yang benar-benar dimuat PHP, bukan hanya
+    // apa yang diminta php.ini. Pengguna bisa melihat sendiri ekstensinya
+    // hidup tanpa membuka berkas.
+    void (async () => {
+      let hasil: { name: string; enabled: boolean; loaded: boolean | null }[] = [];
+      try {
+        hasil = await call("php_extension_status");
+      } catch {
+        return;
+      }
+      const peta = new Map(hasil.map((item) => [item.name.toLowerCase(), item]));
+      for (const { extension, state } of rows) {
+        const info = peta.get(extension.name.toLowerCase());
+        if (!info || info.loaded === null) {
+          state.textContent = "";
+          continue;
+        }
+        state.textContent = info.loaded ? "loaded" : "not loaded";
+        state.classList.toggle("ext-state-ok", info.loaded);
+        state.classList.toggle("ext-state-bad", !info.loaded);
+      }
+      const gagal = hasil.filter((item) => item.enabled && item.loaded === false);
+      if (gagal.length > 0) {
+        banner(
+          `PHP did not load ${gagal.map((item) => item.name).join(", ")} even though php.ini enables it. Restart PHP, and check the log if it stays off.`,
+          "error",
+        );
+      }
+    })();
   });
 }
 
@@ -2235,6 +2273,75 @@ function openSiteDetail(name: string): void {
     };
 
     card("Folder", folderLabel(site), site.root);
+
+    // Akar dokumen: Laravel disajikan dari public/, situs biasa dari akarnya.
+    // Deteksinya otomatis saat situs dibuat, dan pengguna bisa mengubahnya di
+    // sini kalau aplikasinya memakai pola lain.
+    const docRoot = site.document_root_path ?? site.root;
+    const docRootButton = document.createElement("button");
+    docRootButton.className = "link-btn panel-btn";
+    docRootButton.textContent = "Change...";
+    docRootButton.title = "Serve this site from a subfolder, for example public for Laravel";
+    docRootButton.addEventListener("click", () => {
+      void (async () => {
+        const nilai = await askForm(
+          "Document root",
+          [
+            {
+              key: "root",
+              label: "Folder inside the site folder",
+              hint: "Leave empty to serve the site folder itself. Laravel projects usually use public.",
+              placeholder: "public",
+              validate: (raw) => {
+                const trimmed = raw.trim();
+                if (trimmed.split(/[\\/]/).includes("..")) {
+                  return "Use a folder inside the site folder.";
+                }
+                return null;
+              },
+            },
+          ],
+          "Save",
+        );
+        if (!nilai) {
+          return;
+        }
+        const rel = nilai.root.trim();
+        try {
+          await call("set_site_document_root", {
+            name: site.name,
+            root: rel === "" ? null : rel,
+          });
+          banner(
+            `Document root for ${site.name} is now ${rel === "" ? "the site folder" : rel + "/"}.`,
+            "success",
+          );
+          await refresh();
+        } catch (failure) {
+          banner(`Document root not saved: ${String(failure)}`, "error");
+        }
+      })();
+    });
+    card(
+      "Document root",
+      docRoot,
+      site.document_root
+        ? `Serving the ${site.document_root}/ folder inside the site folder.`
+        : "Serving the site folder itself.",
+      docRootButton,
+    );
+
+    // WordPress baru menulis .htaccess setelah Settings > Permalinks disimpan
+    // sekali. Larasan tidak menulisnya sendiri: WordPress yang membuat, dan
+    // dua penulis di berkas yang sama bisa bentrok.
+    if (site.butuh_htaccess) {
+      const wp = document.createElement("p");
+      wp.className = "site-card-hint site-card-hint-wide";
+      wp.setAttribute("role", "note");
+      wp.textContent =
+        "WordPress: open Settings > Permalinks and save once. That writes .htaccess so your links stop looking like ?p=123.";
+      cards.appendChild(wp);
+    }
     // Composer bergantung pada PHP, jadi tombolnya menempel di kartu PHP dan
     // tampil sebagai aksi kedua, bukan aksi utama halaman.
     const composerBox = document.createElement("div");
@@ -4588,13 +4695,30 @@ function renderSnapshot(next: Snapshot): void {
   syncBannerSpace();
 }
 
+// Satu permintaan snapshot pada satu waktu. Kalau pengguna membuka-tutup
+// jendela berkali-kali saat backend sedang sibuk, permintaan yang datang saat
+// satu sedang berjalan hanya menandai "perlu sekali lagi": sepuluh permintaan
+// tidak boleh menumpuk dan semuanya jalan berurutan sesudahnya.
+let snapshotBerjalan = false;
+let snapshotPerluUlang = false;
+
 async function refresh(): Promise<void> {
+  if (snapshotBerjalan) {
+    snapshotPerluUlang = true;
+    return;
+  }
+  snapshotBerjalan = true;
   try {
-    const next = await invoke<Snapshot>("snapshot");
-    renderSnapshot(next);
-    await loadProfiles();
+    do {
+      snapshotPerluUlang = false;
+      const next = await invoke<Snapshot>("snapshot");
+      renderSnapshot(next);
+      await loadProfiles();
+    } while (snapshotPerluUlang);
   } catch (error) {
     renderFatalError(String(error));
+  } finally {
+    snapshotBerjalan = false;
   }
 }
 

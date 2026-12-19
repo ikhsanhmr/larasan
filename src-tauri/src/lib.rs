@@ -166,6 +166,8 @@ pub fn run() -> Result<(), String> {
             commands::autostart,
             commands::set_autostart,
             commands::open_sqlsan,
+            commands::set_site_document_root,
+            commands::php_extension_status,
             commands::set_site_php,
             commands::open_phpmyadmin,
             commands::composer_run,

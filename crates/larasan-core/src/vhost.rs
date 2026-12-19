@@ -14,6 +14,11 @@ use crate::state::Settings;
 pub struct Site {
     pub name: String,
     pub root: PathBuf,
+    /// Akar dokumen kalau berbeda dari folder situs, mis. `public/` untuk
+    /// Laravel. `None` berarti folder situs itu sendiri. Nilainya path penuh
+    /// (folder situs + subfolder), supaya vhost tidak perlu menyusun ulang.
+    #[serde(default)]
+    pub docroot: Option<PathBuf>,
     pub php: bool,
     pub tls: bool,
     pub paused: bool,
@@ -28,6 +33,7 @@ impl Site {
         Self {
             name: name.into(),
             root: root.into(),
+            docroot: None,
             php: true,
             tls: false,
             paused: false,
@@ -38,6 +44,13 @@ impl Site {
 
     pub fn hostname(&self, tld: &str) -> String {
         format!("{}.{}", self.name, tld)
+    }
+
+    /// Folder yang benar-benar disajikan. Situs Laravel memakai `public/`,
+    /// bukan akar proyek: tanpa ini alamat situs menghasilkan 403/404 walau
+    /// PHP-nya hidup.
+    pub fn akar_dokumen(&self) -> &Path {
+        self.docroot.as_deref().unwrap_or(&self.root)
     }
 }
 
@@ -117,6 +130,55 @@ pub fn site_uses_php(root: &Path) -> bool {
     }
 }
 
+/// Akar dokumen bawaan untuk folder situs, relatif terhadap folder itu.
+///
+/// Laravel menaruh front controller di `public/index.php`, jadi akar dokumen
+/// situs Laravel adalah `public`. Situs biasa dengan `index.php` di akar
+/// memakai akarnya sendiri (`None`). Deteksi ini hanya nilai bawaan saat situs
+/// dibuat: pengguna tetap bisa mengubahnya sendiri di panel situs.
+pub fn deteksi_akar_dokumen(root: &Path) -> Option<String> {
+    // Satu aturan untuk semua jenis aplikasi: kalau front controller ada di
+    // `public/index.php`, akar dokumennya `public`. Laravel (Quick App maupun
+    // unduhan sendiri) berbentuk sama; situs biasa dengan index.php di akar
+    // memakai akarnya sendiri.
+    if root.join("public").join("index.php").is_file() {
+        return Some("public".to_string());
+    }
+    None
+}
+
+/// Memeriksa akar dokumen yang diminta pengguna. Hanya subfolder di dalam
+/// folder situs yang diterima: akar dokumen di luar folder situs akan
+/// menyajikan berkas yang bukan milik situs itu.
+pub fn validasi_akar_dokumen(root: &Path, rel: &str) -> Result<PathBuf> {
+    let rel = rel.trim().trim_matches('/').replace('\\', "/");
+    if rel.is_empty() || rel == "." {
+        return Ok(root.to_path_buf());
+    }
+    if rel.contains(':') || rel.starts_with('/') {
+        return Err(Error::config(format!(
+            "the document root must be a folder inside the site folder, not {rel}"
+        )));
+    }
+    let mut hasil = root.to_path_buf();
+    for bagian in rel.split('/') {
+        if bagian.is_empty() || bagian == "." || bagian == ".." {
+            return Err(Error::config(format!(
+                "the document root must be a folder inside the site folder, not {rel}"
+            )));
+        }
+        hasil.push(bagian);
+    }
+    if !hasil.is_dir() {
+        return Err(Error::config(format!(
+            "{} is not a folder inside {}",
+            rel,
+            root.display()
+        )));
+    }
+    Ok(hasil)
+}
+
 /// Memindai folder www: setiap subfolder menjadi satu situs.
 pub fn discover_sites(www: &Path) -> Result<Discovery> {
     let mut discovery = Discovery::default();
@@ -155,6 +217,7 @@ pub fn discover_sites(www: &Path) -> Result<Discovery> {
             Site {
                 name,
                 root,
+                docroot: None,
                 php,
                 tls: false,
                 paused: false,
@@ -186,7 +249,7 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
             site.name
         );
     }
-    let root = layout.config_path(&site.root);
+    let root = layout.config_path(site.akar_dokumen());
     let logs = layout.config_path(&layout.logs());
     let mut out = String::new();
     out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
@@ -253,7 +316,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             site.name
         );
     }
-    let root = layout.config_path(&site.root);
+    let root = layout.config_path(site.akar_dokumen());
     let logs = layout.config_path(&layout.logs());
     let mut out = String::new();
     out.push_str("# dibuat otomatis oleh Larasan, jangan diedit manual\n");
@@ -736,6 +799,7 @@ mod tests {
         Site {
             name: name.to_string(),
             root: std::path::PathBuf::from("C:/larasan/www").join(name),
+            docroot: None,
             php: true,
             tls: false,
             paused: false,

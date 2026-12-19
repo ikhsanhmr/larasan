@@ -43,6 +43,15 @@ pub struct SiteView {
     /// `None` berarti tidak ada masalah; masalah lama tidak boleh menempel
     /// setelah versinya berhasil dinyalakan.
     pub php_masalah: Option<String>,
+    /// Akar dokumen relatif terhadap folder situs (`public` untuk Laravel).
+    /// `None` berarti folder situs itu sendiri.
+    pub document_root: Option<String>,
+    /// Akar dokumen efektif, siap ditampilkan ke pengguna.
+    pub document_root_path: PathBuf,
+    /// Situs WordPress yang belum punya `.htaccess`: WordPress baru menulis
+    /// berkas itu setelah Settings > Permalinks disimpan sekali, dan tanpa itu
+    /// tautan situs tetap berbentuk `?p=123`.
+    pub butuh_htaccess: bool,
 }
 
 impl SiteView {
@@ -65,6 +74,13 @@ impl SiteView {
             php: site.php,
             php_version: site.php_version.clone(),
             php_masalah: None,
+            document_root: site.docroot.as_deref().map(|akar| {
+                akar.strip_prefix(&site.root)
+                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| akar.to_string_lossy().replace('\\', "/"))
+            }),
+            document_root_path: site.akar_dokumen().to_path_buf(),
+            butuh_htaccess: butuh_htaccess(site.akar_dokumen()),
         }
     }
 }
@@ -150,6 +166,41 @@ struct SupportEntry {
     copied_sha256: String,
 }
 
+/// Satu baris hasil pemeriksaan ekstensi PHP sesudah PHP dinyalakan: nama
+/// ekstensi, apakah ia diminta aktif di php.ini, dan apakah PHP benar-benar
+/// memuatnya (`php -m`). `loaded: None` berarti belum diperiksa.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EkstensiPhp {
+    pub name: String,
+    pub enabled: bool,
+    pub loaded: Option<bool>,
+}
+
+/// Ekstensi yang dinyalakan saat php.ini dibuat. Dipilih untuk pengembangan
+/// web: WordPress butuh mysqli, Laravel butuh pdo_mysql/mbstring/openssl, dan
+/// hampir semua proyek butuh curl, gd, zip, intl, fileinfo, exif, sockets.
+/// Setiap nama hanya ditulis kalau DLL-nya benar-benar ada di folder `ext`
+/// versi itu: baris `extension=` yang DLL-nya hilang membuat PHP menolak
+/// start, dan itu jauh lebih buruk daripada satu ekstensi mati.
+pub const EKSTENSI_BAWAAN: [&str; 11] = [
+    "mysqli",
+    "pdo_mysql",
+    "curl",
+    "mbstring",
+    "openssl",
+    "gd",
+    "zip",
+    "intl",
+    "fileinfo",
+    "exif",
+    "sockets",
+];
+
+/// Penanda bahwa Larasan sudah menyalakan ekstensi bawaan pada php.ini ini.
+/// Tanpa penanda, pengguna yang sengaja mematikan semua ekstensi akan
+/// mendapatkannya kembali setiap aplikasi dibuka.
+const PENANDA_EKSTENSI: &str = "; larasan: default extensions enabled";
+
 pub struct Larasan {
     layout: Layout,
     state: State,
@@ -162,6 +213,9 @@ pub struct Larasan {
     /// memakainya. Hanya ada di memori: sesudah aplikasi dibuka lagi,
     /// kenyataannya dibaca ulang dari status proses.
     php_gagal: std::collections::BTreeMap<String, String>,
+    /// Hasil `php -m` terakhir, diisi sesudah PHP dinyalakan. Hanya di memori:
+    /// kenyataannya dibaca ulang setiap kali PHP start.
+    ekstensi_php: Vec<EkstensiPhp>,
 }
 
 impl Larasan {
@@ -195,6 +249,7 @@ impl Larasan {
             hosts_path,
             elevated,
             php_gagal: std::collections::BTreeMap::new(),
+            ekstensi_php: Vec::new(),
         };
         // Crash di antara dua rename penukaran meninggalkan folder versi di
         // `.lama-*` tanpa folder versi. Dipulihkan saat aplikasi dibuka, jadi
@@ -203,8 +258,43 @@ impl Larasan {
         if let Some(pesan) = engine.pulihkan_cadangan_versi() {
             engine.state.load_notes.push(pesan);
         }
+        if let Some(pesan) = engine.catatan_situs_setengah_jadi() {
+            engine.state.load_notes.push(pesan);
+        }
         engine.rebuild_specs();
         Ok(engine)
+    }
+
+    /// Catatan untuk folder `www/.creating-*` yang tertinggal karena pembuatan
+    /// situs terputus. Folder itu tidak pernah terdaftar sebagai situs dan tidak
+    /// pernah ditulis ke hosts atau vhost; pengguna hanya perlu tahu bahwa ia
+    /// boleh membuat situs itu lagi (nama masih bebas) atau menghapus foldernya.
+    pub fn catatan_situs_setengah_jadi(&self) -> Option<String> {
+        let www = self.layout.www();
+        let Ok(isi) = std::fs::read_dir(&www) else {
+            return None;
+        };
+        let mut tertinggal: Vec<String> = isi
+            .flatten()
+            .filter(|item| item.path().is_dir())
+            .filter_map(|item| {
+                let nama = item.file_name().to_string_lossy().to_string();
+                nama.strip_prefix(".creating-").map(str::to_string)
+            })
+            .collect();
+        if tertinggal.is_empty() {
+            return None;
+        }
+        tertinggal.sort();
+        Some(format!(
+            "A site creation was interrupted, so {} was not finished and is not served. Create the site again with the same name to finish it (the name is still free), or delete the folder www/.creating-{} if you do not want it.",
+            tertinggal
+                .iter()
+                .map(|nama| format!("www/.creating-{nama}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            tertinggal.first().cloned().unwrap_or_default()
+        ))
     }
 
     /// Memulihkan folder versi satu komponen dari cadangan sisa penukaran yang
@@ -452,69 +542,126 @@ impl Larasan {
     /// versi lain mendapat port bebas berikutnya. Port disimpan di state supaya
     /// tidak berubah setiap aplikasi dibuka.
     fn port_php_untuk(&mut self, versi: &str) -> Result<u16> {
+        let peta = self.peta_port_php()?;
+        peta.get(versi).copied().ok_or_else(|| {
+            Error::config(format!("PHP {versi} is not installed, so it has no port"))
+        })
+    }
+
+    /// Peta port FastCGI untuk SETIAP versi PHP yang terpasang.
+    ///
+    /// Setiap versi mendapat port unik dan tetap: port yang sudah tersimpan
+    /// dipakai lagi selama belum dipegang versi lain, dan versi baru mendapat
+    /// port bebas berikutnya. Dulu versi aktif selalu mengambil port dasar tanpa
+    /// memeriksa versi lain, sehingga setelah mengganti versi aktif dua versi
+    /// bisa memegang port yang sama - situs yang dipin ke versi lama lalu
+    /// dilayani versi baru, atau FPM gagal bind.
+    fn peta_port_php(&mut self) -> Result<std::collections::BTreeMap<String, u16>> {
+        let terpasang = version::installed_versions(&self.layout, "php")?;
         let dasar = self.state.settings.php_fastcgi_port;
-        let aktif = self.state.component("php").active.clone();
-        let versi_aktif = aktif.as_deref() == Some(versi);
-        // Port yang tidak boleh dipakai PHP: port web server, MySQL, dan port
-        // dasar PHP sendiri. Sama seperti daftar hindari di pastikan_port_bebas.
         let hindari = [
             self.state.settings.http_port,
             self.state.settings.https_port,
             self.state.settings.mysql_port,
-            dasar,
         ];
+        let mut dipakai: Vec<u16> = Vec::new();
+        let mut peta: std::collections::BTreeMap<String, u16> = std::collections::BTreeMap::new();
+        let mut berubah = false;
+        // Port yang sudah tercatat untuk versi yang MASIH terpasang tidak boleh
+        // diberikan kepada versi lain, walau versi itu belum diproses di loop
+        // ini. Tanpa daftar ini, dua versi bisa bertukar port saat salah satu
+        // port-nya sedang dipakai program lain.
+        let milik_terpasang: Vec<u16> = terpasang
+            .iter()
+            .filter_map(|versi| self.state.php_fpm_port(versi))
+            .collect();
 
-        if let Some(port) = self.state.php_fpm_port(versi) {
-            // Port tersimpan bisa saja sudah dipakai program lain sejak
-            // aplikasi terakhir ditutup. Versi aktif memakai port dasarnya
-            // seperti sebelumnya; versi lain dipindahkan.
-            if crate::ports::is_free(port) || (versi_aktif && port == dasar) {
-                return Ok(port);
+        for versi in &terpasang {
+            let tersimpan = self.state.php_fpm_port(versi);
+            // Port tersimpan dipakai lagi kalau belum dipegang versi lain dan
+            // bukan port yang dihindari. Inilah yang membuat vhost tidak perlu
+            // ditulis ulang setiap kali versi aktif berganti.
+            if let Some(port) = tersimpan {
+                // Port tersimpan dipakai lagi kalau belum dipegang versi lain,
+                // bukan port yang dihindari, dan tidak diambil program lain.
+                // Kalau FPM versi ini sendiri yang memegangnya, port itu tetap
+                // milik kita.
+                let milik_kita = self
+                    .manager
+                    .status(&format!("php-{versi}"))
+                    .map(|status| status.running)
+                    .unwrap_or(false);
+                if !dipakai.contains(&port)
+                    && !hindari.contains(&port)
+                    && (milik_kita || crate::ports::is_free(port))
+                {
+                    dipakai.push(port);
+                    peta.insert(versi.clone(), port);
+                    continue;
+                }
             }
-            let pemilik = crate::ports::port_owner(port);
-            let baru = self.cari_port_php(&hindari, versi)?;
-            self.state.set_php_fpm_port(versi, baru);
-            crate::cleanup::catat(
-                &self.layout,
-                &format!(
-                    "PHP {versi}: port {} is in use{}, so Larasan switched to {baru}",
-                    port,
-                    pemilik
-                        .map(|pid| format!(" (PID {pid})"))
-                        .unwrap_or_default()
-                ),
-            );
-            return Ok(baru);
+            let port =
+                self.cari_port_php(&hindari, &dipakai, &milik_terpasang, dasar, terpasang.len())?;
+            dipakai.push(port);
+            peta.insert(versi.clone(), port);
+            if tersimpan != Some(port) {
+                if let Some(lama) = tersimpan {
+                    let pemilik = crate::ports::port_owner(lama);
+                    crate::cleanup::catat(
+                        &self.layout,
+                        &format!(
+                            "PHP {versi}: port {lama} is in use{}, so Larasan switched to {port}",
+                            pemilik
+                                .map(|pid| format!(" (PID {pid})"))
+                                .unwrap_or_default()
+                        ),
+                    );
+                }
+                self.state.set_php_fpm_port(versi, port);
+                berubah = true;
+            }
         }
-
-        let port = if versi_aktif {
-            dasar
-        } else {
-            self.cari_port_php(&hindari, versi)?
-        };
-        self.state.set_php_fpm_port(versi, port);
-        Ok(port)
+        // Peta versi -> port TIDAK dipangkas saat versi dihapus. Port yang
+        // pernah dipakai sebuah versi diingat, supaya memasang ulang versi itu
+        // mengembalikan port yang sama dan vhost situs yang dipin tetap benar.
+        // Port versi yang sudah tidak terpasang boleh dipakai versi baru hanya
+        // kalau port itu bebas; port versi yang MASIH terpasang tidak pernah
+        // dipinjamkan (lihat `milik_terpasang` di atas).
+        if berubah {
+            let _ = self.save();
+        }
+        Ok(peta)
     }
 
     /// Mencari port bebas untuk satu versi PHP, melewati port yang dihindari
     /// dan port versi lain. Kalau tidak ada yang bebas, hasilnya galat yang
     /// bisa dibaca pengguna, bukan port dasar yang mungkin sudah dipakai.
-    fn cari_port_php(&self, hindari: &[u16], versi: &str) -> Result<u16> {
-        let terpakai: Vec<u16> = self.state.php_fpm_ports.values().copied().collect();
-        let mut calon = self.state.settings.php_fastcgi_port.saturating_add(1);
+    fn cari_port_php(
+        &self,
+        hindari: &[u16],
+        terpakai: &[u16],
+        milik_terpasang: &[u16],
+        dasar: u16,
+        jumlah_versi: usize,
+    ) -> Result<u16> {
+        let mut calon = dasar;
         for _ in 0..200 {
             if !hindari.contains(&calon)
                 && !terpakai.contains(&calon)
+                && !milik_terpasang.contains(&calon)
                 && crate::ports::is_free(calon)
             {
                 return Ok(calon);
             }
             calon = calon.saturating_add(1);
         }
+        // Rentang habis: berhenti dengan pesan yang menyebut rentang yang
+        // dicoba dan berapa versi yang terpasang, bukan menumpuk dua versi di
+        // satu port (yang membuat situs satu versi dilayani versi lain).
         Err(Error::config(format!(
-            "no free port was found for PHP {versi} in ports {}-{}",
-            self.state.settings.php_fastcgi_port.saturating_add(1),
-            calon
+            "no free port was found for PHP FastCGI in ports {}-{} while {jumlah_versi} PHP versions are installed; close the program using one of those ports or raise the PHP FastCGI base port in Settings",
+            dasar,
+            calon.saturating_sub(1)
         )))
     }
 
@@ -540,13 +687,19 @@ impl Larasan {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 match std::fs::copy(&template, &bersama) {
-                    Ok(_) => crate::cleanup::catat(
-                        &self.layout,
-                        &format!(
-                            "php.ini was created from the PHP {versi} template {}",
-                            template.display()
-                        ),
-                    ),
+                    Ok(_) => {
+                        crate::cleanup::catat(
+                            &self.layout,
+                            &format!(
+                                "php.ini was created from the PHP {versi} template {}",
+                                template.display()
+                            ),
+                        );
+                        let dir = self.layout.component_version_dir("php", versi);
+                        for catatan in self.aktifkan_ekstensi_bawaan(&bersama, &dir) {
+                            crate::cleanup::catat(&self.layout, &catatan);
+                        }
+                    }
                     Err(err) => crate::cleanup::catat(
                         &self.layout,
                         &format!(
@@ -563,6 +716,14 @@ impl Larasan {
             self.ensure_php_ini()
                 .unwrap_or_else(|_| self.layout.etc().join("php.ini"))
         };
+        // php.ini bersama yang sudah ada dari versi Larasan sebelumnya: kalau
+        // belum pernah menyentuh ekstensi sama sekali, nyalakan bawaan sekali.
+        if bersama.is_file() {
+            let dir = self.layout.component_version_dir("php", versi);
+            for catatan in self.ekstensi_bawaan_sekali(&bersama, &dir) {
+                crate::cleanup::catat(&self.layout, &catatan);
+            }
+        }
         // Versi ini dipakai situs untuk pertama kali: php.ini bersama disalin
         // sekali supaya setelan pengguna tidak hilang saat memakai versi kedua.
         // Sesudah ada, berkas versi tidak pernah ditimpa lagi.
@@ -954,6 +1115,11 @@ impl Larasan {
             }
         }
         self.catat_keinginan(id, true);
+        if id == "php" || id.starts_with("php-") {
+            // Pemeriksaan sesudah start: yang penting bukan apa yang diminta
+            // php.ini, tetapi apa yang benar-benar dimuat PHP.
+            self.ekstensi_php = self.periksa_ekstensi_php();
+        }
         Ok(status)
     }
 
@@ -1282,6 +1448,27 @@ impl Larasan {
                 Err(err) => report.failed.push(format!("{id}: {err}")),
             }
         }
+        // Pemeriksaan ekstensi sesudah Start All: satu kali untuk versi aktif,
+        // supaya UI bisa menampilkan satu baris per ekstensi.
+        if report
+            .started
+            .iter()
+            .any(|id| id == "php" || id.starts_with("php-"))
+        {
+            self.ekstensi_php = self.periksa_ekstensi_php();
+            let gagal: Vec<String> = self
+                .ekstensi_php
+                .iter()
+                .filter(|ext| ext.enabled && ext.loaded == Some(false))
+                .map(|ext| ext.name.clone())
+                .collect();
+            if !gagal.is_empty() {
+                report.notes.push(format!(
+                    "PHP did not load these extensions even though php.ini enables them: {}",
+                    gagal.join(", ")
+                ));
+            }
+        }
         // B-19: "Start All" juga mencatat keinginan, bukan hanya start satuan.
         let mut berubah = false;
         for id in &report.started {
@@ -1401,6 +1588,7 @@ impl Larasan {
             site.paused = stored.paused;
             site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
             site.php_version = stored.php_version.clone();
+            site.docroot = akar_dokumen_efektif(&site.root, stored.document_root.as_deref());
             // Situs tanpa versi sendiri memakai versi aktif, dan portnya juga
             // harus tercatat supaya vhost dan proses memakai angka yang sama.
             let versi = site
@@ -1646,6 +1834,36 @@ impl Larasan {
         self.sync_sites()
     }
 
+    /// Mengubah akar dokumen satu situs. Hanya subfolder di dalam folder situs
+    /// yang diterima; nilai kosong mengembalikannya ke folder situs.
+    pub fn set_site_document_root(
+        &mut self,
+        name: &str,
+        rel: Option<String>,
+    ) -> Result<SyncReport> {
+        let discovery = vhost::discover_sites(&self.layout.www())?;
+        let site = discovery
+            .sites
+            .iter()
+            .find(|site| site.name == name)
+            .ok_or_else(|| Error::config(format!("there is no site named {name}")))?;
+        let rel = rel
+            .map(|nilai| nilai.trim().to_string())
+            .filter(|nilai| !nilai.is_empty());
+        if let Some(nilai) = rel.as_deref() {
+            // Gagal di sini berarti pengguna mengetik folder yang tidak ada
+            // atau di luar folder situs; jangan simpan nilai yang tidak bisa
+            // disajikan.
+            vhost::validasi_akar_dokumen(&site.root, nilai)?;
+        }
+        // Pilihan eksplisit disimpan apa adanya: string kosong berarti
+        // "folder situs itu sendiri" dan tidak boleh ditimpa deteksi bawaan.
+        self.state
+            .set_site_document_root(name, Some(rel.unwrap_or_default()));
+        self.state.save(&self.layout.state_file())?;
+        self.sync_sites()
+    }
+
     /// Berkas di folder satu situs. Hasil kedua adalah jumlah entri yang tidak
     /// dikirim karena melewati batas (symlink ke luar folder situs, entri yang
     /// tidak terbaca, atau lebih dari `sitefiles::BATAS_ENTRI`).
@@ -1678,6 +1896,7 @@ impl Larasan {
                 site.paused = stored.paused;
                 site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
                 site.php_version = stored.php_version.clone();
+                site.docroot = akar_dokumen_efektif(&site.root, stored.document_root.as_deref());
                 // Di sini port hanya dibaca: `sites()` tidak boleh mengubah
                 // state. Alokasinya terjadi di sync_sites dan rebuild_specs.
                 site.php_port = site
@@ -3156,6 +3375,7 @@ impl Larasan {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
         let aktif = self.active_dir("php");
+        let mut dibuat = false;
         if !target.exists() {
             let Some(dir) = aktif.as_deref() else {
                 return Err(Error::process(
@@ -3175,11 +3395,12 @@ impl Larasan {
                 })?;
             let isi = std::fs::read(&template).map_err(|e| Error::io(&template, e))?;
             crate::paths::write_atomic(&target, &isi)?;
+            dibuat = true;
         }
         // Berkas ini dipakai bersama semua versi PHP, sedangkan folder `ext`
         // berbeda per versi. Tanpa path absolut, ekstensi tidak ditemukan
         // setelah versi diganti.
-        if let Some(dir) = aktif {
+        if let Some(dir) = aktif.as_deref() {
             let ext = dir.join("ext");
             if ext.is_dir() {
                 let text = self.read_php_ini_text(&target)?;
@@ -3191,8 +3412,206 @@ impl Larasan {
                     crate::paths::write_atomic(&target, baru.as_bytes())?;
                 }
             }
+            if dibuat {
+                for catatan in self.aktifkan_ekstensi_bawaan(&target, dir) {
+                    crate::cleanup::catat(&self.layout, &catatan);
+                }
+            } else {
+                for catatan in self.ekstensi_bawaan_sekali(&target, dir) {
+                    crate::cleanup::catat(&self.layout, &catatan);
+                }
+            }
         }
         Ok(target)
+    }
+
+    /// Apakah DLL ekstensi ada di folder `ext` versi ini. Nama berkas di
+    /// Windows tidak membedakan huruf besar-kecil, jadi isi folder dibaca dan
+    /// dibandingkan tanpa membedakan huruf.
+    fn dll_ekstensi_ada(ext: &Path, nama: &str) -> bool {
+        let dicari = format!("php_{nama}.dll").to_ascii_lowercase();
+        match std::fs::read_dir(ext) {
+            Ok(isi) => isi
+                .flatten()
+                .any(|item| item.file_name().to_string_lossy().to_ascii_lowercase() == dicari),
+            Err(_) => false,
+        }
+    }
+
+    /// intl butuh DLL ICU di folder PHP. Tanpa ICU, PHP menolak start, jadi
+    /// intl tidak dinyalakan sama sekali kalau DLL-nya tidak ada.
+    fn icu_ada(php_dir: &Path) -> bool {
+        let Ok(isi) = std::fs::read_dir(php_dir) else {
+            return false;
+        };
+        let mut ada_icu = false;
+        let mut ada_data = false;
+        for item in isi.flatten() {
+            let nama = item.file_name().to_string_lossy().to_ascii_lowercase();
+            if !nama.ends_with(".dll") {
+                continue;
+            }
+            if nama.starts_with("icuin") || nama.starts_with("icuuc") {
+                ada_icu = true;
+            }
+            if nama.starts_with("icudt") {
+                ada_data = true;
+            }
+        }
+        ada_icu && ada_data
+    }
+
+    /// Menyalakan ekstensi bawaan pada php.ini. Mengembalikan catatan untuk
+    /// log: ekstensi yang dilewati karena DLL-nya tidak ada, dan hasil
+    /// penulisan berkas.
+    fn aktifkan_ekstensi_bawaan(&self, target: &Path, php_dir: &Path) -> Vec<String> {
+        let ext = php_dir.join("ext");
+        let mut catatan = Vec::new();
+        let Ok(mut text) = self.read_php_ini_text(target) else {
+            return vec![format!(
+                "{} could not be read, so the default PHP extensions were not enabled",
+                target.display()
+            )];
+        };
+        for nama in EKSTENSI_BAWAAN {
+            if !Self::dll_ekstensi_ada(&ext, nama) {
+                catatan.push(format!(
+                    "PHP extension {nama} is not in {}, so it was left off",
+                    ext.display()
+                ));
+                continue;
+            }
+            if nama == "intl" && !Self::icu_ada(php_dir) {
+                catatan.push(format!(
+                    "PHP extension intl was left off because the ICU DLLs are not in {}",
+                    php_dir.display()
+                ));
+                continue;
+            }
+            match phpini::set_extension(&text, nama, true) {
+                Ok(baru) => text = baru,
+                Err(err) => catatan.push(format!("PHP extension {nama}: {err}")),
+            }
+        }
+        // opcache sengaja MATI: cache opcode membuat perubahan berkas tidak
+        // langsung terlihat di mesin pengembangan.
+        if let Ok(baru) = phpini::set_extension(&text, "opcache", false) {
+            text = baru;
+        }
+        if !text.contains(PENANDA_EKSTENSI) {
+            text.push_str(PENANDA_EKSTENSI);
+            text.push('\n');
+        }
+        match crate::paths::write_atomic(target, text.as_bytes()) {
+            Ok(()) => catatan.push(format!(
+                "the default PHP extensions were enabled in {}",
+                target.display()
+            )),
+            Err(err) => catatan.push(format!("{}: {err}", target.display())),
+        }
+        catatan
+    }
+
+    /// php.ini yang sudah ada dari versi Larasan sebelumnya: kalau sama sekali
+    /// tidak ada baris `extension=` yang aktif dan belum pernah disentuh
+    /// Larasan, nyalakan bawaan sekali. Berkas yang sudah punya ekstensi aktif
+    /// tidak disentuh, karena itu pilihan pengguna.
+    fn ekstensi_bawaan_sekali(&self, target: &Path, php_dir: &Path) -> Vec<String> {
+        let Ok(text) = self.read_php_ini_text(target) else {
+            return Vec::new();
+        };
+        if text.contains(PENANDA_EKSTENSI) {
+            return Vec::new();
+        }
+        let ada_aktif = text.lines().any(|baris| {
+            let trimmed = baris.trim();
+            !trimmed.starts_with(';')
+                && (trimmed.to_ascii_lowercase().starts_with("extension=")
+                    || trimmed.to_ascii_lowercase().starts_with("zend_extension="))
+        });
+        if ada_aktif {
+            return Vec::new();
+        }
+        // Berkas yang tidak memuat satu pun direktif extension bukan template
+        // PHP (mis. php.ini buatan pengguna yang hanya berisi dua direktif).
+        // Menambahkan ekstensi di sana berarti mengubah berkas pengguna.
+        if !text.to_ascii_lowercase().contains("extension") {
+            return Vec::new();
+        }
+        let mut catatan = vec![format!(
+            "{} had no PHP extension enabled, so Larasan turned on the defaults once",
+            target.display()
+        )];
+        catatan.extend(self.aktifkan_ekstensi_bawaan(target, php_dir));
+        catatan
+    }
+
+    /// Memeriksa ekstensi PHP yang benar-benar dimuat: `php -m` dijalankan
+    /// dengan php.ini yang dipakai versi aktif, lalu hasilnya dibandingkan
+    /// dengan daftar yang diminta aktif di php.ini. Satu baris per ekstensi,
+    /// supaya pengguna bisa melihat sendiri bahwa ekstensinya hidup tanpa
+    /// membuka berkas.
+    pub fn periksa_ekstensi_php(&self) -> Vec<EkstensiPhp> {
+        let versi = self.state.component("php").active.clone();
+        let Some(versi) = versi else {
+            return Vec::new();
+        };
+        let ini = self.php_ini_untuk(&versi);
+        let diminta = phpini::list_extensions(&self.read_php_ini_text(&ini).unwrap_or_default());
+        let dir = self.layout.component_version_dir("php", &versi);
+        let exe = if dir.join("php.exe").is_file() {
+            dir.join("php.exe")
+        } else if dir.join("php-cgi.exe").is_file() {
+            dir.join("php-cgi.exe")
+        } else {
+            return diminta
+                .into_iter()
+                .map(|ext| EkstensiPhp {
+                    name: ext.name,
+                    enabled: ext.enabled,
+                    loaded: None,
+                })
+                .collect();
+        };
+        let mut command = Command::new(&exe);
+        command
+            .arg("-c")
+            .arg(ini.parent().unwrap_or(&dir))
+            .arg("-m")
+            .stdin(Stdio::null());
+        platform::hide_console(&mut command);
+        let output = command.output().ok();
+        let termuat: Vec<String> = output
+            .as_ref()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(|baris| baris.trim().to_ascii_lowercase())
+                    .filter(|baris| !baris.is_empty() && !baris.starts_with('['))
+                    .collect()
+            })
+            .unwrap_or_default();
+        diminta
+            .into_iter()
+            .map(|ext| {
+                let dicari = ext.name.to_ascii_lowercase();
+                let loaded = output.as_ref().map(|_| {
+                    termuat
+                        .iter()
+                        .any(|modul| *modul == dicari || modul.ends_with(&format!(" {dicari}")))
+                });
+                EkstensiPhp {
+                    name: ext.name,
+                    enabled: ext.enabled,
+                    loaded,
+                }
+            })
+            .collect()
+    }
+
+    /// Hasil `php -m` terakhir, diisi sesudah PHP dinyalakan.
+    pub fn ekstensi_php_terakhir(&self) -> &[EkstensiPhp] {
+        &self.ekstensi_php
     }
 
     /// Membaca php.ini sebagai teks. Berkas yang bukan UTF-8 ditolak dengan
@@ -3408,7 +3827,57 @@ impl Larasan {
         let composer = self
             .component_exe("composer", "composer.phar")
             .unwrap_or_else(|| PathBuf::from("composer.phar"));
-        let plan = quicksite::plan(kind, name, &self.layout.www(), &php, &composer)?;
+        let mut plan = quicksite::plan(kind, name, &self.layout.www(), &php, &composer)?;
+        // Situs dibangun di folder sementara `www/.creating-<nama>` dan baru
+        // diganti nama menjadi `www/<nama>` sesudah semua langkah selesai.
+        // Kalau proses mati di tengah (Keluar, listrik, Composer yang masih
+        // berjalan), yang tertinggal adalah folder .creating-* yang tidak
+        // pernah terdaftar sebagai situs dan tidak pernah ditulis ke hosts atau
+        // vhost: discovery melewati nama yang dimulai dengan titik.
+        let dir_akhir = plan.dir.clone();
+        let sementara = self.layout.www().join(format!(".creating-{name}"));
+        if sementara.exists() {
+            // Sisa percobaan sebelumnya: dibuang, karena pembuatan ulang dengan
+            // nama yang sama adalah cara melanjutkannya.
+            std::fs::remove_dir_all(&sementara).map_err(|e| Error::io(&sementara, e))?;
+        }
+        plan.dir = sementara.clone();
+        // Berkas dan perintah di rencana masih menunjuk folder akhir; keduanya
+        // dipindahkan ke folder sementara supaya tidak ada satu pun tulisan ke
+        // www/<nama> sebelum seluruh langkah selesai.
+        let akhir_teks = dir_akhir.to_string_lossy().to_string();
+        let sementara_teks = sementara.to_string_lossy().to_string();
+        plan.files = plan
+            .files
+            .into_iter()
+            .map(|(path, isi)| {
+                let relatif = path
+                    .strip_prefix(&dir_akhir)
+                    .map(|sisa| sisa.to_path_buf())
+                    .unwrap_or_else(|_| {
+                        path.file_name()
+                            .map(std::path::PathBuf::from)
+                            .unwrap_or_default()
+                    });
+                (sementara.join(relatif), isi)
+            })
+            .collect();
+        plan.commands = plan
+            .commands
+            .into_iter()
+            .map(|perintah| {
+                perintah
+                    .into_iter()
+                    .map(|argumen| {
+                        if argumen == akhir_teks {
+                            sementara_teks.clone()
+                        } else {
+                            argumen
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
         quicksite::scaffold(&plan)?;
 
         // Unduhan Quick App harus benar-benar terjadi. Dulu `download` hanya
@@ -3473,10 +3942,23 @@ impl Larasan {
 
         if let Err(err) = result {
             // Jangan tinggalkan folder setengah jadi.
-            let _ = std::fs::remove_dir_all(&plan.dir);
+            let _ = std::fs::remove_dir_all(&sementara);
             return Err(err);
         }
 
+        // Selesai: baru sekarang folder sementara menjadi situs sungguhan.
+        // Rename adalah penanda selesai; tidak ada cara lain untuk menganggap
+        // folder .creating-* sudah jadi.
+        std::fs::rename(&sementara, &dir_akhir).map_err(|e| Error::io(&dir_akhir, e))?;
+        plan.dir = dir_akhir;
+        // Akar dokumen dideteksi sekali saat situs jadi: Laravel disajikan dari
+        // `public/`, situs biasa dari akarnya. Pengguna bisa mengubahnya di
+        // panel situs kalau aplikasinya memakai pola lain.
+        let akar = vhost::deteksi_akar_dokumen(&plan.dir);
+        if akar.is_some() {
+            self.state.set_site_document_root(name, akar);
+            self.state.save(&self.layout.state_file())?;
+        }
         self.sync_sites()?;
         Ok(plan)
     }
@@ -4508,11 +4990,17 @@ mod tests {
                         && *baris != "max_execution_time = 120"
                 })
                 .collect();
+            // Sesudah repair PHP, yang boleh bertambah hanya penyesuaian
+            // extension_dir dan ekstensi bawaan Larasan (A-1). Direktif lain
+            // milik pengguna tidak boleh tersentuh.
             assert!(
-                tambahan
-                    .iter()
-                    .all(|baris| baris.trim_start().starts_with("extension_dir")),
-                "hanya extension_dir yang boleh ditambahkan ({keadaan}), isinya: {tambahan:?}"
+                tambahan.iter().all(|baris| {
+                    let trimmed = baris.trim_start();
+                    trimmed.starts_with("extension_dir")
+                        || trimmed.starts_with("extension=")
+                        || trimmed.starts_with(PENANDA_EKSTENSI)
+                }),
+                "hanya extension_dir dan ekstensi bawaan yang boleh ditambahkan ({keadaan}), isinya: {tambahan:?}"
             );
         }
     }
@@ -4900,6 +5388,72 @@ mod tests {
             ),
             "sesudah dipulihkan Apache tidak boleh terbaca sebagai tidak bisa diperbaiki"
         );
+    }
+
+    /// Folder sisa pembuatan situs yang terputus: tidak didaftar sebagai situs,
+    /// tidak ditulis ke vhost atau hosts, dilaporkan ke pengguna, dan bisa
+    /// dilanjutkan dengan nama yang sama.
+    #[test]
+    fn situs_setengah_jadi_tidak_didaftar_dan_bisa_dilanjutkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let sisa = engine.layout().www().join(".creating-toko");
+        std::fs::create_dir_all(&sisa).expect("sisa");
+        std::fs::write(sisa.join("index.php"), "<?php echo 1;").expect("index");
+
+        // Catatan untuk pengguna menyebut folder dan dua jalan keluarnya.
+        let catatan = engine
+            .catatan_situs_setengah_jadi()
+            .expect("harus ada catatan");
+        assert!(
+            catatan.contains("www/.creating-toko") && catatan.contains("not served"),
+            "catatan harus menyebut folder dan bahwa situs tidak dilayani, isinya: {catatan}"
+        );
+        assert!(
+            catatan.contains("Create the site again"),
+            "catatan harus menawarkan melanjutkan, isinya: {catatan}"
+        );
+
+        // Tidak didaftar sebagai situs dan tidak ditulis ke vhost/hosts.
+        engine.sync_sites().expect("sync");
+        let vhosts = engine.layout().vhost_dir();
+        let ada_toko = std::fs::read_dir(&vhosts)
+            .map(|isi| {
+                isi.flatten()
+                    .any(|item| item.file_name().to_string_lossy().contains("toko"))
+            })
+            .unwrap_or(false);
+        assert!(
+            !ada_toko,
+            "folder .creating-* tidak boleh menghasilkan vhost, isi: {:?}",
+            std::fs::read_dir(&vhosts).map(|isi| isi
+                .flatten()
+                .map(|item| item.file_name().to_string_lossy().to_string())
+                .collect::<Vec<_>>())
+        );
+        assert!(
+            engine
+                .snapshot()
+                .sites
+                .iter()
+                .all(|situs| situs.name != "toko"),
+            "folder .creating-* tidak boleh muncul sebagai situs"
+        );
+
+        // Dilanjutkan: membuat situs dengan nama yang sama membersihkan sisa dan
+        // menghasilkan folder akhir hanya di akhir.
+        let plan = engine
+            .quick_app(
+                crate::quicksite::QuickAppKind::Blank,
+                "toko",
+                None,
+                &FetcherGagal::default(),
+            )
+            .expect("pembuatan situs harus berhasil");
+        assert_eq!(plan.dir, engine.layout().www().join("toko"));
+        assert!(!sisa.exists(), "sisa .creating-* harus dibersihkan");
+        assert!(plan.dir.is_dir(), "folder situs akhir harus ada");
+        assert!(engine.catatan_situs_setengah_jadi().is_none());
     }
 
     /// Fetcher yang selalu gagal dan menghitung panggilannya, untuk membuktikan
@@ -5985,10 +6539,13 @@ mod tests {
             port_aktif, port_lain,
             "dua versi tidak boleh memakai port yang sama"
         );
-        assert_eq!(
-            port_aktif,
-            engine.settings().php_fastcgi_port,
-            "versi aktif tetap memakai port bawaan"
+        // Kontrak baru: setiap versi punya port unik dan TETAP. Versi aktif
+        // tidak lagi selalu memakai port dasar, karena memindah-mindahkan port
+        // setiap kali versi aktif berganti membuat vhost situs yang dipin harus
+        // ditulis ulang (dan sempat membuat dua versi berbagi satu port).
+        assert!(
+            port_aktif >= engine.settings().php_fastcgi_port,
+            "port versi aktif harus di atas atau sama dengan port dasar"
         );
 
         // Spesifikasi proses: satu FPM untuk tiap versi yang dipakai, dan tidak
@@ -7250,6 +7807,35 @@ fn nilai_diloloskan(nilai: Option<&str>) -> bool {
 ///
 /// `canonicalize` menyelesaikan reparse point berapa pun kedalamannya, jadi
 /// akar situs tidak perlu ditelusuri tingkat demi tingkat.
+/// Akar dokumen yang tersimpan, hanya kalau subfoldernya masih ada. Folder
+/// yang dihapus pengguna tidak boleh membuat vhost menunjuk folder kosong:
+/// situs kembali ke akarnya sendiri.
+/// Akar dokumen yang dipakai satu situs. Tiga keadaan dibedakan:
+/// `None` = pengguna belum memilih, jadi aturan bawaan dipakai (public/ kalau
+/// ada public/index.php); string kosong = pengguna memilih folder situs itu
+/// sendiri; string berisi = subfolder pilihan pengguna.
+fn akar_dokumen_efektif(root: &Path, rel: Option<&str>) -> Option<PathBuf> {
+    match rel {
+        None => vhost::deteksi_akar_dokumen(root).map(|sub| root.join(sub)),
+        Some(rel) => akar_dokumen_tersimpan(root, Some(rel)),
+    }
+}
+
+fn akar_dokumen_tersimpan(root: &Path, rel: Option<&str>) -> Option<PathBuf> {
+    let rel = rel?.trim().trim_matches('/');
+    if rel.is_empty() {
+        return None;
+    }
+    vhost::validasi_akar_dokumen(root, rel).ok()
+}
+
+/// WordPress perlu satu kali simpan Permalinks supaya `.htaccess` dibuat.
+fn butuh_htaccess(akar: &Path) -> bool {
+    let wordpress = akar.join("wp-config.php").is_file()
+        || akar.join("wp-includes").join("version.php").is_file();
+    wordpress && !akar.join(".htaccess").is_file()
+}
+
 fn situs_di_luar_www(layout: &Layout, catatan: &mut Vec<String>) -> Vec<String> {
     let www = layout.www();
     let kanonik_www = match std::fs::canonicalize(&www) {
@@ -8258,5 +8844,372 @@ mod tests_quick {
         assert!(validate_tld("-awal").is_err());
         assert!(validate_tld("akhir-").is_err());
         assert!(validate_tld("tanda!").is_err());
+    }
+}
+
+#[cfg(test)]
+mod tes_a1_a2 {
+    use super::*;
+    use std::path::Path;
+
+    fn engine_di(dir: &Path) -> Larasan {
+        crate::testutil::loloskan_penjaga();
+        let layout = Layout::new(dir);
+        layout.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.join("hosts-uji"));
+        state.save(&layout.state_file()).expect("simpan state");
+        Larasan::open(layout).expect("buka engine")
+    }
+
+    const TEMPLATE: &str = ";extension=mysqli\n;extension=pdo_mysql\n;extension=curl\n;extension=mbstring\n;extension=openssl\n;extension=gd\n;extension=zip\n;extension=intl\n;extension=fileinfo\n;extension=exif\n;extension=sockets\n;zend_extension=opcache\nextension_dir = \"ext\"\n";
+
+    /// Menyiapkan folder versi PHP dengan daftar DLL di `ext/`.
+    fn versi_php(engine: &Larasan, versi: &str, dll: &[&str]) {
+        let dir = engine.layout().component_version_dir("php", versi);
+        std::fs::create_dir_all(dir.join("ext")).expect("ext");
+        std::fs::write(dir.join("php-cgi.exe"), "").expect("exe");
+        std::fs::write(dir.join("php.ini-development"), TEMPLATE).expect("template");
+        for nama in dll {
+            std::fs::write(dir.join("ext").join(format!("php_{nama}.dll")), "").expect("dll");
+        }
+    }
+
+    fn semua_dll() -> Vec<&'static str> {
+        vec![
+            "mysqli",
+            "pdo_mysql",
+            "curl",
+            "mbstring",
+            "openssl",
+            "gd",
+            "zip",
+            "fileinfo",
+            "exif",
+            "sockets",
+        ]
+    }
+
+    #[test]
+    fn a1_php_ini_baru_menyalakan_ekstensi_yang_dll_nya_ada() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        versi_php(&engine, "8.3.14", &semua_dll());
+        engine.state_mut().set_active("php", "8.3.14");
+        let ini = engine.php_ini_untuk("8.3.14");
+        let teks = std::fs::read_to_string(&ini).expect("php.ini");
+        for nama in semua_dll() {
+            assert!(
+                teks.lines()
+                    .any(|baris| baris.trim() == format!("extension={nama}")),
+                "extension={nama} harus aktif di php.ini: {teks}"
+            );
+        }
+        // Bentuk barisnya bentuk Windows: tanpa awalan php_ dan tanpa .dll.
+        assert!(!teks.contains("extension=php_"), "{teks}");
+        assert!(!teks.contains(".dll"), "{teks}");
+        // opcache tetap mati: baris aktif akan membuatnya hidup.
+        assert!(
+            !teks
+                .lines()
+                .any(|baris| !baris.trim_start().starts_with(';') && baris.contains("opcache")),
+            "opcache harus tetap mati: {teks}"
+        );
+        let log = std::fs::read_to_string(engine.layout().logs().join("larasan.log")).expect("log");
+        assert!(log.contains("default PHP extensions were enabled"), "{log}");
+    }
+
+    #[test]
+    fn a1_ekstensi_tanpa_dll_tidak_pernah_ditulis() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Hanya mysqli yang DLL-nya ada; sisanya tidak.
+        versi_php(&engine, "8.3.14", &["mysqli"]);
+        engine.state_mut().set_active("php", "8.3.14");
+        let ini = engine.php_ini_untuk("8.3.14");
+        let teks = std::fs::read_to_string(&ini).expect("php.ini");
+        assert!(teks.lines().any(|baris| baris.trim() == "extension=mysqli"));
+        for nama in ["curl", "zip", "gd", "openssl"] {
+            assert!(
+                !teks
+                    .lines()
+                    .any(|baris| baris.trim() == format!("extension={nama}")),
+                "extension={nama} tidak boleh ditulis tanpa DLL: {teks}"
+            );
+        }
+        let log = std::fs::read_to_string(engine.layout().logs().join("larasan.log")).expect("log");
+        assert!(
+            log.contains("PHP extension curl is not in") && log.contains("left off"),
+            "ekstensi yang dilewati harus tercatat di log: {log}"
+        );
+    }
+
+    #[test]
+    fn a1_intl_tanpa_icu_tidak_dinyalakan_dan_dinyalakan_kalau_icu_ada() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let mut dll = semua_dll();
+        dll.push("intl");
+        versi_php(&engine, "8.3.14", &dll);
+        engine.state_mut().set_active("php", "8.3.14");
+        let ini = engine.php_ini_untuk("8.3.14");
+        let teks = std::fs::read_to_string(&ini).expect("php.ini");
+        assert!(
+            !teks.lines().any(|baris| baris.trim() == "extension=intl"),
+            "intl tanpa ICU akan membuat PHP menolak start: {teks}"
+        );
+        let log = std::fs::read_to_string(engine.layout().logs().join("larasan.log")).expect("log");
+        assert!(
+            log.contains("intl was left off because the ICU DLLs"),
+            "{log}"
+        );
+
+        // ICU ada: intl dinyalakan.
+        let dir2 = crate::testutil::tempdir_aman();
+        let mut engine2 = engine_di(dir2.path());
+        versi_php(&engine2, "8.3.14", &dll);
+        let php_dir = engine2.layout().component_version_dir("php", "8.3.14");
+        for nama in ["icudt74.dll", "icuin74.dll", "icuuc74.dll"] {
+            std::fs::write(php_dir.join(nama), "").expect("icu");
+        }
+        engine2.state_mut().set_active("php", "8.3.14");
+        let ini2 = engine2.php_ini_untuk("8.3.14");
+        let teks2 = std::fs::read_to_string(&ini2).expect("php.ini");
+        assert!(
+            teks2.lines().any(|baris| baris.trim() == "extension=intl"),
+            "intl harus hidup kalau ICU ada: {teks2}"
+        );
+    }
+
+    #[test]
+    fn a1_php_ini_lama_tanpa_ekstensi_dinyalakan_sekali_saja() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        versi_php(&engine, "8.3.14", &semua_dll());
+        engine.state_mut().set_active("php", "8.3.14");
+        // php.ini dari versi Larasan sebelumnya: semua ekstensi dikomentari.
+        let ini = engine.layout().etc().join("php.ini");
+        std::fs::create_dir_all(ini.parent().expect("etc")).expect("etc");
+        std::fs::write(&ini, TEMPLATE).expect("ini lama");
+        let path = engine.php_ini_untuk("8.3.14");
+        let teks = std::fs::read_to_string(&path).expect("php.ini");
+        assert!(
+            teks.lines().any(|baris| baris.trim() == "extension=mysqli"),
+            "php.ini lama tanpa ekstensi harus dinyalakan sekali: {teks}"
+        );
+        // Pengguna mematikan semuanya lagi: jangan dinyalakan paksa.
+        let dimatikan: String = teks
+            .lines()
+            .map(|baris| {
+                if baris.trim_start().starts_with("extension=") {
+                    format!(";{}\n", baris.trim())
+                } else {
+                    format!("{baris}\n")
+                }
+            })
+            .collect();
+        std::fs::write(&path, &dimatikan).expect("matikan");
+        let lagi = std::fs::read_to_string(engine.php_ini_untuk("8.3.14")).expect("php.ini");
+        assert!(
+            !lagi.lines().any(|baris| baris.trim() == "extension=mysqli"),
+            "pilihan pengguna tidak boleh ditimpa: {lagi}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a1_pemeriksaan_sesudah_start_membandingkan_php_m() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        versi_php(&engine, "8.3.14", &semua_dll());
+        engine.state_mut().set_active("php", "8.3.14");
+        engine.php_ini_untuk("8.3.14");
+        // Pengganti php.exe: melaporkan hanya mysqli dan curl yang termuat.
+        let exe = engine
+            .layout()
+            .component_version_dir("php", "8.3.14")
+            .join("php.exe");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\necho '[PHP Modules]'\necho mysqli\necho curl\n",
+        )
+        .expect("skrip");
+        let mut perms = std::fs::metadata(&exe).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&exe, perms).expect("chmod");
+
+        let hasil = engine.periksa_ekstensi_php();
+        let cari = |nama: &str| hasil.iter().find(|ext| ext.name == nama).cloned();
+        assert_eq!(cari("mysqli").expect("mysqli").loaded, Some(true));
+        assert_eq!(cari("curl").expect("curl").loaded, Some(true));
+        assert_eq!(
+            cari("zip").expect("zip").loaded,
+            Some(false),
+            "zip tidak dilaporkan php -m"
+        );
+        assert_eq!(cari("gd").expect("gd").loaded, Some(false));
+    }
+
+    /// Bukti untuk laporan: cetak baris extension aktif dan baris DocumentRoot
+    /// yang dihasilkan kode, untuk situs WordPress dan situs Laravel.
+    /// Dijalankan dengan `--nocapture`.
+    #[test]
+    fn a1_a2_bukti_cetak() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        versi_php(&engine, "8.3.14", &semua_dll());
+        let php_dir = engine.layout().component_version_dir("php", "8.3.14");
+        for nama in ["icudt74.dll", "icuin74.dll", "icuuc74.dll"] {
+            std::fs::write(php_dir.join(nama), "").expect("icu");
+        }
+        std::fs::write(php_dir.join("ext").join("php_intl.dll"), "").expect("intl");
+        engine.state_mut().set_active("php", "8.3.14");
+        let ini = engine.php_ini_untuk("8.3.14");
+        let teks = std::fs::read_to_string(&ini).expect("php.ini");
+        let aktif: Vec<&str> = teks
+            .lines()
+            .filter(|baris| baris.trim_start().starts_with("extension="))
+            .collect();
+        println!("BUKTI php.ini ({}): {}", ini.display(), aktif.join(" | "));
+
+        let www = engine.layout().www();
+        let vhosts = engine.layout().vhost_dir();
+        let wordpress = www.join("wordpress");
+        std::fs::create_dir_all(&wordpress).expect("wp");
+        std::fs::write(wordpress.join("index.php"), "<?php").expect("index");
+        let laravel = www.join("laravel-app");
+        std::fs::create_dir_all(laravel.join("public")).expect("public");
+        std::fs::write(laravel.join("public").join("index.php"), "<?php").expect("index");
+        std::fs::write(laravel.join("artisan"), "").expect("artisan");
+        engine.sync_sites().expect("sync");
+        for nama in ["wordpress", "laravel-app"] {
+            let conf =
+                std::fs::read_to_string(vhosts.join(format!("apache-{nama}.conf"))).expect("vhost");
+            let baris: Vec<&str> = conf
+                .lines()
+                .filter(|baris| {
+                    baris.trim_start().starts_with("DocumentRoot")
+                        || baris.trim_start().starts_with("<Directory")
+                })
+                .collect();
+            println!("BUKTI vhost {nama}: {}", baris.join(" | "));
+        }
+    }
+
+    /// Memeriksa bahwa setiap ekstensi bawaan benar-benar punya DLL di arsip
+    /// PHP yang dipakai. Arsipnya diberikan lewat LARASAN_PHP_ARSIP karena
+    /// arsip vendor tidak ikut di repo.
+    #[test]
+    fn a1_setiap_ekstensi_bawaan_ada_di_arsip_php() {
+        let Ok(path) = std::env::var("LARASAN_PHP_ARSIP") else {
+            return;
+        };
+        let file = std::fs::File::open(&path).expect("arsip");
+        let mut zip = zip::ZipArchive::new(file).expect("zip");
+        let mut isi: Vec<String> = Vec::new();
+        for index in 0..zip.len() {
+            if let Ok(item) = zip.by_index(index) {
+                isi.push(item.name().to_ascii_lowercase());
+            }
+        }
+        for nama in EKSTENSI_BAWAAN {
+            let dicari = format!("ext/php_{nama}.dll");
+            assert!(
+                isi.iter().any(|entry| entry.ends_with(&dicari)),
+                "arsip {path} tidak memuat {dicari}"
+            );
+        }
+        println!("BUKTI arsip {path}: 11 ekstensi bawaan ditemukan di ext/");
+    }
+
+    #[test]
+    fn a2_situs_laravel_disajikan_dari_public() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        let root = layout.www().join("app");
+        std::fs::create_dir_all(root.join("public")).expect("public");
+        std::fs::write(root.join("public").join("index.php"), "<?php").expect("index");
+        std::fs::write(root.join("artisan"), "").expect("artisan");
+
+        let mut site = Site::new("app", root.clone());
+        site.docroot = vhost::deteksi_akar_dokumen(&root).map(|rel| root.join(rel));
+        let conf = vhost::apache_vhost(&site, &Settings::default(), &layout);
+        let publik = layout.config_path(&root.join("public"));
+        assert!(
+            conf.contains(&format!("DocumentRoot \"{publik}\"")),
+            "akar dokumen Laravel harus public/: {conf}"
+        );
+        assert!(
+            conf.contains(&format!("<Directory \"{publik}\">")),
+            "blok Directory harus ikut public/: {conf}"
+        );
+
+        let nginx = vhost::nginx_server(&site, &Settings::default(), &layout);
+        assert!(nginx.contains(&format!("root \"{publik}\";")), "{nginx}");
+    }
+
+    #[test]
+    fn a2_situs_biasa_disajikan_dari_akarnya() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        let root = layout.www().join("blog");
+        std::fs::create_dir_all(&root).expect("mk");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        let mut site = Site::new("blog", root.clone());
+        site.docroot = vhost::deteksi_akar_dokumen(&root).map(|rel| root.join(rel));
+        let conf = vhost::apache_vhost(&site, &Settings::default(), &layout);
+        let akar = layout.config_path(&root);
+        assert!(conf.contains(&format!("DocumentRoot \"{akar}\"")), "{conf}");
+    }
+
+    #[test]
+    fn a2_akar_dokumen_bisa_diubah_dan_ditolak_di_luar_folder_situs() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("app");
+        std::fs::create_dir_all(root.join("public")).expect("public");
+        std::fs::write(root.join("public").join("index.php"), "<?php").expect("index");
+        std::fs::create_dir_all(root.join("web")).expect("web");
+        engine.sync_sites().expect("sync");
+
+        // Di luar folder situs ditolak, dan state tidak berubah.
+        let err = engine
+            .set_site_document_root("app", Some("../lain".to_string()))
+            .expect_err("akar dokumen di luar folder situs harus ditolak");
+        assert!(err.to_string().contains("inside the site folder"), "{err}");
+        assert!(
+            engine.state().site_state("app").document_root.is_none(),
+            "nilai yang ditolak tidak boleh tersimpan"
+        );
+
+        engine
+            .set_site_document_root("app", Some("public".to_string()))
+            .expect("akar dokumen public");
+        let conf = std::fs::read_to_string(engine.layout().vhost_dir().join("apache-app.conf"))
+            .expect("vhost");
+        assert!(
+            conf.contains(&format!(
+                "DocumentRoot \"{}\"",
+                engine.layout().config_path(&root.join("public"))
+            )),
+            "{conf}"
+        );
+
+        // Folder akar dokumen dihapus: situs kembali ke akarnya, bukan vhost
+        // yang menunjuk folder kosong.
+        std::fs::remove_dir_all(root.join("public")).expect("hapus");
+        engine.sync_sites().expect("sync ulang");
+        let conf = std::fs::read_to_string(engine.layout().vhost_dir().join("apache-app.conf"))
+            .expect("vhost");
+        assert!(
+            conf.contains(&format!(
+                "DocumentRoot \"{}\"",
+                engine.layout().config_path(&root)
+            )),
+            "akar dokumen yang hilang harus kembali ke folder situs: {conf}"
+        );
     }
 }

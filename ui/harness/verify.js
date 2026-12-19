@@ -1390,6 +1390,26 @@ const openPath = async (doc, labels) => {
     resetItem ? resetItem.querySelector(".label").textContent : "tidak ada item");
   zoomFrame.remove();
 
+  // Banner tidak boleh menggeser isi: ia melayang, bukan mengambil ruang alur.
+  const bsFrame = await frame("");
+  const bsDoc = bsFrame.contentWindow.document;
+  const bsJudul = bsDoc.querySelector(".page-title");
+  const bsDashboard = bsDoc.querySelector(".dashboard");
+  const ySebelum = bsJudul.getBoundingClientRect().top;
+  const tinggiSebelum = bsDashboard.getBoundingClientRect().height;
+  const bsBanner = bsDoc.getElementById("banner");
+  bsBanner.hidden = false;
+  bsDoc.getElementById("banner-text").textContent =
+    "Uji: banner yang muncul tidak boleh menggeser isi halaman.";
+  await wait(80);
+  const ySesudah = bsJudul.getBoundingClientRect().top;
+  const tinggiSesudah = bsDashboard.getBoundingClientRect().height;
+  ok("banner tidak menggeser isi halaman",
+    Math.abs(ySesudah - ySebelum) < 1 && Math.abs(tinggiSesudah - tinggiSebelum) < 1,
+    "judul " + ySebelum + " -> " + ySesudah + ", dashboard " + Math.round(tinggiSebelum) +
+      " -> " + Math.round(tinggiSesudah));
+  bsFrame.remove();
+
   const merekFrame = await frame("nosites=1");
   const merekDoc = merekFrame.contentWindow.document;
   const merekLogo = merekDoc.querySelector(".first-logo");
@@ -1515,8 +1535,8 @@ const openPath = async (doc, labels) => {
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
   const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
-  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tiga kartu",
-    detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,PHP,HTTPS",
+  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan empat kartu",
+    detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,Document root,PHP,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
   // Kalimat kartu PHP harus tetap benar sebelum dan sesudah versi per situs
   // ada: tidak boleh mengklaim versi per situs belum tersedia.

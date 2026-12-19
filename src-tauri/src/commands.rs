@@ -544,6 +544,24 @@ pub async fn stop_profile(
 /// belum aktif selama beberapa PHP-FPM belum bisa berjalan berdampingan,
 /// ditolak dengan pesan yang menyebut versinya.
 #[tauri::command]
+pub async fn set_site_document_root(
+    name: String,
+    root: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::engine::SyncReport, String> {
+    state.with(|core| core.set_site_document_root(&name, root).map_err(error_text))
+}
+
+#[tauri::command]
+pub async fn php_extension_status(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::engine::EkstensiPhp>, String> {
+    // Pemeriksaan dijalankan saat panel dibuka: `php -m` hanya membaca
+    // keadaan, dan hasilnya harus yang sekarang, bukan yang tersimpan.
+    state.with(|core| Ok(core.periksa_ekstensi_php()))
+}
+
+#[tauri::command]
 pub async fn set_site_php(
     name: String,
     version: String,

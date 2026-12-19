@@ -126,6 +126,11 @@ pub struct SiteState {
     /// dibaca sebagai `None`.
     #[serde(default)]
     pub php_version: Option<String>,
+    /// Akar dokumen relatif terhadap folder situs (`public` untuk Laravel).
+    /// `None` berarti folder situs itu sendiri. Berkas state versi lama tidak
+    /// memuat field ini, jadi dibaca sebagai `None`.
+    #[serde(default)]
+    pub document_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -479,6 +484,10 @@ impl State {
     }
 
     /// Menyetel versi PHP satu situs. `None` berarti mengikuti versi aktif.
+    pub fn set_site_document_root(&mut self, name: &str, rel: Option<String>) {
+        let entry = self.sites.entry(name.to_string()).or_default();
+        entry.document_root = rel;
+    }
     pub fn set_site_php(&mut self, name: &str, version: Option<String>) {
         let entry = self.sites.entry(name.to_string()).or_default();
         entry.php_version = version;
@@ -519,6 +528,7 @@ mod tests {
                 tls: false,
                 note: "catatan saya".to_string(),
                 php_version: None,
+                document_root: None,
             },
         );
         let mut json: serde_json::Value =
