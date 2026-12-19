@@ -1586,10 +1586,29 @@ impl Larasan {
         if catatan.is_empty() {
             return catatan;
         }
-        // Konfigurasi ikut port baru, dan state menyimpannya supaya sesi
-        // berikutnya memakai port yang sama.
-        let _ = self.rewrite_configs();
-        let _ = self.save();
+        // Konfigurasi ikut port baru: berkas service lewat rewrite_configs,
+        // vhost situs lewat sync_sites. Vhost tidak ditulis oleh
+        // rewrite_configs, jadi tanpa sync_sites situs TLS tetap menunjuk port
+        // lama dan HTTPS-nya tidak dilayani di port baru.
+        //
+        // Kegagalannya masuk catatan yang sama dengan kalimat "switched to":
+        // janji bahwa port sudah pindah tidak boleh berdiri sendiri saat
+        // berkas yang harus ikut pindah gagal ditulis.
+        if let Err(err) = self.rewrite_configs() {
+            catatan.push(format!(
+                "the service configuration could not be rewritten for the new port: {err}"
+            ));
+        }
+        if let Err(err) = self.sync_sites() {
+            catatan.push(format!(
+                "the vhost files could not be rewritten for the new port, so sites may still point at the old one: {err}"
+            ));
+        }
+        if let Err(err) = self.save() {
+            catatan.push(format!(
+                "the new port could not be saved to the state file, so the next start may use the old one: {err}"
+            ));
+        }
         self.rebuild_specs();
         catatan
     }
@@ -1928,7 +1947,11 @@ impl Larasan {
             }
         }
         if berubah {
-            let _ = self.save();
+            if let Err(err) = self.save() {
+                report.notes.push(format!(
+                    "the list of services that should run was not saved ({err}), so the next start may not bring back the same services"
+                ));
+            }
         }
         self.catat_hasil_php(&report);
         report
@@ -1947,7 +1970,11 @@ impl Larasan {
                 Err(err) => report.failed.push(format!("{id}: {err}")),
             }
         }
-        let _ = self.save();
+        if let Err(err) = self.save() {
+            report.notes.push(format!(
+                "the list of services that should run was not saved ({err}), so the next start may bring back services you stopped"
+            ));
+        }
         report
     }
 
@@ -10318,6 +10345,80 @@ mod tests_baru {
     /// ini, mesin yang 443-nya dipakai program lain tidak bisa menjalankan
     /// Apache sama sekali (httpd.conf selalu Listen 443), dan tombolnya
     /// menjawab "semua port sudah bebas" padahal Start all tepat gagal.
+    /// Setelah port HTTPS dipindah, vhost situs TLS harus memakai port baru.
+    /// Tanpa itu httpd.conf mendengarkan port baru sementara vhost-nya masih
+    /// menunjuk port lama, dan situs HTTPS tidak dilayani di port mana pun.
+    #[test]
+    fn port_https_baru_dipakai_vhost_situs_tls() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let layout = engine.layout().clone();
+        let situs = layout.www().join("blog");
+        std::fs::create_dir_all(&situs).expect("folder situs");
+        std::fs::write(situs.join("index.php"), "<?php").expect("index");
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder sertifikat");
+        let badan = "BwcH".repeat(32);
+        std::fs::write(
+            layout.cert_dir().join("blog.pem"),
+            format!("-----BEGIN CERTIFICATE-----\n{badan}\n-----END CERTIFICATE-----\n"),
+        )
+        .expect("cert");
+        std::fs::write(
+            layout.cert_dir().join("blog-key.pem"),
+            format!("-----BEGIN PRIVATE KEY-----\n{badan}\n-----END PRIVATE KEY-----\n"),
+        )
+        .expect("key");
+        engine.state_mut().set_site_tls("blog", true);
+        engine.sync_sites().expect("sync awal");
+
+        let pemegang = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("https");
+        let https_port = pemegang.local_addr().expect("alamat").port();
+        let http_bebas = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("http");
+        let http_port = http_bebas.local_addr().expect("alamat").port();
+        drop(http_bebas);
+        engine.state_mut().settings.http_port = http_port;
+        engine.state_mut().settings.https_port = https_port;
+
+        let catatan = engine.choose_free_ports().expect("pilih port");
+        let baru = engine.state().settings.https_port;
+        assert_ne!(baru, https_port, "port HTTPS harus dipindah: {catatan:?}");
+
+        let vhost = std::fs::read_to_string(layout.vhost_dir().join("apache-blog.conf"))
+            .expect("vhost situs");
+        assert!(
+            vhost.contains(&format!("<VirtualHost *:{baru}>")),
+            "vhost harus memakai port HTTPS baru {baru}: {vhost}"
+        );
+        assert!(
+            !vhost.contains(&format!("<VirtualHost *:{https_port}>")),
+            "vhost tidak boleh masih menunjuk port lama {https_port}: {vhost}"
+        );
+        drop(pemegang);
+    }
+
+    /// Kegagalan menyimpan daftar service tidak boleh hilang: pengguna diberi
+    /// tahu sekarang, bukan menemukannya saat aplikasi dibuka lagi.
+    #[test]
+    fn stop_all_melaporkan_state_yang_gagal_disimpan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let state_file = engine.layout().state_file();
+        // state.json diganti folder: penulisan berikutnya pasti gagal, di
+        // Windows maupun di Linux.
+        std::fs::remove_file(&state_file).expect("hapus state");
+        std::fs::create_dir(&state_file).expect("folder state");
+        let laporan = engine.stop_all();
+        std::fs::remove_dir(&state_file).expect("bersihkan");
+        assert!(
+            laporan
+                .notes
+                .iter()
+                .any(|baris| baris.contains("was not saved")),
+            "kegagalan simpan harus dilaporkan: {:?}",
+            laporan.notes
+        );
+    }
+
     #[test]
     fn port_https_yang_dipakai_ikut_dipindah() {
         let dir = crate::testutil::tempdir_aman();

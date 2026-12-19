@@ -596,7 +596,7 @@ impl State {
         }
         if let Err(err) = std::fs::rename(&temp, path) {
             let _ = std::fs::remove_file(&temp);
-            return Err(Error::io(path, err));
+            return Err(Error::msg(crate::paths::pesan_galat_tulis(path, &err)));
         }
         Ok(())
     }

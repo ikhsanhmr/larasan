@@ -18,6 +18,47 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Kalau penulisan gagal, berkas lama tidak tersentuh dan berkas sementara
 /// dibersihkan. Galat selalu menunjuk path tujuan, bukan path sementara, supaya
 /// pesan ke pengguna menyebut berkas yang mereka kenal.
+/// Kalimat galat untuk kegagalan menulis berkas, dengan sebab yang bisa
+/// ditindaklanjuti.
+///
+/// Windows 32/33 berarti berkasnya sedang dibuka program lain (antivirus,
+/// editor, klien sinkron). Itu bukan soal izin: menyuruh pengguna memeriksa
+/// izin folder membuatnya mencari masalah di tempat yang salah.
+pub fn pesan_galat_tulis(path: &Path, err: &std::io::Error) -> String {
+    // Windows 32 (sharing violation) dan 33 (lock violation): berkasnya sedang
+    // dibuka program lain, termasuk lewat share jaringan atau klien sinkron.
+    if matches!(err.raw_os_error(), Some(32) | Some(33)) {
+        return format!(
+            "could not write {}: the file is open in another program (an antivirus, an editor, a sync client, or a program reading it over the network). Close that program and try again",
+            path.display()
+        );
+    }
+    match err.kind() {
+        // Windows 112 dan Linux 28 sama-sama sampai di sini.
+        std::io::ErrorKind::StorageFull => format!(
+            "could not write {}: the disk is full. Free some space and try again ({err})",
+            path.display()
+        ),
+        std::io::ErrorKind::PermissionDenied => format!(
+            "could not write {}: the file or its folder is read-only, or this Windows user may not write it. Clear the read-only attribute on the file, check the folder permissions, and run Larasan as Administrator if the file belongs to Windows ({err})",
+            path.display()
+        ),
+        _ => format!("could not write {}: {err}", path.display()),
+    }
+}
+
+/// Kalimat galat saat folder dasar Larasan tidak bisa dibuat.
+///
+/// Folder yang tidak bisa ditulis bukan kesalahan pengguna, tetapi juga tidak
+/// bisa diperbaiki aplikasi: satu-satunya jalan keluar adalah memindahkan
+/// folder Larasan, dan itu harus disebutkan, bukan disimpulkan sendiri.
+pub fn pesan_folder_tidak_bisa_dibuat(dir: &Path, err: &std::io::Error) -> String {
+    format!(
+        "Larasan cannot create the folder {}: {err}. Larasan must live in a folder your user can write to: move the Larasan folder somewhere like Documents, then start Larasan again",
+        dir.display()
+    )
+}
+
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let dir = path
         .parent()
@@ -81,7 +122,7 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         file.write_all(contents).map_err(|e| Error::io(path, e))?;
         file.sync_all().map_err(|e| Error::io(path, e))?;
         drop(file);
-        std::fs::rename(&temp, path).map_err(|e| Error::io(path, e))
+        std::fs::rename(&temp, path).map_err(|e| Error::msg(pesan_galat_tulis(path, &e)))
     })();
     if hasil.is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -1314,7 +1355,8 @@ impl Layout {
             self.cert_dir(),
         ];
         for dir in dirs {
-            std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| Error::msg(pesan_folder_tidak_bisa_dibuat(&dir, &e)))?;
         }
         Ok(())
     }
@@ -2064,5 +2106,36 @@ mod tests {
             pesan.to_lowercase().contains("permission") || pesan.to_lowercase().contains("denied"),
             "pesan harus menyebut sebabnya: {pesan}"
         );
+    }
+
+    #[test]
+    fn galat_berkas_ditahan_program_lain_memberi_jalan_keluar() {
+        let err = std::io::Error::from_raw_os_error(32);
+        let pesan = pesan_galat_tulis(Path::new("C:/larasan/data/state.json"), &err);
+        assert!(pesan.contains("another program"), "{pesan}");
+        assert!(!pesan.contains("os error"), "{pesan}");
+    }
+
+    #[test]
+    fn galat_disk_penuh_menyebut_ruang() {
+        let err = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let pesan = pesan_galat_tulis(Path::new("C:/larasan/data/state.json"), &err);
+        assert!(pesan.contains("disk is full"), "{pesan}");
+    }
+
+    #[test]
+    fn galat_izin_menyebut_read_only_dan_administrator() {
+        let err = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let pesan = pesan_galat_tulis(Path::new("C:/Windows/System32/drivers/etc/hosts"), &err);
+        assert!(pesan.contains("read-only"), "{pesan}");
+        assert!(pesan.contains("Administrator"), "{pesan}");
+    }
+
+    #[test]
+    fn galat_folder_tidak_bisa_dibuat_menyebut_langkahnya() {
+        let err = std::io::Error::from_raw_os_error(5);
+        let pesan =
+            pesan_folder_tidak_bisa_dibuat(Path::new("C:/Program Files/Larasan/data"), &err);
+        assert!(pesan.contains("move the Larasan folder"), "{pesan}");
     }
 }
