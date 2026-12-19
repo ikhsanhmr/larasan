@@ -180,7 +180,33 @@ pub(crate) fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
     };
     let nama = crate::platform::process_name(pid);
     let exe = crate::platform::process_exe(pid);
+    // B-27: kunci ini melindungi FOLDER DATA, bukan satu program. Dua salinan
+    // Larasan dari folder berbeda tetap berbahaya kalau memakai folder data
+    // yang sama, jadi pemegang yang hidup dan jelas Larasan (menurut nama
+    // prosesnya) harus dianggap memegang kunci walau jalur exe-nya berbeda.
+    // Dulu jalur exe yang berbeda membuat kunci dihapus, lalu dua instance
+    // menulis state.json, vhost, dan hosts bersamaan.
+    if let Some(nama) = nama.as_deref() {
+        if nama.to_ascii_lowercase().starts_with("larasan") {
+            return true;
+        }
+    }
     putuskan_pemegang(nama.as_deref(), exe.as_deref(), Some(tercatat))
+}
+
+/// Versi murni dari keputusan pemegang kunci, dipakai uji B-27.
+#[cfg(test)]
+pub(crate) fn pemegang_kunci_dari(
+    nama: Option<&str>,
+    exe_sekarang: Option<&Path>,
+    tercatat: Option<&Path>,
+) -> bool {
+    if let Some(nama) = nama {
+        if nama.to_ascii_lowercase().starts_with("larasan") {
+            return true;
+        }
+    }
+    putuskan_pemegang(nama, exe_sekarang, tercatat)
 }
 
 /// Keputusan "kunci masih dipegang" tanpa membaca apa pun dari sistem, supaya
@@ -377,10 +403,14 @@ mod tests {
         // Inti D-1: nama proses tidak menentukan. PID yang sama dengan jalur
         // exe lain bukan pemegang kunci ini (mis. PID yang sudah dipakai ulang
         // proses lain setelah reboot).
+        // B-27 mengubah keputusan ini dengan sadar: kunci melindungi FOLDER
+        // DATA, jadi salinan Larasan dari folder lain yang memakai folder data
+        // yang sama tetap harus dianggap memegang kunci. Jalur exe yang berbeda
+        // hanya menolak kalau prosesnya bukan Larasan.
         let lain = exe_kita().with_file_name("mylarasan.exe");
         assert!(
-            !pemegang_sah(std::process::id(), Some(&lain)),
-            "jalur exe berbeda harus ditolak"
+            pemegang_sah(std::process::id(), Some(&lain)),
+            "proses Larasan dengan jalur exe lain tetap memegang kunci folder data"
         );
         // Nama proses tidak dipakai sama sekali: yang dibandingkan hanya jalur.
         // Exe yang diganti nama (mylarasan.exe) tetap dikenali sebagai pemegang
@@ -436,6 +466,23 @@ mod tests {
         );
         drop(kunci);
         assert!(!path.exists(), "kunci dihapus saat dilepas");
+    }
+
+    #[test]
+    fn b27_salinan_larasan_dari_folder_lain_tetap_memegang_kunci() {
+        // Nama proses Larasan tetapi jalur exe berbeda: kunci tetap dipegang,
+        // karena yang dilindungi adalah folder data.
+        assert!(pemegang_kunci_dari(
+            Some("larasan.exe"),
+            Some(Path::new("D:\\lain\\larasan.exe")),
+            Some(Path::new("C:\\Larasan\\Larasan.exe"))
+        ));
+        // Proses lain yang bukan Larasan: bukan pemegang.
+        assert!(!pemegang_kunci_dari(
+            Some("explorer.exe"),
+            Some(Path::new("C:\\Windows\\explorer.exe")),
+            Some(Path::new("C:\\Larasan\\Larasan.exe"))
+        ));
     }
 
     #[test]
