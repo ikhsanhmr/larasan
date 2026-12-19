@@ -274,6 +274,32 @@ fn run_setup(app: AppHandle, ids: Vec<String>) {
             progress.downloaded = 0;
             progress.total = None;
         });
+        // Paket yang ikut installer dipasang dari folder aplikasi lebih dulu:
+        // tidak ada yang perlu diunduh, dan pemasangan tetap jalan tanpa
+        // jaringan. Arsip yang tidak ikut installer membuat alurnya kembali ke
+        // unduhan biasa, dan arsip yang rusak dilaporkan apa adanya.
+        let dari_bawaan = app_state.with(|core| {
+            core.pasang_komponen_dari_bawaan(&item.id)
+                .map_err(|err| err.to_string())
+        });
+        match dari_bawaan {
+            Ok(Some(version)) => {
+                setup.update(|progress| {
+                    progress.finished.push(format!("{} {version}", item.id));
+                    progress.stage = "installed".to_string();
+                });
+                continue;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                setup.update(|progress| {
+                    progress.running = false;
+                    progress.error = Some(format!("{}: {err}", item.id));
+                });
+                return;
+            }
+        }
+
         let outcome = app_state.with(|core| {
             core.bootstrap_install(&item, &fetcher)
                 .map(|report| report.version)

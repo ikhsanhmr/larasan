@@ -3866,6 +3866,48 @@ impl Larasan {
         }
     }
 
+    /// Memasang satu komponen dari paket bawaan, kalau arsipnya ikut installer.
+    ///
+    /// `None` berarti tidak ada paket bawaan untuk komponen itu, dan pemanggil
+    /// lanjut ke unduhan biasa. Arsip yang ada tetapi tidak bisa dipasang
+    /// dilaporkan sebagai galat, bukan diganti unduhan diam-diam: pengguna
+    /// berhak tahu paket yang ikut installer ternyata rusak.
+    pub fn pasang_komponen_dari_bawaan(&mut self, id: &str) -> Result<Option<String>> {
+        let manifest = crate::bundled::semua()?;
+        let folder = crate::bundled::folder_bawaan(&self.layout);
+        self.pasang_komponen_bawaan_menurut(&manifest, &folder, id)
+    }
+
+    /// Sama seperti di atas dengan manifest dan folder yang diberikan
+    /// pemanggil. Dipakai uji dengan arsip kecil.
+    pub(crate) fn pasang_komponen_bawaan_menurut(
+        &mut self,
+        manifest: &crate::bundled::Manifest,
+        folder: &std::path::Path,
+        id: &str,
+    ) -> Result<Option<String>> {
+        let Some(entri) = manifest.komponen.iter().find(|entri| entri.id == id) else {
+            return Ok(None);
+        };
+        if !folder.join(&entri.archive).is_file() {
+            return Ok(None);
+        }
+        let satu = crate::bundled::Manifest {
+            catatan: manifest.catatan.clone(),
+            komponen: vec![entri.clone()],
+        };
+        let laporan = self.pasang_bawaan_menurut(&satu, folder);
+        if let Some(galat) = laporan.gagal.first() {
+            return Err(Error::process(format!(
+                "the bundled {id} could not be installed: {galat}"
+            )));
+        }
+        if laporan.terpasang.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(entri.version.clone()))
+    }
+
     /// Sama seperti `pasang_dari_bawaan`, tetapi manifest-nya diberikan
     /// pemanggil. Dipakai uji untuk memakai arsip kecil dengan checksum yang
     /// benar-benar cocok, dan supaya aturan pemasangan bisa diuji tanpa
@@ -6304,6 +6346,102 @@ mod tests {
             php.checksums.get("8.4.29").map(String::as_str),
             Some(sha_php.as_str()),
             "checksum arsip harus tercatat di state"
+        );
+    }
+
+    /// Setup memasang komponen dari paket bawaan kalau arsipnya ikut
+    /// installer, dan hanya memakai unduhan kalau arsipnya tidak ada.
+    ///
+    /// Yang diuji: komponen yang arsipnya ada dipasang tanpa jaringan dan
+    /// dilaporkan versinya; komponen yang arsipnya tidak ada menghasilkan
+    /// `None` supaya pemanggil lanjut ke unduhan; arsip yang rusak dilaporkan
+    /// sebagai galat, bukan dilewati diam-diam.
+    #[test]
+    fn komponen_bawaan_dipasang_dari_folder_aplikasi() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = arsip_bawaan(&vendor);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let terpasang = engine
+            .pasang_komponen_bawaan_menurut(&manifest, &vendor, "php")
+            .expect("komponen bawaan harus terpasang");
+        assert_eq!(
+            terpasang.as_deref(),
+            Some("8.4.29"),
+            "versi yang dilaporkan harus versi entri manifest"
+        );
+        assert!(
+            engine
+                .layout()
+                .component_version_dir("php", "8.4.29")
+                .join("php-cgi.exe")
+                .is_file(),
+            "programnya harus benar-benar terpasang"
+        );
+
+        // Komponen yang arsipnya tidak ikut installer: pemanggil lanjut ke
+        // unduhan, bukan galat.
+        let arsip_postgres = arsip
+            .iter()
+            .find(|(id, _, _, _)| *id == "postgres")
+            .map(|(_, _, nama, _)| nama.clone())
+            .expect("arsip postgres di fixture");
+        std::fs::remove_file(vendor.join(&arsip_postgres)).expect("hapus arsip postgres");
+        let tanpa = engine.pasang_komponen_bawaan_menurut(&manifest, &vendor, "postgres");
+        assert_eq!(
+            tanpa.expect("arsip yang tidak ada bukan galat"),
+            None,
+            "tanpa arsip, hasilnya None supaya unduhan biasa dipakai"
+        );
+        // Komponen yang tidak ada di manifest juga None, bukan galat.
+        assert_eq!(
+            engine
+                .pasang_komponen_bawaan_menurut(&manifest, &vendor, "node")
+                .expect("komponen asing bukan galat"),
+            None
+        );
+    }
+
+    /// Arsip bawaan yang rusak dilaporkan sebagai galat, bukan diganti
+    /// unduhan diam-diam.
+    #[test]
+    fn komponen_bawaan_yang_rusak_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = arsip_bawaan(&vendor);
+        let salah = "0".repeat(64);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| {
+                (
+                    *id,
+                    *versi,
+                    nama.as_str(),
+                    if *id == "php" {
+                        salah.as_str()
+                    } else {
+                        sha.as_str()
+                    },
+                )
+            })
+            .collect();
+        let manifest = manifest_uji(&daftar);
+        let pesan = engine
+            .pasang_komponen_bawaan_menurut(&manifest, &vendor, "php")
+            .expect_err("arsip dengan hash salah harus dilaporkan")
+            .to_string();
+        assert!(
+            pesan.contains("could not be installed"),
+            "pesan harus menyebut paket bawaan yang gagal: {pesan}"
         );
     }
 
