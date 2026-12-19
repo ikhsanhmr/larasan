@@ -149,6 +149,13 @@ jobs:
       - name: Pasang Tauri CLI
         run: cargo install tauri-cli --version 2.13.1 --locked
 
+      # Template NSIS kustom (src-tauri/nsis/installer.nsi) disalin dari bundler
+      # milik tauri-cli yang dipin di atas. Kalau keduanya tidak sepasang,
+      # bundling bisa gagal atau menghasilkan installer tanpa /SD; lebih baik
+      # gagal di sini.
+      - name: Versi tauri-cli dan template NSIS harus sepasang
+        run: node scripts/cek-template-nsis.mjs
+
       - name: Pastikan kunci penandatangan updater tersedia
         shell: pwsh
         env:
