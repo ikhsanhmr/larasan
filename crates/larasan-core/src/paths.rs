@@ -175,7 +175,15 @@ fn kunci_izin(folder: &Path, label: &str, catatan: &mut Vec<String>) {
         if !path.exists() {
             continue;
         }
-        if let Err(err) = crate::secret::restrict_acl(&path) {
+        // Folder memakai izin folder, berkas memakai izin berkas: 0600 pada
+        // folder menghapus izin menelusuri di Unix, sehingga rahasia di
+        // dalamnya tidak bisa dibuka siapa pun termasuk pemiliknya.
+        let batasi = if path.is_dir() {
+            crate::secret::restrict_acl_folder(&path)
+        } else {
+            crate::secret::restrict_acl(&path)
+        };
+        if let Err(err) = batasi {
             catatan.push(format!(
                 "the permissions of {} could not be restricted ({err}); check that only your user can read it",
                 path.display()

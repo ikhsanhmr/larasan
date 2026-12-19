@@ -143,6 +143,26 @@ pub fn restrict_acl(path: &Path) -> Result<()> {
         .map_err(|err| Error::io(path, err))
 }
 
+/// Membatasi izin FOLDER ke pemilik saja.
+///
+/// M-3: folder tidak boleh memakai izin berkas. Di Unix 0600 pada folder
+/// menghapus izin menelusuri, sehingga berkas di dalamnya tidak bisa dibuka
+/// siapa pun, termasuk pemiliknya sendiri. Folder memakai 0700; berkas di
+/// dalamnya tetap 0600.
+#[cfg(unix)]
+pub fn restrict_acl_folder(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .map_err(|err| Error::io(path, err))
+}
+
+/// Di Windows folder dan berkas memakai jalur yang sama: icacls memberi
+/// pemilik kendali penuh tanpa menghilangkan izin menelusuri folder.
+#[cfg(windows)]
+pub fn restrict_acl_folder(path: &Path) -> Result<()> {
+    restrict_acl(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +177,29 @@ mod tests {
         );
         assert!(password.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(password, generate_password().expect("acak kedua"));
+    }
+
+    /// M-3: folder rahasia memakai 0700, bukan 0600. Dengan 0600 berkas di
+    /// dalamnya tidak bisa dibuka siapa pun, termasuk pemiliknya.
+    #[cfg(unix)]
+    #[test]
+    fn folder_rahasia_tetap_bisa_ditelusuri_pemiliknya() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("secrets");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("db.txt"), "rahasia\n").expect("isi");
+        restrict_acl_folder(&folder).expect("izin folder");
+        let mode = std::fs::metadata(&folder)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "folder harus 0700, bukan 0600");
+        // Buktinya: berkas di dalamnya masih bisa dibaca pemiliknya.
+        assert_eq!(
+            std::fs::read_to_string(folder.join("db.txt")).expect("baca"),
+            "rahasia\n"
+        );
     }
 
     #[test]
