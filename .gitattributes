@@ -1,0 +1,18 @@
+# Berkas yang dibaca alat lain dan tidak boleh berakhir baris CRLF.
+#
+# NSIS membaca `$` sebagai awal escape. Berkas hook yang di-checkout dengan
+# CRLF membuat setiap baris berakhir dengan `$` diikuti CR, dan makensis
+# menolaknya sebagai "unterminated string parsing line". Uji
+# hook_nsis_tidak_memakai_baris_baru_di_dalam_string menuntut berkas hook bebas
+# CR, jadi akhir barisnya dijamin LF di semua mesin, termasuk runner Windows.
+*.nsh text eol=lf
+*.nsi text eol=lf
+
+# Skrip yang dijalankan langsung: CRLF merusak baris pertama (#!) dan CR ikut
+# terbaca sebagai bagian perintah.
+*.sh text eol=lf
+*.py text eol=lf
+
+# Skrip PowerShell harus tetap CRLF: Windows PowerShell 5.1 membacanya sebagai
+# satu baris kalau akhir barisnya LF.
+*.ps1 text eol=crlf
