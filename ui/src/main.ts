@@ -2299,6 +2299,100 @@ function renderMigrasiGagal(): void {
   const rincian = document.createElement("p");
   rincian.className = "keadaan-rincian";
   rincian.textContent = pesan;
+  // Dua jalan keluar yang tidak menghilangkan apa pun, di dalam Details dan
+  // bukan sebagai tombol primary. Keduanya menuntut kata kunci.
+  const aksiKecil = document.createElement("div");
+  aksiKecil.className = "keadaan-aksi-kecil";
+
+  const folderLain = document.createElement("button");
+  folderLain.className = "keadaan-salin";
+  folderLain.textContent = "Choose a different data folder";
+  folderLain.addEventListener("click", () => {
+    void (async () => {
+      const isian = await askForm(
+        "Choose a different data folder",
+        [
+          {
+            key: "folder",
+            label: "Absolute folder path that Larasan can write to",
+            hint: "Nothing is copied now. Larasan will move your data there the next time it starts.",
+            placeholder: "D:\\Larasan\\data",
+            validate: (raw) =>
+              /^([A-Za-z]:[\\/]|\\\\|\/)/.test(raw.trim())
+                ? null
+                : "Use an absolute path, for example D:\\Larasan\\data",
+          },
+        ],
+        "Continue",
+      );
+      if (!isian) {
+        return;
+      }
+      const folder = isian.folder.trim();
+      const konfirmasi = await askForm(
+        "Move your data there?",
+        [
+          {
+            key: "confirm",
+            label: `Type move to send your data to ${folder}`,
+            hint: `Larasan will move your data from the old folder to ${folder} the next time it starts. Nothing is copied now.`,
+            validate: (raw) =>
+              raw.trim().toLowerCase() === "move"
+                ? null
+                : "Type move to confirm, or Cancel to keep looking.",
+          },
+        ],
+        "Save this folder",
+      );
+      if (!konfirmasi) {
+        return;
+      }
+      try {
+        const pesan = await call<string>("pilih_folder_data", { folder });
+        banner(pesan, "info");
+        await refresh();
+      } catch (failure) {
+        banner(`That folder was not saved: ${String(failure)}`, "error");
+      }
+    })();
+  });
+
+  const folderLama = document.createElement("button");
+  folderLama.className = "keadaan-salin";
+  folderLama.textContent = "Keep using the old folder for now";
+  folderLama.title = "Nothing is moved; this can be changed later";
+  folderLama.addEventListener("click", () => {
+    void (async () => {
+      const konfirmasi = await askForm(
+        "Keep using the old folder?",
+        [
+          {
+            key: "confirm",
+            label: "Type keep to use the old folder for now",
+            hint: "Your data stays where it is and Larasan uses it as before. Nothing is deleted or moved, and you can move it to a new folder later.",
+            validate: (raw) =>
+              raw.trim().toLowerCase() === "keep"
+                ? null
+                : "Type keep to confirm, or Cancel to keep trying.",
+          },
+        ],
+        "Keep using the old folder",
+      );
+      if (!konfirmasi) {
+        return;
+      }
+      try {
+        const pesan = await call<string>("pakai_folder_lama");
+        banner(pesan, "info");
+        await refresh();
+      } catch (failure) {
+        banner(`That choice was not saved: ${String(failure)}`, "error");
+      }
+    })();
+  });
+
+  aksiKecil.append(folderLain, folderLama);
+
   const salin = document.createElement("button");
   salin.className = "keadaan-salin";
   salin.textContent = "Copy details";
@@ -2308,7 +2402,7 @@ function renderMigrasiGagal(): void {
       () => banner("Details could not be copied.", "error"),
     );
   });
-  details.append(summary, rincian, salin);
+  details.append(summary, rincian, aksiKecil, salin);
 
   box.append(title, jaminan, dicoba, paths, actions, saran, details);
 
@@ -2321,6 +2415,63 @@ function renderMigrasiGagal(): void {
       saran.hidden = false;
     }
   });
+}
+
+// Keadaan 2 katalog: salinan Larasan lain sedang berjalan. Jendela ini tidak
+// membuka engine sama sekali, jadi tidak ada state atau hosts yang disentuh.
+// "Switch to the running copy" tidak ditawarkan karena tidak bisa benar-benar
+// berpindah; primary menjadi Close this window, sesuai katalog.
+function renderKonflikInstance(info: {
+  pid: number;
+  exe: string | null;
+  data: string | null;
+}): void {
+  snapshot = null;
+  stopLogTimer();
+  el("service-list").innerHTML = "";
+  el("site-list").innerHTML = "";
+  const box = el<HTMLDivElement>("dashboard-error");
+  box.innerHTML = "";
+  box.classList.remove("hidden");
+
+  const title = document.createElement("h2");
+  title.className = "keadaan-judul";
+  title.textContent = "Larasan is already running.";
+
+  const siapa = document.createElement("p");
+  siapa.className = "keadaan-ket";
+  siapa.textContent = `Another copy is running from ${info.exe ?? "another folder"} (process ${info.pid}) and is using the data folder below.`;
+
+  const paths = document.createElement("dl");
+  paths.className = "keadaan-paths";
+  const dt = document.createElement("dt");
+  dt.textContent = "Data folder";
+  const dd = document.createElement("dd");
+  dd.textContent = info.data ?? "unknown";
+  paths.append(dt, dd);
+
+  const akibat = document.createElement("p");
+  akibat.className = "keadaan-ket";
+  akibat.textContent =
+    "Two copies would overwrite each other's sites and hosts file, so this window did not start. Nothing has been changed.";
+
+  const actions = document.createElement("div");
+  actions.className = "dash-error-actions keadaan-actions";
+  const tutup = document.createElement("button");
+  tutup.className = "primary";
+  tutup.textContent = "Close this window";
+  tutup.addEventListener("click", () => {
+    tutup.disabled = true;
+    void call("close_window").catch(() => undefined);
+  });
+  actions.append(tutup);
+
+  const catatan = document.createElement("p");
+  catatan.className = "keadaan-saran";
+  catatan.textContent =
+    "If you cannot see the other window, quit it from the taskbar, then open Larasan again.";
+
+  box.append(title, siapa, paths, akibat, actions, catatan);
 }
 
 function renderSites(sites: SiteView[]): void {
@@ -2367,7 +2518,21 @@ function renderSites(sites: SiteView[]): void {
       siteFilter = "";
       const input = el<HTMLInputElement>("site-search");
       input.value = "";
-      renderSites(snapshot?.sites ?? []);
+      // Salinan lain berjalan: jendela ini hanya memberi tahu, tidak menyentuh
+  // apa pun. Diperiksa sebelum snapshot dimuat.
+  void (async () => {
+    try {
+      const konflik = await call<{ pid: number; exe: string | null; data: string | null } | null>(
+        "instance_conflict",
+      );
+      if (konflik) {
+        renderKonflikInstance(konflik);
+      }
+    } catch {
+      // Build lama tanpa perintah ini: tidak ada konflik yang bisa dilaporkan.
+    }
+  })();
+  renderSites(snapshot?.sites ?? []);
     });
     empty.classList.remove("hidden");
     empty.append(note, clear);

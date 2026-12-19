@@ -1360,3 +1360,4 @@ select:focus-visible,
 .migrasi-body { margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--teks-redup, #5B616E); overflow-wrap: anywhere; }
 .migrasi-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .settings-warning-text { margin: 0 0 8px; }
+.keadaan-aksi-kecil { display: flex; gap: var(--sp-3, 6px); flex-wrap: wrap; margin: var(--sp-3, 6px) 0; }

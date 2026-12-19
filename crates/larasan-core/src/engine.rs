@@ -4199,6 +4199,12 @@ impl Larasan {
         if self.layout.data().join("bawaan-disetujui").is_file() {
             return None;
         }
+        // Pengguna memilih memakai folder lama untuk sementara: berkasnya memang
+        // masih di sana, jadi tidak ada yang hilang, dan pemindahan bisa
+        // dilakukan kapan saja.
+        if lama.join("dipakai-sementara").is_file() {
+            return None;
+        }
         let sebab = catatan
             .iter()
             .filter(|baris| baris.contains("could not be moved") || baris.contains("left in"))
@@ -4213,6 +4219,30 @@ impl Larasan {
         Some(format!(
             "Larasan could not move your old data to {}. It is still in {}, so Larasan is running with default settings instead of yours. Cause: {sebab}",
             home.display(),
+            lama.display()
+        ))
+    }
+
+    /// Memakai folder data lama untuk sementara, tanpa memindahkan apa pun.
+    /// Ditandai di folder lama itu sendiri, supaya layar tidak muncul lagi dan
+    /// pemindahan tetap bisa dilakukan nanti.
+    pub fn pakai_folder_lama(&mut self) -> Result<String> {
+        let lama = self.layout.root().join("data");
+        if !lama.is_dir() {
+            return Err(Error::config(format!(
+                "{} does not exist, so there is nothing to keep using",
+                lama.display()
+            )));
+        }
+        let marker = lama.join("dipakai-sementara");
+        crate::paths::write_atomic(
+            &marker,
+            b"Larasan memakai folder data lama untuk sementara. Pemindahan bisa dilakukan kapan saja.
+",
+        )?;
+        self.migrasi_gagal = None;
+        Ok(format!(
+            "Larasan keeps using {} for now. Nothing was moved, and you can move it later.",
             lama.display()
         ))
     }
@@ -9729,6 +9759,40 @@ mod tes_penunjuk_folder {
         let isi = std::fs::read_to_string(&hosts).expect("isi hosts");
         assert!(isi.contains("blog.test"), "{isi}");
         assert!(isi.contains("# >>> larasan ("), "{isi}");
+    }
+
+    #[test]
+    fn pakai_folder_lama_menghilangkan_layar_tanpa_memindah_apa_pun() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("data")).expect("data lama");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state");
+        crate::testutil::loloskan_penjaga();
+        let mut engine = Larasan::open(Layout::with_home(&root, &home, &projects)).expect("buka");
+
+        // Keadaan gagal dibuat seperti audit: state baru hilang, data lama ada.
+        std::fs::remove_file(engine.layout.state_file()).expect("state baru hilang");
+        std::fs::create_dir_all(root.join("data")).expect("data lama lagi");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state lama");
+        assert!(
+            engine.hitung_migrasi_gagal(&[]).is_some(),
+            "prasyarat: layar muncul"
+        );
+
+        let pesan = engine.pakai_folder_lama().expect("pakai folder lama");
+        assert!(pesan.contains("Nothing was moved"), "{pesan}");
+        assert!(engine.migrasi_gagal().is_none(), "layar tidak muncul lagi");
+        assert!(
+            engine.hitung_migrasi_gagal(&[]).is_none(),
+            "pilihan itu bertahan untuk pemanggilan berikutnya"
+        );
+        // Tidak ada yang dipindah atau dihapus.
+        assert!(
+            root.join("data/state.json").is_file(),
+            "data lama tetap di tempatnya"
+        );
     }
 
     #[test]

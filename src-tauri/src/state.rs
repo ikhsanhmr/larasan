@@ -4,6 +4,15 @@ use std::sync::{Arc, Mutex};
 
 use larasan_core::engine::Larasan;
 use larasan_core::Layout;
+use serde::Serialize;
+
+/// Salinan Larasan lain yang sedang berjalan, untuk keadaan 2 katalog.
+#[derive(Debug, Clone, Serialize)]
+pub struct Konflik {
+    pub pid: u32,
+    pub exe: Option<String>,
+    pub data: Option<String>,
+}
 
 /// State aplikasi. Bisa di-clone: isinya `Arc`, jadi perintah yang menjalankan
 /// pekerjaan panjang di thread lain (mis. Composer) bisa memindahkan satu
@@ -17,6 +26,10 @@ pub struct AppState {
     /// Untuk galat seperti ini tombol "mulai dengan pengaturan bawaan" tidak
     /// ditawarkan: berkasnya benar, yang salah adalah versi aplikasinya.
     schema_error: bool,
+    /// Salinan lain memegang kunci instance. Selama ini terisi, semua aksi
+    /// ditolak: jendela ini hanya boleh menampilkan penjelasan dan tombol
+    /// menutup diri.
+    konflik: Arc<Mutex<Option<Konflik>>>,
 }
 
 impl AppState {
@@ -60,6 +73,7 @@ impl AppState {
                     startup_error: Arc::new(Mutex::new(None)),
                     startup_notes: Arc::new(Mutex::new(notes)),
                     schema_error: false,
+                    konflik: Arc::new(Mutex::new(None)),
                 }
             }
             Err(err) => Self {
@@ -67,8 +81,29 @@ impl AppState {
                 startup_error: Arc::new(Mutex::new(Some(err.to_string()))),
                 startup_notes: Arc::new(Mutex::new(Vec::new())),
                 schema_error: err.soal_schema(),
+                konflik: Arc::new(Mutex::new(None)),
             },
         }
+    }
+
+    /// Jendela yang dibuka hanya untuk memberi tahu bahwa salinan Larasan lain
+    /// sedang berjalan. Tidak ada engine yang dibuka, jadi tidak ada state atau
+    /// berkas hosts yang disentuh.
+    pub fn blocked(konflik: Konflik) -> Self {
+        Self {
+            core: Arc::new(Mutex::new(None)),
+            startup_error: Arc::new(Mutex::new(Some(format!(
+                "Larasan is already running (process {}).",
+                konflik.pid
+            )))),
+            startup_notes: Arc::new(Mutex::new(Vec::new())),
+            schema_error: true,
+            konflik: Arc::new(Mutex::new(Some(konflik))),
+        }
+    }
+
+    pub fn konflik(&self) -> Option<Konflik> {
+        self.konflik.lock().ok().and_then(|isi| isi.clone())
     }
 
     /// Apakah pemulihan dengan pengaturan bawaan masuk akal ditawarkan.

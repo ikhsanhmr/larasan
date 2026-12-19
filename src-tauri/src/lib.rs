@@ -17,11 +17,24 @@ pub fn run() -> Result<(), String> {
     // di jendela kedua mematikan service yang sedang dipakai jendela pertama.
     let layout = larasan_core::Layout::discover()
         .map_err(|e| format!("could not find the Larasan folder: {e}"))?;
-    let _instance = match larasan_core::instance::InstanceLock::acquire(layout.lock_file()) {
-        Ok(lock) => lock,
+    // Salinan kedua tidak lagi langsung keluar: jendelanya dibuka dalam mode
+    // terblokir, tanpa engine, supaya pengguna melihat penjelasan (keadaan 2
+    // katalog) dan bisa menutupnya sendiri. Tidak ada state atau berkas hosts
+    // yang disentuh karena AppState::blocked tidak membuka engine.
+    let konflik = match larasan_core::instance::InstanceLock::acquire(layout.lock_file()) {
+        Ok(lock) => {
+            drop(lock);
+            None
+        }
         Err(larasan_core::instance::LockError::AlreadyRunning(pid)) => {
-            report_second_instance(pid);
-            return Ok(());
+            let exe = std::env::current_exe()
+                .ok()
+                .map(|path| path.display().to_string());
+            Some(state::Konflik {
+                pid,
+                exe,
+                data: Some(layout.data().display().to_string()),
+            })
         }
         Err(err) => return Err(err.to_string()),
     };
@@ -43,7 +56,10 @@ pub fn run() -> Result<(), String> {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(AppState::open())
+        .manage(match &konflik {
+            Some(info) => AppState::blocked(info.clone()),
+            None => AppState::open(),
+        })
         .manage(update::UpdateState::default())
         .manage(setup::SetupState::default())
         .setup(|app| {
@@ -186,6 +202,9 @@ pub fn run() -> Result<(), String> {
             commands::pilih_folder_data,
             commands::pilih_folder_proyek,
             commands::setujui_onedrive,
+            commands::pakai_folder_lama,
+            commands::instance_conflict,
+            commands::close_window,
             commands::migrasi_ulang,
             commands::setujui_pengaturan_bawaan,
             commands::set_site_document_root,
@@ -231,52 +250,6 @@ pub fn run() -> Result<(), String> {
     });
 
     Ok(())
-}
-
-/// Memberi tahu pengguna bahwa Larasan sudah berjalan. Aplikasi rilis tidak
-/// punya konsol, jadi pesan ini harus muncul sebagai kotak dialog.
-fn report_second_instance(pid: u32) {
-    let text = format!(
-        "Larasan is already running (process {pid}).\n\nClose that window first. Two windows would overwrite each other's state and could stop the services the other one is using."
-    );
-    #[cfg(windows)]
-    message_box("Larasan is already running", &text);
-    #[cfg(not(windows))]
-    eprintln!("{text}");
-}
-
-#[cfg(windows)]
-fn message_box(title: &str, text: &str) {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn MessageBoxW(
-            hwnd: *mut core::ffi::c_void,
-            text: *const u16,
-            caption: *const u16,
-            flags: u32,
-        ) -> i32;
-    }
-
-    fn wide(value: &str) -> Vec<u16> {
-        std::ffi::OsStr::new(value)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    let text_wide = wide(text);
-    let title_wide = wide(title);
-    // 0x10 = MB_ICONERROR, 0x0 = MB_OK, 0x40000 = MB_TOPMOST.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text_wide.as_ptr(),
-            title_wide.as_ptr(),
-            0x0004_0010,
-        );
-    }
 }
 
 /// Mengecilkan jendela kalau ukurannya melebihi area kerja monitor yang sekarang.

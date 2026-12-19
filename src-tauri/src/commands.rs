@@ -582,6 +582,24 @@ pub async fn setujui_onedrive(state: State<'_, AppState>) -> Result<(), String> 
 }
 
 #[tauri::command]
+pub async fn pakai_folder_lama(state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.pakai_folder_lama().map_err(error_text))
+}
+
+#[tauri::command]
+pub fn instance_conflict(state: State<'_, AppState>) -> Option<crate::state::Konflik> {
+    state.konflik()
+}
+
+#[tauri::command]
+pub fn close_window(app: tauri::AppHandle) -> Result<(), String> {
+    // Jendela salinan kedua hanya untuk memberi tahu; menutupnya bukan
+    // perubahan apa pun pada data.
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn migrasi_ulang(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state.with(|core| Ok(core.migrasi_ulang()))
 }
