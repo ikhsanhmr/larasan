@@ -158,7 +158,19 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan") {
+    if (shoot === "layanan") {
+      // Daftar layanan apa adanya, tanpa membuka detail situs: chip port tiap
+      // layanan (termasuk PostgreSQL) hanya terlihat di sini.
+      const baris = [...document.querySelectorAll("#service-list .svc")]
+        .find((node) => node.textContent.includes("PostgreSQL"));
+      baris?.scrollIntoView({ block: "center" });
+      await wait(400);
+      const keluaran = document.getElementById("out");
+      keluaran.textContent = "[]";
+      keluaran.setAttribute("data-done", "1");
+      return;
+    }
     if (shoot === "preferensi") {
       await openPath(document, ["Tools", "Preferences..."]);
       await wait(600);
