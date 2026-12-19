@@ -788,6 +788,23 @@ impl Larasan {
         format!("{label} is not installed{ekor}")
     }
 
+    /// Galat untuk berkas bawaan komponen yang hilang.
+    ///
+    /// Sebabnya berbeda dan pengguna butuh kalimat yang berbeda: folder versi
+    /// yang tidak ada berarti komponennya belum terpasang, sedangkan folder
+    /// yang ada tanpa berkas bawaannya berarti pemasangannya tidak lengkap dan
+    /// jalan keluarnya Repair, bukan memasang lagi (folder versi yang sudah
+    /// ada ditolak pemasangan).
+    fn berkas_bawaan_hilang(&self, id: &str, label: &str, relative: &str) -> Error {
+        match self.active_dir(id) {
+            Some(dir) => Error::process(format!(
+                "{label} is installed at {}, but {relative} is missing from that folder. Press Repair on {label} in Components.",
+                dir.display()
+            )),
+            None => Error::process(format!("{label} is not installed")),
+        }
+    }
+
     fn component_exe(&self, id: &str, relative: &str) -> Option<PathBuf> {
         let active = self.versi_aktif_disk(id)?;
         let path = self
@@ -2531,9 +2548,10 @@ impl Larasan {
 
     /// Isi httpd.conf yang seharusnya, dibuat di memori.
     fn apache_conf_contents(&self) -> Result<String> {
-        let source = self
-            .component_exe("apache", "conf/httpd.conf")
-            .ok_or_else(|| Error::process("Apache is not installed".to_string()))?;
+        let source = match self.component_exe("apache", "conf/httpd.conf") {
+            Some(path) => path,
+            None => return Err(self.berkas_bawaan_hilang("apache", "Apache", "conf/httpd.conf")),
+        };
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         let server_root = self
             .active_dir("apache")
@@ -2548,9 +2566,10 @@ impl Larasan {
 
     /// Isi nginx.conf yang seharusnya, dibuat di memori.
     fn nginx_conf_contents(&self) -> Result<String> {
-        let source = self
-            .component_exe("nginx", "conf/nginx.conf")
-            .ok_or_else(|| Error::process("Nginx is not installed".to_string()))?;
+        let source = match self.component_exe("nginx", "conf/nginx.conf") {
+            Some(path) => path,
+            None => return Err(self.berkas_bawaan_hilang("nginx", "Nginx", "conf/nginx.conf")),
+        };
         let text = std::fs::read_to_string(&source).map_err(|e| Error::io(&source, e))?;
         Ok(vhost::patch_nginx_conf(
             &text,
@@ -9200,6 +9219,48 @@ mod tests {
             engine.state().profiles.contains_key("Jalan"),
             "profil yang ditolak tidak boleh terhapus"
         );
+    }
+
+    #[test]
+    fn conf_apache_yang_hilang_bukan_berarti_apache_belum_terpasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        // Belum terpasang sama sekali.
+        let pesan = engine
+            .apache_conf_contents()
+            .expect_err("tanpa Apache harus ditolak")
+            .to_string();
+        assert!(pesan.ends_with("Apache is not installed"), "{pesan}");
+
+        // Terpasang, tetapi berkas bawaannya hilang: sebab dan jalan keluarnya
+        // berbeda, jadi kalimatnya juga harus berbeda.
+        let folder = engine.layout().component_version_dir("apache", "2.4.62");
+        std::fs::create_dir_all(&folder).expect("folder versi");
+        std::fs::write(folder.join("httpd.exe"), "").expect("exe");
+        {
+            let entry = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            entry.versions = vec!["2.4.62".to_string()];
+            entry.active = Some("2.4.62".to_string());
+        }
+        let pesan = engine
+            .apache_conf_contents()
+            .expect_err("conf hilang harus ditolak")
+            .to_string();
+        assert!(
+            pesan.contains("is installed at"),
+            "sebabnya pemasangan tidak lengkap, bukan belum terpasang: {pesan}"
+        );
+        assert!(pesan.contains("conf/httpd.conf"), "{pesan}");
+        assert!(
+            pesan.contains("Repair"),
+            "jalan keluarnya harus disebut: {pesan}"
+        );
+        assert!(!pesan.contains("Apache is not installed"), "{pesan}");
     }
 
     #[test]
