@@ -300,7 +300,7 @@ fn perintah_init_mariadb(
         // dan Start all melaporkan sukses padahal MariaDB berhenti. Sekarang
         // sebabnya disebut, jadi laporan Start all memuatnya sebagai kegagalan.
         return Err(Error::process(format!(
-            "MariaDB data directory could not be initialised: no mariadb-install-db.exe, mysql_install_db.exe, mariadbd.exe, or mysqld.exe was found in {}. Install MariaDB again from Components.",
+            "MariaDB data directory could not be initialised: no mariadb-install-db.exe, mysql_install_db.exe, mariadbd.exe, or mysqld.exe was found in {}. Install MariaDB again from Components; Larasan tries again on the next Start all, so the application itself does not need to be reinstalled.",
             base.join("bin").display()
         )));
     };
@@ -8984,6 +8984,13 @@ mod tests {
         assert!(
             pesan.contains(&base.join("bin").display().to_string()),
             "galat harus menyebut folder yang diperiksa: {pesan}"
+        );
+        // Pengguna tidak perlu memasang ulang aplikasi: percobaan berikutnya
+        // terjadi sendiri pada Start all, dan galatnya harus mengatakan itu.
+        assert!(
+            pesan.contains("tries again on the next Start all")
+                && pesan.contains("does not need to be reinstalled"),
+            "galat harus menyebut percobaan ulang tanpa pasang ulang aplikasi: {pesan}"
         );
     }
 
