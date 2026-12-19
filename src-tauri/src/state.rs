@@ -179,7 +179,7 @@ impl AppState {
         snapshot.notes.extend(notes);
         {
             let mut guard = self.core.lock().map_err(|_| {
-                "state aplikasi rusak (mutex poisoned), mulai ulang Larasan".to_string()
+                DefaultsError::pesan("state aplikasi rusak (mutex poisoned), mulai ulang Larasan")
             })?;
             *guard = Some(core);
         }

@@ -947,6 +947,20 @@ function pasangPintasanZoom(): void {
 
 // ---------------------------------------------------------------- panel
 
+/// Panel yang sedang terbuka bisa diminta menyegarkan dirinya.
+///
+/// C23: panel situs dibangun sekali dari snapshot saat dibuka, jadi keadaan di
+/// belakangnya (layanan mati, situs dijeda) tidak pernah terlihat berubah.
+/// Panel mendaftarkan cara membangun ulang dirinya di sini, dan penyegaran
+/// dijalankan saat jendela kembali fokus dan saat status layanan diperbarui.
+let panelSegarkan: (() => void) | null = null;
+
+function segarkanPanelTerbuka(): void {
+  if (!el("panel").classList.contains("hidden")) {
+    panelSegarkan?.();
+  }
+}
+
 function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
   el("panel-title").textContent = title;
   const body = el<HTMLDivElement>("panel-body");
@@ -2823,6 +2837,10 @@ function openSiteDetail(name: string): void {
   if (!site) {
     return;
   }
+  // C23: panel ini dibangun ulang dari snapshot terbaru saat jendela kembali
+  // fokus atau status layanan diperbarui, supaya keadaannya tidak beku pada
+  // saat panel dibuka.
+  panelSegarkan = () => openSiteDetail(name);
   const databases = snapshot?.databases ?? [];
   const access = databases.find((item) => item.engine === "mysql");
   const mysqlRunning = (snapshot?.services ?? []).some((service) => service.id === "mysql" && service.running);
@@ -2874,6 +2892,14 @@ function openSiteDetail(name: string): void {
     main.append(title, address);
     head.append(crumb, main, actions);
     body.appendChild(head);
+
+    // C23: kapan keadaan ini terakhir diperiksa. Panel dibangun ulang saat
+    // jendela kembali fokus dan saat status layanan diperbarui, jadi waktu ini
+    // berubah dan pengguna tahu angkanya bukan dari berjam-jam lalu.
+    const diperiksa = document.createElement("p");
+    diperiksa.className = "site-detail-checked";
+    diperiksa.textContent = `Checked at ${new Date().toLocaleTimeString("en-GB", { hour12: false })}`;
+    body.appendChild(diperiksa);
 
     // Masalah PHP milik situs ini saja: satu baris peringatan, dan tidak ada
     // apa pun kalau situsnya sehat.
@@ -5665,6 +5691,9 @@ function startStatusPolling(): void {
         if (changed) {
           snapshot = { ...snapshot, services: statuses };
           renderServices(statuses);
+          // C23: layanan yang mati di belakang panel yang sedang terbuka harus
+          // terlihat di panel itu, bukan hanya di daftar layanan.
+          segarkanPanelTerbuka();
         }
       } catch {
         // Jendela sedang ditutup atau backend sibuk; coba lagi pada putaran berikut.
@@ -5695,6 +5724,11 @@ async function periksaKonflikInstance(): Promise<boolean> {
     return false;
   }
 }
+
+// C23: jendela kembali fokus = kesempatan menyegarkan panel yang terbuka.
+window.addEventListener("focus", () => {
+  segarkanPanelTerbuka();
+});
 
 window.addEventListener("DOMContentLoaded", () => {
   wire();
