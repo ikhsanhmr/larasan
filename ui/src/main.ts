@@ -60,6 +60,7 @@ type ComponentView = {
   installed: string[];
   active: string | null;
   repair_checksum: string | null;
+  ports?: Record<string, number> | null;
 };
 
 type Settings = {
@@ -3551,13 +3552,21 @@ function handleMenuKey(event: KeyboardEvent): void {
   }
 }
 
+// Versi PHP dengan port FastCGI-nya. Port adalah milik VERSI, bukan milik versi
+// yang sedang aktif, jadi pengguna perlu melihatnya di sebelah versi supaya
+// vhost yang menunjuk 9001 tidak terasa seperti kesalahan.
+function portLabel(component: { ports?: Record<string, number> | null } | undefined, version: string): string {
+  const port = component?.ports?.[version];
+  return port ? `${version} · port ${port}` : version;
+}
+
 function versionSubmenu(componentId: string): MenuNode[] {
   const component = snapshot?.components.find((item) => item.id === componentId);
   if (!component || component.installed.length === 0) {
     return [{ label: "No version installed" }];
   }
   return component.installed.map((version) => ({
-    label: version,
+    label: portLabel(component, version),
     check: version === component.active,
     action: async () => {
       await call("switch_version", { id: componentId, version });
@@ -5512,7 +5521,9 @@ function openComponents(): void {
         head.className = "setup-row-head";
         const name = document.createElement("span");
         name.className = "setup-name";
-        name.textContent = versions.length ? `${template.display} — ${versions.join(", ")}` : template.display;
+        name.textContent = versions.length
+          ? `${template.display} — ${versions.map((versi) => portLabel(view, versi)).join(", ")}`
+          : template.display;
 
         const controls = document.createElement("span");
         controls.className = "setup-actions";

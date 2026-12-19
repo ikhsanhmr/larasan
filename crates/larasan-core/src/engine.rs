@@ -97,6 +97,11 @@ pub struct ComponentView {
     /// menyalin nilai yang sudah ada di dalam aplikasi.
     #[serde(default)]
     pub repair_checksum: Option<String>,
+    /// Port FastCGI tiap versi PHP yang terpasang. Peta ini yang membuat
+    /// pengguna mengerti kenapa vhost situsnya menunjuk 9001: setiap versi
+    /// punya port sendiri yang tetap, bukan port milik versi yang aktif.
+    #[serde(default)]
+    pub ports: std::collections::BTreeMap<String, u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2909,12 +2914,25 @@ impl Larasan {
             let repair_checksum = active
                 .as_deref()
                 .and_then(|versi| self.checksum_perbaikan(&template.id, versi));
+            let ports = if template.id == "php" {
+                installed
+                    .iter()
+                    .filter_map(|versi| {
+                        self.state
+                            .php_fpm_port(versi)
+                            .map(|port| (versi.clone(), port))
+                    })
+                    .collect()
+            } else {
+                std::collections::BTreeMap::new()
+            };
             views.push(ComponentView {
                 id: template.id.clone(),
                 display: template.display.clone(),
                 installed,
                 active,
                 repair_checksum,
+                ports,
             });
         }
         views
@@ -9171,6 +9189,30 @@ mod tes_a1_a2 {
             );
         }
         println!("BUKTI arsip {path}: 11 ekstensi bawaan ditemukan di ext/");
+    }
+
+    #[test]
+    fn k1_port_tiap_versi_php_terlihat_di_daftar_komponen() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for versi in ["8.2.20", "8.3.14", "8.4.29"] {
+            let folder = engine.layout().component_version_dir("php", versi);
+            std::fs::create_dir_all(&folder).expect("folder versi");
+            std::fs::write(folder.join("php-cgi.exe"), "").expect("exe");
+        }
+        engine.state_mut().set_active("php", "8.3.14");
+        engine.rebuild_specs();
+
+        let php = engine
+            .components()
+            .into_iter()
+            .find(|item| item.id == "php")
+            .expect("komponen php");
+        assert_eq!(php.ports.len(), 3, "tiap versi terpasang harus punya port");
+        let mut port: Vec<u16> = php.ports.values().copied().collect();
+        port.sort_unstable();
+        port.dedup();
+        assert_eq!(port.len(), 3, "tidak boleh ada dua versi berbagi port");
     }
 
     #[test]
