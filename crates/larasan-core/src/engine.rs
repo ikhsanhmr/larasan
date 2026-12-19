@@ -338,6 +338,13 @@ impl Larasan {
         // dibuka. State lama yang belum menyimpan niat tidak dianggap mati:
         // keadaan sebenarnya dibaca dari registry lalu disimpan.
         engine.rekonsiliasi_autostart();
+        // Cadangan vhost versi lama ada di folder vhost, yang ikut terhapus saat
+        // pencopotan dan pemasangan ulang. Sekali jalan dipindahkan ke folder
+        // data, dan berkas lama hanya dihapus kalau salinannya terbukti sama.
+        for catatan in crate::vhost::migrasi_cadangan(&engine.layout) {
+            crate::cleanup::catat(&engine.layout, &catatan);
+            engine.state.load_notes.push(catatan);
+        }
         Ok(engine)
     }
 
