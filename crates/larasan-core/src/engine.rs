@@ -9382,15 +9382,25 @@ mod tests_baru {
         std::fs::create_dir_all(&longgar).expect("folder");
         crate::testutil::sempitkan_acl(&longgar);
         let layout = Layout::new(&longgar);
+        // Folder harus lengkap sebelum penjaga diperiksa: tanpa ini penjaga
+        // berhenti lebih dulu karena folder yang belum ada tidak bisa
+        // diresolusi, dan yang diuji jadi bukan penolakan hak akses.
+        layout.ensure().expect("layout");
         let mut catatan = Vec::new();
         let hasil = periksa_folder_aman_dengan(&layout, &mut catatan, true, false);
+        let pesan = match hasil {
+            Ok(()) => {
+                panic!("folder yang induknya bisa ditulis pengguna lain harus ditolak penjaga")
+            }
+            Err(err) => err.to_string(),
+        };
         assert!(
-            hasil.is_err(),
-            "folder yang induknya bisa ditulis pengguna lain harus ditolak penjaga"
+            pesan.to_lowercase().contains("write"),
+            "penolakan harus menyebut hak tulis pengguna lain, bukan galat lain: {pesan}"
         );
         assert!(
             !catatan.is_empty(),
-            "penolakan harus menjelaskan sebabnya: {hasil:?}"
+            "penolakan harus menjelaskan sebabnya: {pesan}"
         );
     }
 
