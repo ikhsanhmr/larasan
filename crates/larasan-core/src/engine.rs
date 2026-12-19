@@ -121,6 +121,9 @@ pub struct Snapshot {
     /// Peringatan tetap: folder proyek masih di dalam folder pemasangan, jadi
     /// hilang kalau aplikasi dicopot. `None` berarti lokasinya aman.
     pub peringatan_lokasi: Option<String>,
+    /// Kegagalan migrasi data lama: lokasi, sebab, dan tombol coba lagi.
+    #[serde(default)]
+    pub migrasi_gagal: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -226,6 +229,11 @@ pub struct Larasan {
     /// Hasil `php -m` terakhir, diisi sesudah PHP dinyalakan. Hanya di memori:
     /// kenyataannya dibaca ulang setiap kali PHP start.
     ekstensi_php: Vec<EkstensiPhp>,
+    /// Kegagalan migrasi folder lama ke lokasi pengguna. Selama ini terisi,
+    /// aplikasi sedang memakai pengaturan bawaan padahal data lama ada, jadi
+    /// UI harus menampilkan layar dengan lokasi lama, sebabnya, dan tombol
+    /// coba lagi. Tidak boleh hanya jadi catatan.
+    migrasi_gagal: Option<String>,
 }
 
 impl Larasan {
@@ -264,6 +272,7 @@ impl Larasan {
             elevated,
             php_gagal: std::collections::BTreeMap::new(),
             ekstensi_php: Vec::new(),
+            migrasi_gagal: None,
         };
         // Crash di antara dua rename penukaran meninggalkan folder versi di
         // `.lama-*` tanpa folder versi. Dipulihkan saat aplikasi dibuka, jadi
@@ -272,10 +281,11 @@ impl Larasan {
         if let Some(pesan) = engine.pulihkan_cadangan_versi() {
             engine.state.load_notes.push(pesan);
         }
-        for catatan in migrasi {
-            crate::cleanup::catat(&engine.layout, &catatan);
-            engine.state.load_notes.push(catatan);
+        for catatan in &migrasi {
+            crate::cleanup::catat(&engine.layout, catatan);
+            engine.state.load_notes.push(catatan.clone());
         }
+        engine.migrasi_gagal = engine.hitung_migrasi_gagal(&migrasi);
         if let Some(pesan) = engine.catatan_situs_setengah_jadi() {
             engine.state.load_notes.push(pesan);
         }
@@ -4135,7 +4145,73 @@ impl Larasan {
             databases: vec![dbinit::access(&self.layout, self.state.settings.mysql_port)],
             www_path: self.layout.www(),
             peringatan_lokasi: self.peringatan_lokasi(),
+            migrasi_gagal: self.migrasi_gagal.clone(),
         }
+    }
+
+    /// Apakah data lama masih di folder aplikasi padahal data baru tidak ada.
+    /// Kalau ya, aplikasi sedang berjalan dengan pengaturan bawaan dan
+    /// pengguna harus tahu, bukan dibiarkan menebak.
+    fn hitung_migrasi_gagal(&self, catatan: &[String]) -> Option<String> {
+        let home = self.layout.home()?;
+        let lama = self.layout.root().join("data");
+        if !lama.is_dir() {
+            return None;
+        }
+        if self.layout.state_file().is_file() {
+            return None;
+        }
+        // Pengguna sudah memilih sadar untuk memakai pengaturan bawaan.
+        if self.layout.data().join("bawaan-disetujui").is_file() {
+            return None;
+        }
+        let sebab = catatan
+            .iter()
+            .filter(|baris| baris.contains("could not be moved") || baris.contains("left in"))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sebab = if sebab.is_empty() {
+            "the old data folder is still in the program folder and could not be moved".to_string()
+        } else {
+            sebab
+        };
+        Some(format!(
+            "Larasan could not move your old data to {}. It is still in {}, so Larasan is running with default settings instead of yours. Cause: {sebab}",
+            home.display(),
+            lama.display()
+        ))
+    }
+
+    /// Mencoba migrasi sekali lagi, dipanggil dari tombol Try again.
+    pub fn migrasi_ulang(&mut self) -> Vec<String> {
+        let catatan = self.layout.migrasi_sekali();
+        for baris in &catatan {
+            crate::cleanup::catat(&self.layout, baris);
+        }
+        self.migrasi_gagal = self.hitung_migrasi_gagal(&catatan);
+        catatan
+    }
+
+    /// Pengguna memilih sadar memakai pengaturan bawaan. Data lama tetap ada di
+    /// lokasi yang disebut layar, dan pilihan ini dicatat supaya layar tidak
+    /// muncul lagi setiap aplikasi dibuka.
+    pub fn setujui_pengaturan_bawaan(&mut self) -> Result<()> {
+        let path = self.layout.data().join("bawaan-disetujui");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+        }
+        crate::paths::write_atomic(
+            &path,
+            b"Larasan memakai pengaturan bawaan; data lama tidak dipakai.
+",
+        )?;
+        self.migrasi_gagal = None;
+        Ok(())
+    }
+
+    pub fn migrasi_gagal(&self) -> Option<&str> {
+        self.migrasi_gagal.as_deref()
     }
 
     /// Peringatan yang harus tampil TERUS, bukan sekali di banner: proyek yang
@@ -9344,6 +9420,58 @@ mod tes_a1_a2 {
                 engine.layout().config_path(&root)
             )),
             "akar dokumen yang hilang harus kembali ke folder situs: {conf}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tes_migrasi_layar {
+    use super::*;
+
+    #[test]
+    fn migrasi_gagal_tampil_dan_bisa_disahkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("data")).expect("data lama");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state");
+
+        crate::testutil::loloskan_penjaga();
+        let layout = Layout::with_home(&root, &home, &projects);
+        let mut engine = Larasan::open(layout).expect("buka engine");
+        // Migrasi berhasil: layar tidak muncul.
+        assert!(engine.migrasi_gagal().is_none(), "migrasi berhasil");
+
+        // Keadaan gagal: state lama masih di folder aplikasi, state baru tidak
+        // ada (mis. salinan state.json gagal). Layar harus muncul.
+        std::fs::create_dir_all(root.join("data")).expect("data lama lagi");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state lama");
+        std::fs::remove_file(engine.layout.state_file()).expect("state baru hilang");
+        let pesan = engine
+            .hitung_migrasi_gagal(&[])
+            .expect("kegagalan migrasi harus terlihat, bukan hanya catatan");
+        assert!(
+            pesan.contains(&root.join("data").display().to_string()),
+            "lokasi data lama harus disebut: {pesan}"
+        );
+        assert!(pesan.contains("default settings"), "{pesan}");
+
+        engine.migrasi_gagal = Some(pesan);
+        engine
+            .setujui_pengaturan_bawaan()
+            .expect("sahkan pengaturan bawaan");
+        assert!(
+            engine.migrasi_gagal().is_none(),
+            "setelah disahkan layar tidak muncul lagi"
+        );
+        assert!(
+            engine.layout.data().join("bawaan-disetujui").is_file(),
+            "pilihan pengguna harus tercatat"
+        );
+        assert!(
+            engine.hitung_migrasi_gagal(&[]).is_none(),
+            "pilihan yang sudah disahkan tidak boleh ditanyakan lagi"
         );
     }
 }

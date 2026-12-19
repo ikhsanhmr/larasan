@@ -544,6 +544,16 @@ pub async fn stop_profile(
 /// belum aktif selama beberapa PHP-FPM belum bisa berjalan berdampingan,
 /// ditolak dengan pesan yang menyebut versinya.
 #[tauri::command]
+pub async fn migrasi_ulang(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    state.with(|core| Ok(core.migrasi_ulang()))
+}
+
+#[tauri::command]
+pub async fn setujui_pengaturan_bawaan(state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.setujui_pengaturan_bawaan().map_err(error_text))
+}
+
+#[tauri::command]
 pub async fn set_site_document_root(
     name: String,
     root: Option<String>,

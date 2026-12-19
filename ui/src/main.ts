@@ -90,6 +90,7 @@ type Snapshot = {
   databases?: DatabaseAccess[];
   www_path?: string;
   peringatan_lokasi?: string | null;
+  migrasi_gagal?: string | null;
 };
 
 // Keterangan sambungan database awal yang dibuat engine setelah service
@@ -2059,12 +2060,109 @@ function renderFirstRun(container: HTMLElement): void {
   container.appendChild(box);
 }
 
+// Layar kegagalan migrasi: lokasi data lama, sebabnya, dan tiga jalan keluar.
+// Tidak bisa ditutup tanpa keputusan, dan memakai pengaturan bawaan adalah
+// pilihan sadar yang menyebut akibatnya.
+function renderMigrasiGagal(target: HTMLElement, pesan: string): void {
+  target.innerHTML = "";
+  const box = document.createElement("div");
+  box.className = "migrasi-panel";
+  box.setAttribute("role", "alertdialog");
+  box.setAttribute("aria-label", "Old settings could not be moved");
+  const title = document.createElement("h2");
+  title.className = "migrasi-title";
+  title.textContent = "Your old settings could not be moved";
+  const body = document.createElement("p");
+  body.className = "migrasi-body";
+  body.textContent = pesan;
+  const actions = document.createElement("div");
+  actions.className = "migrasi-actions";
+
+  const coba = document.createElement("button");
+  coba.className = "link-btn panel-btn";
+  coba.textContent = "Try again";
+  coba.addEventListener("click", () => {
+    coba.disabled = true;
+    void (async () => {
+      try {
+        const catatan = await call<string[]>("migrasi_ulang");
+        banner(catatan.join(" ") || "Migration ran again.", "info");
+        await refresh();
+      } catch (failure) {
+        banner(`Migration could not run: ${String(failure)}`, "error");
+      } finally {
+        coba.disabled = false;
+      }
+    })();
+  });
+
+  const log = document.createElement("button");
+  log.className = "link-btn panel-btn";
+  log.textContent = "Open log";
+  log.addEventListener("click", () => {
+    void call("open_path", { kind: "logs" }).catch(() => undefined);
+  });
+
+  const bawaan = document.createElement("button");
+  bawaan.className = "link-btn panel-btn";
+  bawaan.textContent = "Use default settings instead";
+  bawaan.title = "Your old data stays where it is and will not be used";
+  bawaan.addEventListener("click", () => {
+    bawaan.disabled = true;
+    void (async () => {
+      const konfirmasi = await askForm(
+        "Use default settings?",
+        [
+          {
+            key: "confirm",
+            label: "Type default to continue with default settings",
+            hint: "Your old data stays in the folder named above. Larasan will not use it, and your sites and databases stay as they are there. You can still move it yourself and start again.",
+            validate: (raw) =>
+              raw.trim().toLowerCase() === "default"
+                ? null
+                : "Type default to confirm, or Cancel to keep trying.",
+          },
+        ],
+        "Use default settings",
+      );
+      if (!konfirmasi) {
+        bawaan.disabled = false;
+        return;
+      }
+      try {
+        await call("setujui_pengaturan_bawaan");
+        banner("Larasan now runs with default settings. Your old data is untouched.", "info");
+        await refresh();
+      } catch (failure) {
+        banner(`Could not save that choice: ${String(failure)}`, "error");
+        bawaan.disabled = false;
+      }
+    })();
+  });
+
+  actions.append(coba, log, bawaan);
+  box.append(title, body, actions);
+  target.appendChild(box);
+}
+
 function renderSites(sites: SiteView[]): void {
   const list = el<HTMLDivElement>("site-list");
   const empty = el<HTMLDivElement>("sites-empty");
   const head = el<HTMLDivElement>("site-head");
   list.innerHTML = "";
   empty.innerHTML = "";
+
+  // Migrasi data lama yang gagal: daftar situs TIDAK boleh bisa dipakai,
+  // karena daftar kosong membuat pengguna mengira situsnya hilang. Panel ini
+  // menutupinya sampai pengguna memilih salah satu jalan keluar.
+  if (snapshot?.migrasi_gagal) {
+    list.classList.add("hidden");
+    head.classList.add("hidden");
+    empty.classList.remove("hidden");
+    renderMigrasiGagal(empty, snapshot.migrasi_gagal);
+    updateSummary();
+    return;
+  }
 
   if (sites.length === 0) {
     list.classList.add("hidden");
