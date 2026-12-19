@@ -98,6 +98,16 @@ fn alamat_dalam(host: &str) -> bool {
 pub trait Fetcher {
     fn fetch(&self, url: &str, dest: &Path) -> Result<()>;
     fn fetch_text(&self, url: &str) -> Result<String>;
+
+    /// Mengunduh ke `dest`, melanjutkan berkas yang sudah ada di sana kalau
+    /// pengunduhnya bisa.
+    ///
+    /// Bawaannya mengunduh ulang dari nol, karena pengunduh yang tidak tahu
+    /// cara melanjutkan lebih baik mengulang daripada menyambung berkas
+    /// setengah dengan cara yang salah. `CurlFetcher` memakai `-C -`.
+    fn fetch_resume(&self, url: &str, dest: &Path) -> Result<()> {
+        self.fetch(url, dest)
+    }
 }
 
 /// Pengunduh berbasis `curl` sistem.
@@ -125,28 +135,28 @@ impl CurlFetcher {
     }
 }
 
-impl Fetcher for CurlFetcher {
-    fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
-        periksa_url(url)?;
+impl CurlFetcher {
+    /// Satu pemanggilan curl. `lanjut` menambahkan `-C -`, yang menyambung ke
+    /// berkas tujuan kalau sudah ada isinya.
+    fn unduh(&self, url: &str, dest: &Path, lanjut: bool) -> Result<()> {
         let mut command = Command::new(&self.program);
-        command
-            .args([
-                "-fsSL",
-                "--retry",
-                "2",
-                "--connect-timeout",
-                "20",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--max-redirs",
-                "5",
-                "-o",
-            ])
-            .arg(dest)
-            .arg(url)
-            .stdin(Stdio::null());
+        command.args([
+            "-fsSL",
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "20",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+        ]);
+        if lanjut {
+            command.arg("-C").arg("-");
+        }
+        command.arg("-o").arg(dest).arg(url).stdin(Stdio::null());
         platform::hide_console(&mut command);
         let output = command
             .output()
@@ -160,6 +170,44 @@ impl Fetcher for CurlFetcher {
             )));
         }
         Ok(())
+    }
+}
+
+/// Apakah kegagalan curl berarti servernya tidak bisa melanjutkan unduhan.
+///
+/// curl keluar dengan kode 33 kalau permintaan rentang ditolak. Kegagalan
+/// jaringan biasa (kode 18, 28, 56) bukan ini: sisa unduhannya harus
+/// dipertahankan supaya percobaan berikutnya melanjutkan, bukan mulai dari nol.
+fn range_tidak_didukung(pesan: &str) -> bool {
+    pesan.contains("exit status: 33") || pesan.contains("exit code: 33")
+}
+
+impl Fetcher for CurlFetcher {
+    fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+        periksa_url(url)?;
+        self.unduh(url, dest, false)
+    }
+
+    /// Melanjutkan unduhan yang terputus.
+    ///
+    /// Ini yang membuat jaringan yang putus di tengah tidak memaksa pengguna
+    /// mengunduh 35 MB dari awal. Kalau servernya menolak melanjutkan, sisa
+    /// berkas dibuang dan arsip diambil dari awal; kalau jaringannya yang
+    /// putus, sisa berkas dibiarkan dan percobaan berikutnya menyambung lagi.
+    fn fetch_resume(&self, url: &str, dest: &Path) -> Result<()> {
+        periksa_url(url)?;
+        let ada_sisa = dest.metadata().map(|meta| meta.len() > 0).unwrap_or(false);
+        if !ada_sisa {
+            return self.unduh(url, dest, false);
+        }
+        match self.unduh(url, dest, true) {
+            Ok(()) => Ok(()),
+            Err(err) if range_tidak_didukung(&err.to_string()) => {
+                let _ = std::fs::remove_file(dest);
+                self.unduh(url, dest, false)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn fetch_text(&self, url: &str) -> Result<String> {
@@ -416,6 +464,7 @@ fn tree_stats(dir: &Path) -> Result<(usize, u64)> {
 ///
 /// Fase ini yang memakan waktu (jaringan), jadi bisa dijalankan tanpa memegang
 /// kunci state aplikasi.
+#[derive(Debug)]
 pub struct Prepared {
     pub path: PathBuf,
     pub file_name: String,
@@ -502,19 +551,97 @@ pub fn prepare_component(
     };
 
     layout.ensure()?;
-    let download_path = layout.tmp().join(format!(
-        "{}-{}-{}",
-        component.id, component.version, file_name
-    ));
 
-    let url = ambil_arsip(component, &download_path, fetcher)?;
-    checksum::verify_file(&download_path, &expected)?;
+    // Paket yang sudah pernah diunduh dipakai lagi tanpa menyentuh jaringan.
+    // Arsipnya disimpan di folder DATA aplikasi, bukan di folder program:
+    // pembaruan aplikasi mengganti folder program, dan pengguna tidak boleh
+    // mengunduh ulang 35 MB karena itu.
+    let cache = cache_arsip(layout, &file_name);
+    if cache.is_file() {
+        if checksum::verify_file(&cache, &expected).is_ok() {
+            return Ok(Prepared {
+                path: cache,
+                file_name,
+                checksum: expected,
+                url: component.url.clone(),
+            });
+        }
+        // Berkas di cache yang rusak tidak dipakai dan tidak "dilanjutkan":
+        // menyambung ke berkas yang salah hanya menghasilkan hash yang salah.
+        let _ = std::fs::remove_file(&cache);
+    }
+
+    let sisa = berkas_sisa(&cache);
+    if let Some(induk) = cache.parent() {
+        std::fs::create_dir_all(induk).map_err(|e| Error::io(induk, e))?;
+    }
+    let url = ambil_arsip_ulang(component, &sisa, fetcher)?;
+    if let Err(err) = checksum::verify_file(&sisa, &expected) {
+        // Berkas yang hash-nya tidak cocok dibuang supaya percobaan berikutnya
+        // tidak menyambung ke berkas yang salah.
+        let _ = std::fs::remove_file(&sisa);
+        return Err(err);
+    }
+    std::fs::rename(&sisa, &cache).map_err(|e| Error::io(&cache, e))?;
     Ok(Prepared {
-        path: download_path,
+        path: cache,
         file_name,
         checksum: expected,
         url,
     })
+}
+
+/// Folder arsip yang sudah diunduh, di dalam folder data aplikasi.
+///
+/// Isinya dipakai ulang oleh pemasangan berikutnya, dan tidak dihapus saat
+/// komponen dipasang atau saat aplikasi diperbarui.
+pub fn cache_arsip(layout: &Layout, file_name: &str) -> PathBuf {
+    layout.data().join("unduhan").join(file_name)
+}
+
+/// Berkas sementara untuk unduhan yang belum selesai.
+///
+/// Namanya sengaja tetap sama untuk arsip yang sama: itulah yang membuat
+/// unduhan yang terputus bisa dilanjutkan pada percobaan berikutnya.
+pub fn berkas_sisa(cache: &Path) -> PathBuf {
+    let mut nama = cache.file_name().unwrap_or_default().to_os_string();
+    nama.push(".part");
+    cache.with_file_name(nama)
+}
+
+/// Mengunduh arsip ke `dest`, melanjutkan sisa unduhan kalau ada, dan
+/// mencoba URL cadangan vendor kalau URL katalog gagal.
+///
+/// Pesan galatnya menyebut berapa byte yang sudah tersimpan, karena itulah
+/// yang dilanjutkan pada percobaan berikutnya - bukan diunduh dari nol.
+fn ambil_arsip_ulang(component: &Component, dest: &Path, fetcher: &dyn Fetcher) -> Result<String> {
+    let sisa = dest.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let hasil = match fetcher.fetch_resume(&component.url, dest) {
+        Ok(()) => Ok(component.url.clone()),
+        Err(pertama) => match url_cadangan(&component.url) {
+            Some(cadangan) => match fetcher.fetch_resume(&cadangan, dest) {
+                Ok(()) => Ok(cadangan),
+                Err(kedua) => Err(Error::Download(format!(
+                    "{pertama}; the archive was also tried from {cadangan}: {kedua}"
+                ))),
+            },
+            None => Err(pertama),
+        },
+    };
+    match hasil {
+        Ok(url) => Ok(url),
+        Err(err) => {
+            let tersimpan = dest.metadata().map(|meta| meta.len()).unwrap_or(0);
+            if tersimpan > 0 {
+                Err(Error::Download(format!(
+                    "{err}. {tersimpan} bytes are saved at {} (the download had {sisa} before this attempt), so the next attempt continues from there instead of starting over",
+                    dest.display()
+                )))
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 /// Fase pasang: ekstrak berkas yang sudah diunduh dan pindahkan ke folder
@@ -613,10 +740,14 @@ pub fn install_ke(
         })
     })();
 
-    // Folder ekstrak dan arsip unduhan selalu dibersihkan, termasuk saat
-    // ekstraksi atau pemasangan gagal di tengah.
+    // Folder ekstrak selalu dibersihkan, termasuk saat ekstraksi atau
+    // pemasangan gagal di tengah. Arsipnya hanya dibuang kalau ia berkas
+    // sementara di `tmp/`; arsip di folder data disimpan supaya pemasangan
+    // berikutnya tidak mengunduh ulang.
     let _ = std::fs::remove_dir_all(&staging);
-    let _ = std::fs::remove_file(&download_path);
+    if download_path.starts_with(layout.tmp()) {
+        let _ = std::fs::remove_file(&download_path);
+    }
     hasil
 }
 
@@ -823,6 +954,199 @@ mod tests {
             strip_prefix: prefix.map(str::to_string),
             homepage: "https://example.invalid".to_string(),
         }
+    }
+
+    /// Pengunduh yang menolak dipanggil: dipakai membuktikan arsip di cache
+    /// benar-benar dipakai tanpa menyentuh jaringan.
+    struct TanpaJaringan {
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Fetcher for TanpaJaringan {
+        fn fetch(&self, url: &str, _dest: &Path) -> Result<()> {
+            self.calls.borrow_mut().push(url.to_string());
+            Err(Error::Download(format!("{url} tidak boleh diunduh")))
+        }
+        fn fetch_text(&self, url: &str) -> Result<String> {
+            self.calls.borrow_mut().push(url.to_string());
+            Err(Error::Download(format!("{url} tidak boleh diunduh")))
+        }
+    }
+
+    /// Pengunduh yang menyambung ke berkas yang sudah ada, seperti curl -C -.
+    struct Sambung {
+        payload: Vec<u8>,
+        calls: std::cell::RefCell<Vec<String>>,
+        /// Panjang berkas tujuan saat fetch_resume dipanggil.
+        dilihat: std::cell::RefCell<Vec<u64>>,
+    }
+
+    impl Sambung {
+        fn new(payload: Vec<u8>) -> Self {
+            Self {
+                payload,
+                calls: std::cell::RefCell::new(Vec::new()),
+                dilihat: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Fetcher for Sambung {
+        fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+            self.calls.borrow_mut().push(url.to_string());
+            std::fs::write(dest, &self.payload).map_err(|e| Error::io(dest, e))
+        }
+        fn fetch_text(&self, _url: &str) -> Result<String> {
+            Ok(String::new())
+        }
+        fn fetch_resume(&self, url: &str, dest: &Path) -> Result<()> {
+            self.calls.borrow_mut().push(url.to_string());
+            let sudah = std::fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0);
+            self.dilihat.borrow_mut().push(sudah);
+            let sisa = if (sudah as usize) <= self.payload.len() {
+                &self.payload[sudah as usize..]
+            } else {
+                &[][..]
+            };
+            let mut berkas = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dest)
+                .map_err(|e| Error::io(dest, e))?;
+            berkas.write_all(sisa).map_err(|e| Error::io(dest, e))
+        }
+    }
+
+    fn layout_uji(dir: &Path) -> Layout {
+        let layout = Layout::new(dir);
+        layout.ensure().expect("layout");
+        layout
+    }
+
+    /// Arsip yang sudah ada di cache dipakai tanpa menyentuh jaringan, dan
+    /// letaknya di folder data aplikasi, bukan di folder program.
+    #[test]
+    fn arsip_di_cache_dipakai_tanpa_jaringan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_uji(dir.path());
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
+        let hash = checksum::sha256_bytes(&payload);
+        let cache = cache_arsip(&layout, "uji-1.0.0.zip");
+        std::fs::create_dir_all(cache.parent().expect("induk")).expect("folder cache");
+        std::fs::write(&cache, &payload).expect("tulis cache");
+
+        assert!(
+            cache.starts_with(layout.data()),
+            "cache harus di folder data: {}",
+            cache.display()
+        );
+        assert!(
+            !cache.starts_with(layout.tmp()) && !cache.starts_with(layout.root().join("bin")),
+            "cache tidak boleh di folder sementara atau folder program: {}",
+            cache.display()
+        );
+
+        let fetcher = TanpaJaringan {
+            calls: std::cell::RefCell::new(Vec::new()),
+        };
+        let comp = component(
+            "https://example.invalid/uji-1.0.0.zip",
+            Some(&hash),
+            InstallKind::Zip,
+            None,
+        );
+        let prepared = prepare_component(&comp, &layout, &fetcher).expect("cache dipakai");
+        assert_eq!(prepared.path, cache);
+        assert!(
+            fetcher.calls.borrow().is_empty(),
+            "tidak boleh ada unduhan: {:?}",
+            fetcher.calls.borrow()
+        );
+    }
+
+    /// Unduhan yang terputus disambung dari sisa berkas, bukan diulang dari
+    /// nol, dan sisa itu ada di folder data.
+    #[test]
+    fn unduhan_terputus_dilanjutkan_bukan_diulang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_uji(dir.path());
+        let payload = zip_bytes(&[("app/file.txt", "isi yang cukup panjang")]);
+        let hash = checksum::sha256_bytes(&payload);
+        let cache = cache_arsip(&layout, "uji-1.0.0.zip");
+        std::fs::create_dir_all(cache.parent().expect("induk")).expect("folder cache");
+        let sisa = berkas_sisa(&cache);
+        std::fs::write(&sisa, &payload[..payload.len() / 2]).expect("sisa unduhan");
+
+        let fetcher = Sambung::new(payload.clone());
+        let comp = component(
+            "https://example.invalid/uji-1.0.0.zip",
+            Some(&hash),
+            InstallKind::Zip,
+            None,
+        );
+        let prepared = prepare_component(&comp, &layout, &fetcher).expect("sisa disambung");
+        assert_eq!(prepared.path, cache);
+        assert_eq!(
+            fetcher.dilihat.borrow().as_slice(),
+            &[(payload.len() / 2) as u64],
+            "pengunduh harus menerima berkas sisa, bukan berkas kosong"
+        );
+        assert_eq!(std::fs::read(&cache).expect("cache"), payload);
+        assert!(!sisa.exists(), "berkas sisa harus hilang sesudah lengkap");
+    }
+
+    /// Sisa unduhan yang isinya tidak cocok dengan checksum dibuang, bukan
+    /// disambung, dan galatnya menyebut checksum.
+    #[test]
+    fn sisa_unduhan_yang_salah_dibuang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_uji(dir.path());
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
+        let hash = checksum::sha256_bytes(&payload);
+        let cache = cache_arsip(&layout, "uji-1.0.0.zip");
+        std::fs::create_dir_all(cache.parent().expect("induk")).expect("folder cache");
+        let sisa = berkas_sisa(&cache);
+        std::fs::write(&sisa, b"bukan isi arsip yang benar").expect("sisa salah");
+
+        let fetcher = Sambung::new(payload.clone());
+        let comp = component(
+            "https://example.invalid/uji-1.0.0.zip",
+            Some(&hash),
+            InstallKind::Zip,
+            None,
+        );
+        let pesan = prepare_component(&comp, &layout, &fetcher)
+            .expect_err("hash salah harus gagal")
+            .to_string();
+        assert!(pesan.to_lowercase().contains("checksum"), "{pesan}");
+        assert!(!sisa.exists(), "berkas sisa yang salah harus dibuang");
+        assert!(!cache.exists(), "arsip yang salah tidak boleh masuk cache");
+    }
+
+    /// Arsip di cache tetap ada sesudah dipasang, supaya pemasangan berikutnya
+    /// (versi lain, atau pasang ulang) tidak mengunduh lagi.
+    #[test]
+    fn arsip_di_cache_tetap_ada_sesudah_dipasang() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_uji(dir.path());
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
+        let hash = checksum::sha256_bytes(&payload);
+        let fetcher = Sambung::new(payload.clone());
+        let comp = component(
+            "https://example.invalid/uji-1.0.0.zip",
+            Some(&hash),
+            InstallKind::Zip,
+            None,
+        );
+        let prepared = prepare_component(&comp, &layout, &fetcher).expect("unduh");
+        let cache = prepared.path.clone();
+        assert!(cache.is_file());
+        install_prepared(&comp, &layout, &prepared).expect("pasang");
+        assert!(
+            cache.is_file(),
+            "arsip di cache tidak boleh dihapus sesudah dipasang"
+        );
+        assert!(layout.component_version_dir("uji", "1.0.0").is_dir());
     }
 
     #[test]

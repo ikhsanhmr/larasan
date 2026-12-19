@@ -6545,13 +6545,30 @@ mod tests {
         );
         // state.json dan cadangannya memang ditulis aplikasi; yang tidak boleh
         // berubah adalah data pengguna di data/ (datadir, backup, secrets).
-        let data_sesudah: SidikJari = sidik_jari(&engine.layout().data())
-            .into_iter()
+        // Arsip unduhan di unduhan/ juga bertambah, dan itu memang tujuannya:
+        // cache itu yang membuat pemasangan ulang tidak mengunduh 35 MB lagi.
+        let semua_sesudah = sidik_jari(&engine.layout().data());
+        let data_sesudah: SidikJari = semua_sesudah
+            .iter()
             .filter(|(jalur, _)| !jalur.starts_with("state.json"))
+            .filter(|(jalur, _)| !jalur.starts_with("unduhan/"))
+            .map(|(jalur, ukuran)| (jalur.clone(), *ukuran))
             .collect();
         assert_eq!(
             &data_sesudah, data_sebelum,
             "folder data tidak boleh berubah ({keadaan})"
+        );
+        // Selain state.json, satu-satunya yang boleh bertambah di data/ adalah
+        // cache unduhan. Kalau repair menulis hal lain di sana, uji ini merah.
+        let tambahan: Vec<&String> = semua_sesudah
+            .iter()
+            .filter(|(jalur, _)| !jalur.starts_with("state.json"))
+            .filter(|(jalur, _)| !data_sebelum.iter().any(|(lama, _)| lama == jalur))
+            .map(|(jalur, _)| jalur)
+            .collect();
+        assert!(
+            tambahan.iter().all(|jalur| jalur.starts_with("unduhan/")),
+            "hanya cache unduhan yang boleh bertambah di data/ ({keadaan}): {tambahan:?}"
         );
         let php_ini = std::fs::read_to_string(engine.layout().etc().join("php").join("php.ini"))
             .expect("php.ini");

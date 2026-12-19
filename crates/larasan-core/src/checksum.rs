@@ -31,6 +31,13 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// SHA-256 dari isi yang belum menjadi berkas, mis. arsip di dalam uji.
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
 /// Memeriksa file terhadap checksum yang diharapkan (hex, huruf besar/kecil
 /// sama-sama diterima).
 pub fn verify_file(path: &Path, expected: &str) -> Result<()> {
