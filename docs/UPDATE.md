@@ -1,35 +1,76 @@
 # Pembaruan dari dalam aplikasi
 
-Larasan punya tombol ikon kecil (tanda panah melingkar) di pojok kanan atas jendela, di deretan `[default]`, `h`, `?`, dan gear. Klik tombol itu dan muncul popover kecil di bawahnya: periksa versi, tampilkan versi baru kalau ada, unduh dengan progres, pasang, lalu minta restart. Popover ditutup dengan tombol silang, klik di luar, atau klik tombolnya lagi. Semua teks di aplikasi berbahasa Inggris; dokumen ini berbahasa Indonesia.
+Larasan punya tombol ikon kecil (tanda panah melingkar) di pojok kanan atas jendela, di deretan `[default]`, `h`, `?`, dan gear. Klik tombol itu dan muncul popover kecil di bawahnya: keadaan pemeriksaan, progres unduhan, dan penjelasan kapan pembaruan akan dipasang. Popover ditutup dengan tombol silang, klik di luar, atau klik tombolnya lagi. Semua teks di aplikasi berbahasa Inggris; dokumen ini berbahasa Indonesia.
 
-## Unduhan otomatis
+## Unduhan dan pemasangan otomatis
 
-Selain tombol itu, Larasan memeriksa pembaruan sendiri dan **mengunduhnya di latar belakang**, tanpa pengguna menekan apa pun:
+Larasan memeriksa pembaruan sendiri, mengunduhnya di latar belakang, dan **memasangnya sendiri**. Tidak ada tombol pasang dan tidak ada wizard.
 
 - Pemeriksaan pertama berjalan 5 detik setelah jendela tampil (startup tidak pernah menunggu jaringan), lalu diulang setiap 6 jam selama aplikasi berjalan.
 - Kalau ada versi baru, unduhannya langsung berjalan di latar belakang. Progresnya hanya terlihat di popover, jadi tidak ada dialog yang mengganggu.
-- Setelah unduhan selesai, muncul banner sekali: "Larasan <versi> is downloaded and ready to install", dan tooltip tombol pembaruan menyebut hal yang sama. Popover menampilkan tombol **Install now**.
-- Kalau pemeriksaan atau unduhan gagal (jaringan putus di tengah unduhan, GitHub tidak menjawab), tidak ada dialog galat: kegagalannya ditulis ke `logs/update.log`, popover menampilkan "Update failed" beserta alasannya, dan percobaan berikutnya menyusul 15 menit kemudian. Unduhan yang terputus tidak pernah meninggalkan berkas setengah jadi: plugin membuangnya, dan percobaan berikutnya mengunduh ulang dari awal.
+- Begitu unduhan selesai dan tanda tangannya lolos verifikasi, aplikasi memasangnya pada kesempatan pertama yang aman (lihat bagian berikut).
+- Sebelum jendela hilang, isian yang belum dikirim disimpan lebih dulu, lalu muncul pemberitahuan singkat: "Installing Larasan <versi>. Larasan closes while the installer runs and opens again when it finishes."
+- Di Windows, installer menutup Larasan, memasang, lalu membuka Larasan lagi sendiri (NSIS). Untuk MSI, lihat bagian "Dua jenis installer".
 
-**Pemasangan tidak pernah otomatis.** Tahap unduh dan tahap pasang dipisah, dan pemasangan hanya berjalan saat pengguna menekan **Install now**. Alasannya: pengguna belum memutuskan apakah pemasangan boleh terjadi sendiri. Kalau nanti diputuskan boleh, yang perlu diubah hanya `INSTALL_ON_EXIT_ENABLED` di `src-tauri/src/update.rs` (fungsi `install_on_exit` sudah ada, belum dipanggil).
+Kalau pemeriksaan atau unduhan gagal (jaringan putus di tengah unduhan, GitHub tidak menjawab), tidak ada dialog galat: kegagalannya ditulis ke `logs/update.log`, popover menampilkan "Update failed" beserta alasannya, dan percobaan berikutnya menyusul 15 menit kemudian. Unduhan yang terputus tidak pernah meninggalkan berkas setengah jadi: plugin membuangnya, dan percobaan berikutnya mengunduh ulang dari awal.
 
-Pemasangan juga ditahan selama ada service yang menyala. Berkas Apache, PHP, dan MariaDB dipegang proses yang sedang berjalan, jadi `install_update` menolak dengan pesan yang meminta pengguna menekan Stop lebih dulu. Tidak ada service yang dimatikan diam-diam di tengah pekerjaan pengguna.
+Unduhan yang sudah selesai disimpan di folder data, jadi aplikasi yang ditutup sebelum sempat memasang tidak perlu mengunduh ulang pada pembukaan berikutnya.
 
-Unduhan otomatis bisa dimatikan di **Preferences > Download updates automatically**. Bawaannya hidup, dan pilihannya disimpan di `data/state.json` (`auto_download_updates`), berkas pengaturan yang sama dengan port dan tema. Mematikan pilihan ini hanya menghentikan pemeriksaan dan unduhan otomatis; tombol **Check for updates** di popover tetap bekerja.
+## Kapan pemasangan berjalan (predikat aman)
 
-## Bagian yang terlibat
+Pemasangan hanya berjalan kalau **semua** keadaan berikut terpenuhi. Predikatnya satu fungsi di `src-tauri/src/update.rs` dan dipakai bersama oleh pemasangan otomatis dan pemasangan saat aplikasi ditutup, supaya tidak ada dua daftar syarat yang bisa berbeda.
+
+- Tidak ada service yang menyala. Berkas Apache, PHP, dan MariaDB dipegang proses yang sedang berjalan, jadi memasang sambil service hidup berarti memotong pekerjaan pengguna. Tidak ada service yang dimatikan diam-diam.
+- Tidak ada restore database yang sedang berjalan, termasuk penanda restore yang tertinggal dari sesi sebelumnya.
+- Tidak ada backup yang sedang berjalan, dan tidak ada pekerjaan terjadwal yang sedang jalan.
+- Tidak ada Composer yang sedang berjalan.
+- Tidak ada pemasangan atau perbaikan komponen yang sedang berjalan.
+- Tidak ada pemindaian atau pemeriksaan yang sedang berjalan.
+- Tidak ada isian formulir yang belum disimpan. Isian itu disimpan lebih dulu (kolom rahasia tidak pernah ditulis ke disk), baru pemasangan dijalankan.
+
+Selama salah satu syarat belum terpenuhi, popover menampilkan bahwa unduhan sudah siap dan menunggu, dan aplikasi mencoba lagi secara berkala. Pemeriksaan berkala juga tidak mengunduh ulang paket yang sudah ada.
+
+## Dua jenis installer
+
+Jenis pemasangan dibaca dari biner, bukan dari nama berkas.
+
+| Jenis | Yang terjadi |
+| --- | --- |
+| NSIS (`-setup.exe`, per pengguna) | Dipasang saat aplikasi dipakai, tanpa izin Windows. Installer menutup Larasan, memasang, lalu membuka Larasan lagi. |
+| MSI (per mesin) | Windows meminta izin (UAC) saat memasang. Jendela izin itu tidak bisa dijawab tanpa orang di depan layar, jadi pemasangan menunggu aplikasi ditutup. Saat ditutup, Larasan memasang tanpa membuka dirinya lagi, karena pengguna baru saja menutupnya. |
+
+MSI tetap dipasang saat aplikasi ditutup walaupun prosesnya berjalan sebagai Administrator. Memasang MSI saat aplikasi masih memakai berkasnya membuat Windows Installer menutup aplikasi sendiri atau meminta restart, dan itu menambah dialog yang tidak perlu.
+
+Kalau jendela izin Windows tidak dijawab, pemasangan itu tidak jadi berjalan dan versi yang sama dicoba lagi pada penutupan berikutnya. Aplikasi tidak pernah menggantung menunggu jawaban izin: prosesnya berhenti sebelum jendela izin muncul.
+
+## Kegagalan memasang
+
+Pemasangan yang gagal dicatat per versi di `data/state.json`. Versi yang sudah gagal dipasang **tidak dicoba lagi**, dan popover menampilkan "Version <versi> could not be installed". Versi berikutnya tetap dipasang seperti biasa. Ini yang menghentikan lingkaran pasang, gagal, pasang lagi.
+
+Unduhan yang gagal dipasang dibuang, jadi percobaan berikutnya mengunduh ulang alih-alih mengulang berkas yang sama.
+
+## Pilihan pengguna
+
+Unduhan otomatis bisa dimatikan di **Preferences > Download updates automatically**. Bawaannya hidup, dan pilihannya disimpan di `data/state.json` (`auto_download_updates`), berkas pengaturan yang sama dengan port dan tema. Mematikan pilihan ini menghentikan pemeriksaan, unduhan, dan pemasangan otomatis; tombol **Check now** di popover tetap bekerja untuk memeriksa lebih awal.
+
+## Tanda tangan
+
+Tidak ada jalur yang melewati verifikasi. `Update::download` memverifikasi unduhan dengan kunci publik di `tauri.conf.json` (`plugins.updater.pubkey`), dan `Update::install` memverifikasinya sekali lagi sebelum memasang. Unduhan yang dipakai ulang dari folder data juga diverifikasi ulang sebelum dipasang, jadi berkas yang berubah di disk tidak pernah sampai ke tahap pasang.
+
+## Berkas yang terlibat
 
 | Bagian | Berkas |
 | --- | --- |
-| Plugin dan perintah | `src-tauri/src/update.rs`, `src-tauri/src/lib.rs` |
+| Plugin, perintah, predikat aman, pasang otomatis | `src-tauri/src/update.rs` |
+| Pemasangan saat jendela ditutup | `src-tauri/src/lib.rs` |
 | Endpoint dan kunci publik | `src-tauri/tauri.conf.json` bagian `plugins.updater` |
 | Artefak bertanda tangan | `bundle.createUpdaterArtifacts: true` |
 | Manifest rilis | `.github/workflows/build-windows.yml`, langkah "Siapkan aset dengan nama tetap" |
 | Antarmuka | `ui/index.html` (tombol `btn-update` dan popover `update-popover`), `ui/src/main.ts`, fungsi `wireUpdates` |
+| Catatan percobaan per versi | `data/state.json` lewat `crates/larasan-core` |
+| Log kegagalan | `logs/update.log` |
 
-Perintah Rust yang dipanggil UI: `check_update`, `download_update`, `install_update`, `update_status`, `restart_app`. Tahap dan progres dibaca dengan polling ke `update_status` (500 ms selama popover terbuka, 20 detik sekali untuk pemberitahuan banner), jadi UI tidak butuh modul event.
-
-Tanda tangan tidak pernah dilewati. `Update::download` memverifikasi unduhan dengan kunci publik di `tauri.conf.json` dan `Update::install` memverifikasinya sekali lagi sebelum memasang, jadi unduhan yang tidak sah tidak pernah sampai ke tahap pasang.
+Tahap dan progres dibaca UI dengan polling ke `update_status` (500 ms selama popover terbuka, 20 detik sekali untuk pemberitahuan banner), jadi UI tidak butuh modul event.
 
 ## Kunci penandatangan
 
@@ -77,26 +118,3 @@ Pilihan yang jujur, urut dari paling sederhana:
 3. **Server sendiri.** Unggah `latest.json` dan installer ke hosting statis milikmu, lalu arahkan endpoint ke sana. Sama-sama butuh langkah unggah tambahan.
 
 Yang tidak akan dirancang: menempel token atau kredensial apa pun di dalam aplikasi.
-
-## Kalau repo dijadikan publik
-
-Yang perlu diubah hanya tiga hal:
-
-1. Repo GitHub dijadikan publik (Settings > General > Danger Zone > Change visibility).
-2. Pastikan `plugins.updater.endpoints` menunjuk ke repo itu.
-3. Tidak ada perubahan kode lain. `latest.json` dan installer sudah publik karena ikut rilis.
-
-Kalau repo tetap privat tetapi memakai repo rilis terpisah, ganti `endpoints` ke `https://github.com/<akun>/larasan-releases/releases/latest/download/latest.json`, dan tambahkan langkah unggah ke repo itu di workflow.
-
-## Alur merilis versi baru
-
-1. Ubah versi di `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `Cargo.toml`, dan `ui/package.json`. Semuanya harus sama.
-2. Commit, lalu `git tag v0.1.3` dan `git push origin v0.1.3`.
-3. Workflow membangun installer, menandatanganinya, menulis `latest.json`, dan melampirkan semuanya ke rilis tag itu.
-4. Aplikasi versi lama akan melihat versi baru pada pemeriksaan berikutnya.
-
-## Batasan yang perlu diketahui
-
-- Updater hanya bekerja untuk aplikasi yang dipasang lewat installer NSIS. Build portable yang dijalankan dari folder tidak punya jalur pemasangan yang bisa diganti.
-- Windows tetap menampilkan dialog SmartScreen saat installer pembaruan dijalankan, karena berkasnya belum ditandatangani dengan sertifikat code signing. Lihat bagian Download di README.
-- `createUpdaterArtifacts` membuat `cargo tauri build` gagal kalau `TAURI_SIGNING_PRIVATE_KEY` tidak ada. Untuk build lokal tanpa rilis, jalankan dengan `--no-bundle` atau setel variabel itu lebih dulu.
