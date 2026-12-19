@@ -423,10 +423,32 @@ async function runSyncSites(): Promise<void> {
 
 async function call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   try {
-    return await invoke<T>(command, args);
+    const hasil = await invoke<T>(command, args);
+    // C16: percobaan ULANG yang berhasil menghapus banner galat yang
+    // tertinggal. Hanya perintah yang sama: kegagalan sinkronisasi tidak boleh
+    // hilang hanya karena perintah lain kebetulan berhasil sesudahnya.
+    if (bannerGalatDari === command) {
+      bannerGalatDari = null;
+      clearErrorBanner();
+    }
+    return hasil;
   } catch (error) {
     banner(String(error), "error");
+    bannerGalatDari = command;
     throw error;
+  }
+}
+
+/// Perintah yang terakhir menampilkan banner galat, supaya hanya percobaan
+/// ulang perintah itu yang menghapusnya.
+let bannerGalatDari: string | null = null;
+
+/// Menghapus banner galat yang masih tampil. Banner informasi (mis. catatan
+/// startup) dibiarkan: itu bukan sisa kegagalan.
+function clearErrorBanner(): void {
+  const node = el<HTMLDivElement>("banner");
+  if (!node.hidden && node.className.includes("banner--error")) {
+    clearBanner();
   }
 }
 
