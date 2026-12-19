@@ -142,6 +142,8 @@ zoom: perbesaran berhenti di batas dan tidak melewatinya
 zoom: Ctrl+0 mengembalikan ke 100 persen
 zoom: menu punya tombol reset ke 100 persen
 pembaruan: peringatan aplikasi akan ditutup terlihat tanpa interaksi
+pembaruan: tidak ada tombol Install now di popover
+pembaruan: keadaan siap menjelaskan pemasangan otomatis
 menu: Tab menutup menu dan tidak berhenti di body atau tombol jendela
 menu: Escape menutup menu walau fokus sudah di luar menu
 dialog New site: 40 Tab tidak pernah keluar ke body

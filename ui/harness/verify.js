@@ -1883,6 +1883,30 @@ const openPath = async (doc, labels) => {
     upCatatan ? "terlihat " + upTerlihat + ", teks " + upTeks.slice(0, 60) : "tidak ada #update-note");
   upFrame.remove();
 
+  // Pemasangan berjalan sendiri: tidak ada tombol pasang, dan keadaan "siap"
+  // menjelaskan bahwa pembaruan dipasang tanpa ditekan.
+  const upReadyFrame = await frame("updateready=1");
+  const upReadyDoc = upReadyFrame.contentWindow.document;
+  const upReadyBtn = upReadyDoc.getElementById("update-button") || upReadyDoc.getElementById("btn-update");
+  let upPasang = null;
+  let upReadyTeks = "";
+  if (upReadyBtn) {
+    upReadyBtn.click();
+    await wait(400);
+    upPasang = [...upReadyDoc.querySelectorAll("#update-popover button")].find(
+      (b) => /^install now$/i.test((b.textContent || "").trim()) && !b.hidden,
+    );
+    const status = upReadyDoc.getElementById("update-status");
+    upReadyTeks = status ? (status.textContent || "").trim() : "";
+  }
+  ok("pembaruan: tidak ada tombol Install now di popover",
+    !upPasang,
+    upPasang ? upPasang.textContent : "tidak ada");
+  ok("pembaruan: keadaan siap menjelaskan pemasangan otomatis",
+    /installs automatically|installs when you close/i.test(upReadyTeks),
+    upReadyTeks.slice(0, 80));
+  upReadyFrame.remove();
+
   // Zoom: naik sampai batas lalu Ctrl+0 mengembalikan ke 100 persen. Nilai
   // dikirim ke backend (set_ui_zoom), jadi bisa diperiksa dari panggilannya.
   const zoomFrame = await frame("");
