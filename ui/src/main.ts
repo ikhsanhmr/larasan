@@ -134,6 +134,7 @@ type SyncReport = {
   // supaya paksaan itu tidak diam-diam: pengguna yang ingin membuka situsnya
   // dari HP perlu tahu kenapa tidak bisa.
   listen_loopback_forced?: boolean;
+  hosts_conflicts?: string[];
 };
 type Extension = { name: string; enabled: boolean };
 
@@ -376,6 +377,12 @@ function syncReportText(report: SyncReport): string {
     text = `${files}, ${hosts}. No site configuration changed, so ${server} was left running`;
   } else {
     text = `${files}, ${hosts}`;
+  }
+  const conflicts = report.hosts_conflicts ?? [];
+  if (conflicts.length > 0) {
+    // Baris hosts milik pengguna tidak diubah Larasan, tapi pengguna harus tahu
+    // situsnya mungkin tidak terbuka ke alamat yang dia harapkan.
+    text += `. ${conflicts.length} line${conflicts.length === 1 ? "" : "s"} in your hosts file point a site somewhere else and were left alone: ${conflicts.join("; ")}`;
   }
   if (report.listen_loopback_forced === true) {
     text +=
