@@ -280,6 +280,9 @@ struct HasilGabung {
     dibuat: Vec<PathBuf>,
     /// Tautan yang sengaja dilewati beserta alasannya.
     tautan_dilewati: Vec<String>,
+    /// Berkas lama yang isinya sudah sama persis di tujuan, jadi salinan
+    /// lamanya dilepas.
+    sama: Vec<String>,
 }
 
 /// Boleh tidaknya isi sebuah tautan disalin ke tujuan.
@@ -291,6 +294,15 @@ struct HasilGabung {
 /// ke luar folder sumber, disalin isinya.
 fn boleh_disalin_tautan(tautan: &Path, sasaran: &Path, tujuan: &Path) -> bool {
     !(sasaran.starts_with(tujuan) || tujuan.starts_with(sasaran) || tautan.starts_with(sasaran))
+}
+
+/// Apakah dua berkas berisi byte yang sama. Dipakai untuk membedakan sisa
+/// salinan yang aman dilepas dari berkas yang isinya berbeda.
+fn berkas_sama(a: &Path, b: &Path) -> bool {
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(isi_a), Ok(isi_b)) => isi_a == isi_b,
+        _ => false,
+    }
 }
 
 /// Apakah folder ini berisi tautan yang menunjuk ke dalam folder tujuan, ke
@@ -362,6 +374,7 @@ fn gabung_folder(
         Ok(()) => {
             hasil.bentrok.append(&mut jalan.bentrok);
             hasil.tautan_dilewati.append(&mut jalan.tautan_dilewati);
+            hasil.sama.append(&mut jalan.sama);
             hapus_sumber(&jalan.disalin, gagal_hapus);
             // Folder sumber yang isinya sudah pindah semua ikut dilepas. Dulu
             // folder kosongnya tertinggal, dan folder lama yang "masih berisi"
@@ -404,6 +417,16 @@ fn salin_gabung(
             continue;
         }
         if tujuan.exists() {
+            // M-1: crash di antara menyalin dan menghapus meninggalkan dua
+            // salinan. Kalau isi tujuan sama persis, sumber ini hanya sisa:
+            // salinannya sudah lengkap, jadi berkas lama boleh dilepas. Berkas
+            // yang isinya BERBEDA tidak pernah dilepas, karena bisa jadi
+            // suntingan pengguna sesudah salinan dibuat.
+            if berkas_sama(&path, &tujuan) {
+                hasil.sama.push(relatif.display().to_string());
+                hasil.disalin.push(path);
+                continue;
+            }
             hasil.bentrok.push(relatif.display().to_string());
             continue;
         }
@@ -1151,6 +1174,14 @@ impl Layout {
                                     baru.display(),
                                     lama.display(),
                                     hasil.bentrok.join(", ")
+                                ));
+                            }
+                            if !hasil.sama.is_empty() {
+                                tambahan.push_str(&format!(
+                                    " {} old file(s) already had an identical copy in {}, so the old copies were removed: {}",
+                                    hasil.sama.len(),
+                                    baru.display(),
+                                    hasil.sama.join(", ")
                                 ));
                             }
                             if !hasil.tautan_dilewati.is_empty() {
