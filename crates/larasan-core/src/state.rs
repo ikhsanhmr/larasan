@@ -243,17 +243,36 @@ fn tanggal_dari_hari(hari: i64) -> (i64, u32, u32) {
     (if bulan <= 2 { tahun + 1 } else { tahun }, bulan, tanggal)
 }
 
-/// Membaca berkas state utama. `Ok(None)` berarti berkasnya belum ada, dan
-/// `Err` membawa alasan yang bisa ditampilkan kalau tidak ada cadangan yang
-/// bisa dipakai.
-fn read_state(path: &Path) -> std::result::Result<Option<State>, String> {
+/// Isi berkas state utama, apa adanya.
+enum IsiState {
+    // Kotaknya besar dan varian lain kecil, jadi State disimpan di heap:
+    // clippy menandai selisih ukuran varian yang besar.
+    Ada(Box<State>),
+    /// Berkasnya ada tetapi kosong (0 byte atau hanya spasi). Ini BUKAN berkas
+    /// rusak: tidak ada data yang bisa hilang, jadi aplikasi memakai pengaturan
+    /// bawaan dan memberi tahu pengguna. Dulu keadaan ini diperlakukan sebagai
+    /// berkas rusak dan bisa menahan aplikasi di layar kegagalan.
+    Kosong,
+    TidakAda,
+    Rusak(String),
+}
+
+/// Membaca berkas state utama.
+fn read_state(path: &Path) -> IsiState {
     match std::fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str::<State>(&text) {
-            Ok(state) => Ok(Some(state)),
-            Err(err) => Err(format!("state at {} is corrupt ({err})", path.display())),
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(format!(
+        Ok(text) => {
+            if text.trim().is_empty() {
+                return IsiState::Kosong;
+            }
+            match serde_json::from_str::<State>(&text) {
+                Ok(state) => IsiState::Ada(Box::new(state)),
+                Err(err) => {
+                    IsiState::Rusak(format!("state at {} is corrupt ({err})", path.display()))
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => IsiState::TidakAda,
+        Err(err) => IsiState::Rusak(format!(
             "state at {} could not be read ({err})",
             path.display()
         )),
@@ -264,9 +283,16 @@ impl State {
     pub fn load(path: &Path) -> Result<Self> {
         let mut notes: Vec<String> = Vec::new();
         let mut state = match read_state(path) {
-            Ok(Some(state)) => Some(state),
-            Ok(None) => return Ok(State::default()),
-            Err(message) => {
+            IsiState::Ada(state) => Some(*state),
+            IsiState::TidakAda => return Ok(State::default()),
+            IsiState::Kosong => {
+                notes.push(format!(
+                    "the state file {} is empty, so Larasan started with default settings; the file was left where it is and will be filled the next time settings are saved",
+                    path.display()
+                ));
+                Some(State::default())
+            }
+            IsiState::Rusak(message) => {
                 notes.push(message);
                 None
             }
@@ -1017,6 +1043,33 @@ mod tests {
         let loaded = State::load(&path).expect("muat");
         assert_eq!(loaded.settings.tld, "lokal");
     }
+    /// B-16: berkas state 0 byte dibedakan dari berkas yang tidak ada. Yang
+    /// kosong dibuka dengan pengaturan bawaan DAN dicatat; yang tidak ada
+    /// dibuka diam-diam. Uji ini merah kalau keduanya kembali disamakan.
+    #[test]
+    fn state_kosong_dibuka_dengan_catatan_bukan_sebagai_rusak() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, "").expect("kosong");
+        let state = State::load(&path).expect("state 0 byte tidak boleh menolak dibuka");
+        assert!(
+            state
+                .load_notes
+                .iter()
+                .any(|note| note.contains("is empty")),
+            "berkas kosong harus dicatat: {:?}",
+            state.load_notes
+        );
+        // Berkas yang tidak ada: bawaan, tanpa catatan.
+        let tidak_ada = dir.path().join("tidak-ada.json");
+        let state = State::load(&tidak_ada).expect("tanpa berkas");
+        assert!(
+            state.load_notes.is_empty(),
+            "berkas yang belum ada bukan kerusakan: {:?}",
+            state.load_notes
+        );
+    }
+
     /// Simpan yang gagal tidak meninggalkan berkas sementara 0 byte di folder
     /// data.
     #[test]

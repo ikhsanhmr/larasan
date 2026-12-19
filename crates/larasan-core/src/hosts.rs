@@ -379,6 +379,17 @@ pub fn ambil_kunci(hosts: &Path, data: &Path) -> Result<KunciHosts> {
                 // Kunci sisa dari salinan yang sudah mati.
                 let _ = std::fs::remove_file(&path);
             }
+            // B-11: berkas kunci dibuat di folder yang sama dengan hosts, jadi
+            // kegagalan di sini hampir selalu soal hak akses. Pesan teknis
+            // "access denied" tidak memberi tahu apa yang harus dilakukan,
+            // sedangkan pengguna memang perlu menjalankan Larasan sebagai
+            // Administrator untuk menulis hosts.
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                return Err(Error::ElevationRequired(format!(
+                    "the lock file for the hosts file ({}) cannot be created: check the permissions of that folder, and run Larasan as Administrator",
+                    path.display()
+                )))
+            }
             Err(err) => return Err(Error::io(&path, err)),
         }
     }
