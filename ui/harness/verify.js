@@ -2161,9 +2161,66 @@ const openPath = async (doc, labels) => {
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
   const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
-  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan empat kartu",
-    detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,Document root,PHP,HTTPS",
+  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan enam kartu",
+    detailTitle === "Sites / laravel-app" && detailActions.length === 3 &&
+      detailCards.join(",") === "Folder,Document root,Port,PHP FastCGI port,PHP,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
+
+  // Nomor 7: port situs dibaca dari berkas vhost-nya, bukan dari pengaturan.
+  const portCard = [...document.querySelectorAll("#panel-body .site-cards .site-card")]
+    .find((box) => box.querySelector(".site-card-label")?.textContent === "Port");
+  const portValue = portCard?.querySelector(".site-card-value")?.textContent ?? "";
+  const portHint = portCard?.querySelector(".site-card-hint")?.textContent ?? "";
+  ok("detail situs: kartu Port menyebut port dan berkas vhostnya",
+    portValue === "80" && portHint.includes("apache-laravel-app.conf"),
+    portValue + " | " + portHint);
+
+  // Port layanan: angka yang tertulis di konfigurasi, bukan angka pengaturan.
+  const bedaFrame = await frame("portaktif=beda");
+  const bedaDoc = bedaFrame.contentWindow.document;
+  const bedaRow = [...bedaDoc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("Apache"));
+  const bedaChips = bedaRow ? [...bedaRow.querySelectorAll(".port-chip")].map((chip) => chip.textContent) : [];
+  const bedaNote = bedaDoc.querySelector("#service-list .svc-port-beda")?.textContent ?? "";
+  ok("layanan: chip port memakai port konfigurasi, bukan port pengaturan",
+    bedaChips.join("/") === "8081/443" && /Preferences ask for port 80/.test(bedaNote) &&
+      bedaNote.includes("8081"),
+    bedaChips.join("/") + " | " + bedaNote);
+  const bedaSiteName = bedaDoc.querySelector("#site-list .site-name");
+  if (bedaSiteName) {
+    bedaSiteName.click();
+    await wait(500);
+  }
+  const bedaSiteWarning = bedaDoc.querySelector("#panel-body .site-detail-warning")?.textContent ?? "";
+  ok("detail situs: port yang berbeda dari pengaturan ditandai jelas",
+    /Preferences ask for port 80/.test(bedaSiteWarning) && bedaSiteWarning.includes("8081"),
+    bedaSiteWarning);
+  bedaFrame.remove();
+
+  const unknownFrame = await frame("portaktif=unknown");
+  const unknownDoc = unknownFrame.contentWindow.document;
+  const unknownRow = [...unknownDoc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("Apache"));
+  const unknownChip = unknownRow ? unknownRow.querySelector(".svc-ports .svc-port-unknown") : null;
+  const unknownNote = unknownDoc.querySelector("#service-list .svc-port-beda")?.textContent ?? "";
+  ok("layanan: port yang tidak terbaca ditulis unknown beserta berkas yang dicoba",
+    !!unknownChip && unknownChip.textContent === "unknown" &&
+      unknownChip.title.includes("httpd.conf") && unknownNote.includes("httpd.conf") &&
+      !unknownNote.includes("port 80"),
+    (unknownChip ? unknownChip.textContent + " / " + unknownChip.title : "tidak ada chip") + " | " + unknownNote);
+  const unknownSiteName = unknownDoc.querySelector("#site-list .site-name");
+  if (unknownSiteName) {
+    unknownSiteName.click();
+    await wait(500);
+  }
+  const unknownPortCard = [...unknownDoc.querySelectorAll("#panel-body .site-cards .site-card")]
+    .find((box) => box.querySelector(".site-card-label")?.textContent === "Port");
+  const unknownPortValue = unknownPortCard?.querySelector(".site-card-value")?.textContent ?? "";
+  const unknownPortHint = unknownPortCard?.querySelector(".site-card-hint")?.textContent ?? "";
+  ok("detail situs: port yang tidak terbaca ditulis unknown, bukan angka pengaturan",
+    unknownPortValue === "unknown" && unknownPortHint.includes("apache-laravel-app.conf"),
+    unknownPortValue + " | " + unknownPortHint);
+  unknownFrame.remove();
   // Kalimat kartu PHP harus tetap benar sebelum dan sesudah versi per situs
   // ada: tidak boleh mengklaim versi per situs belum tersedia.
   const phpCard = [...document.querySelectorAll("#panel-body .site-cards .site-card")]

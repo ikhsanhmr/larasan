@@ -163,7 +163,7 @@ menu memuat aksi yang dulu di bar bawah
 Startup: dua centang terpisah dan yang pertama dibaca dari autostart()
 Startup: mengubah centang memanggil set_autostart dengan nilai barunya
 Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku
-detail situs: dibuka dari nama situs dengan tiga aksi dan empat kartu
+detail situs: dibuka dari nama situs dengan tiga aksi dan enam kartu
 blok hosts hanya-baca dirender dan bisa diklik pada 860x560
 blok hosts hanya-baca dirender dan bisa diklik pada 150 persen (573x373)
 lencana ekstensi 'not loaded' terbaca di tema gelap
@@ -282,3 +282,8 @@ penampil log menolak berkas biner dengan pesan yang menyebut sebabnya
 pertama kali: panduan berdiri sebelum blok Services
 tata letak 860x560: panduan pertama kali muat tanpa menggulir
 tata letak 860x560: ketiga tombol panduan terlihat penuh di dalam jendela
+detail situs: kartu Port menyebut port dan berkas vhostnya
+layanan: chip port memakai port konfigurasi, bukan port pengaturan
+detail situs: port yang berbeda dari pengaturan ditandai jelas
+layanan: port yang tidak terbaca ditulis unknown beserta berkas yang dicoba
+detail situs: port yang tidak terbaca ditulis unknown, bukan angka pengaturan

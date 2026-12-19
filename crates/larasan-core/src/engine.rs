@@ -56,6 +56,15 @@ pub struct SiteView {
     /// berkas itu setelah Settings > Permalinks disimpan sekali, dan tanpa itu
     /// tautan situs tetap berbentuk `?p=123`.
     pub butuh_htaccess: bool,
+    /// Port yang benar-benar didengarkan virtual host situs ini, dibaca dari
+    /// berkas vhost-nya. `ports` kosong berarti berkasnya tidak terbaca dan
+    /// UI menulis "unknown" beserta berkas yang dicoba.
+    #[serde(default)]
+    pub port: Option<crate::port_aktif::PortTerbaca>,
+    /// Port FastCGI PHP situs ini, dibaca dari berkas vhost yang sama. `None`
+    /// untuk situs tanpa PHP.
+    #[serde(default)]
+    pub port_php: Option<crate::port_aktif::PortTerbaca>,
 }
 
 impl SiteView {
@@ -86,8 +95,23 @@ impl SiteView {
             }),
             document_root_path: site.akar_dokumen().to_path_buf(),
             butuh_htaccess: butuh_htaccess(site.akar_dokumen()),
+            // Port diisi engine dari berkas vhost; di sini belum ada layout.
+            port: None,
+            port_php: None,
         }
     }
+}
+
+/// Port yang dipakai satu situs, dari berkas vhost-nya.
+///
+/// Larasan menulis blok HTTP lebih dulu lalu blok HTTPS, jadi situs TLS
+/// memakai angka kedua kalau ada. Kalau blok HTTPS tidak ada (mis. sertifikatnya
+/// hilang sehingga situs turun ke HTTP), situsnya dilayani blok pertama.
+fn port_situs_terpakai(port: &crate::port_aktif::PortTerbaca, tls: bool) -> Option<u16> {
+    if tls {
+        return port.ports.get(1).copied().or_else(|| port.utama());
+    }
+    port.utama()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2205,15 +2229,7 @@ impl Larasan {
             );
         }
         Ok(SyncReport {
-            sites: sites
-                .iter()
-                .map(|site| {
-                    let mut view = SiteView::from_site(site, &self.state.settings);
-                    view.php_masalah = self.php_masalah_situs(site);
-                    view.tls_masalah = self.tls_masalah_situs(site);
-                    view
-                })
-                .collect(),
+            sites: sites.iter().map(|site| self.view_situs(site)).collect(),
             hosts_changed,
             files_written: written.len(),
             skipped_folders: discovery.skipped,
@@ -2442,10 +2458,7 @@ impl Larasan {
                     .php_version
                     .as_deref()
                     .and_then(|versi| self.state.php_fpm_port(versi));
-                let mut view = SiteView::from_site(&site, &self.state.settings);
-                view.php_masalah = self.php_masalah_situs(&site);
-                view.tls_masalah = self.tls_masalah_situs(&site);
-                view
+                self.view_situs(&site)
             })
             .collect())
     }
@@ -4751,7 +4764,58 @@ impl Larasan {
     /// Status proses saja, tanpa menyusun ulang spec, tanpa memeriksa hak
     /// Administrator. Dipakai penyegaran ringan tiap beberapa detik.
     pub fn service_statuses(&mut self) -> Vec<crate::process::ServiceStatus> {
-        self.manager.statuses()
+        let mut statuses = self.manager.statuses();
+        self.isi_port_aktif(&mut statuses);
+        statuses
+    }
+
+    /// Mengisi port yang benar-benar dipakai tiap service.
+    ///
+    /// Sumbernya konfigurasi yang dibaca service itu, bukan nilai pengaturan:
+    /// httpd.conf atau nginx.conf untuk web server, my.ini untuk MariaDB, dan
+    /// argumen `-b` untuk PHP FastCGI karena php.ini tidak memuat port. Service
+    /// tanpa berkas konfigurasi (ngrok, Procfile) dibiarkan `None`. Kegagalan
+    /// membaca dibiarkan kosong beserta sebabnya, tidak diganti angka
+    /// pengaturan.
+    fn isi_port_aktif(&self, services: &mut [crate::process::ServiceStatus]) {
+        for status in services.iter_mut() {
+            status.port_aktif = match status.id.as_str() {
+                "apache" | "nginx" => Some(crate::port_aktif::baca_http(&self.layout, &status.id)),
+                "mysql" => Some(crate::port_aktif::baca_mysql(&self.layout)),
+                id if id == "php" || id.starts_with("php-") => self
+                    .manager
+                    .spec(id)
+                    .map(|spec| crate::port_aktif::baca_fastcgi_argumen(&spec.args, &spec.program)),
+                _ => None,
+            };
+        }
+    }
+
+    /// Satu situs seperti yang dilihat UI, termasuk port yang benar-benar
+    /// didengarkan vhost-nya.
+    ///
+    /// Alamat situs memakai port dari berkas vhost kalau port itu terbaca:
+    /// tautan yang menunjuk port pengaturan akan mati kalau berkasnya berbeda.
+    fn view_situs(&self, site: &vhost::Site) -> SiteView {
+        let settings = &self.state.settings;
+        let mut view = SiteView::from_site(site, settings);
+        let port = crate::port_aktif::baca_situs(&self.layout, &settings.web_server, &site.name);
+        if let Some(aktif) = port_situs_terpakai(&port, view.tls) {
+            view.url = vhost::site_url_with_port(&site.name, &settings.tld, view.tls, aktif);
+        }
+        view.port_php = if site.php {
+            Some(crate::port_aktif::baca_situs_php(
+                &self.layout,
+                &settings.web_server,
+                &site.name,
+            ))
+        } else {
+            None
+        };
+        view.port = Some(port);
+        view.php_masalah = self.php_masalah_situs(site);
+        view.tls_masalah = self.tls_masalah_situs(site);
+        view
     }
 
     /// B-23: satu kalimat tentang blok hosts Larasan yang penutupnya hilang.
@@ -4787,9 +4851,11 @@ impl Larasan {
         // tindakan mana yang memperbaikinya.
         notes.extend(self.catatan_hosts_tanpa_penutup());
         let sites = self.sites().unwrap_or_default();
+        let mut services = self.manager.statuses();
+        self.isi_port_aktif(&mut services);
         Snapshot {
             root: self.layout.root().to_path_buf(),
-            services: self.manager.statuses(),
+            services,
             sites,
             components: self.components(),
             settings: self.state.settings.clone(),
@@ -5217,6 +5283,236 @@ mod tests {
         assert_eq!(
             saved.settings.http_port, 8080,
             "state harus menyimpan port baru"
+        );
+    }
+
+    /// Port Apache dibaca dari httpd.conf yang dipakai, bukan dari pengaturan.
+    /// Berkasnya sengaja berbeda dari pengaturan: pengguna bisa menyuntingnya
+    /// sendiri, dan Larasan tidak boleh mengaku port pengaturan sebagai
+    /// keadaan.
+    #[test]
+    fn port_apache_dibaca_dari_httpd_conf_bukan_dari_pengaturan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        siapkan_apache(
+            &engine,
+            "2.4.72",
+            "ServerRoot \"C:/Apache24\"\nListen 80\n",
+            &[],
+        );
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72".to_string()];
+            component.active = Some("2.4.72".to_string());
+        }
+        let mut settings = engine.settings();
+        settings.http_port = 8080;
+        settings.https_port = 8443;
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan tersimpan");
+
+        // Konfigurasi yang benar-benar dipakai berbeda dari pengaturan.
+        let conf = engine.layout().etc().join("apache").join("httpd.conf");
+        std::fs::write(&conf, "Listen 127.0.0.1:80\nListen 127.0.0.1:8443\n").expect("tulis");
+
+        let statuses = engine.service_statuses();
+        let apache = statuses
+            .iter()
+            .find(|status| status.id == "apache")
+            .expect("apache punya status");
+        let port = apache.port_aktif.clone().expect("apache punya port_aktif");
+        assert_eq!(
+            port.ports,
+            vec![80, 8443],
+            "port harus dari httpd.conf, bukan 8080 dari pengaturan"
+        );
+        assert!(port.galat.is_none(), "galat: {:?}", port.galat);
+        assert!(
+            port.berkas[0].ends_with("httpd.conf"),
+            "berkas sumber harus dilaporkan: {:?}",
+            port.berkas
+        );
+    }
+
+    /// Konfigurasi yang tidak terbaca menghasilkan "unknown", bukan angka
+    /// pengaturan. Uji ini merah kalau pembacaan jatuh kembali ke pengaturan.
+    #[test]
+    fn port_apache_tidak_terbaca_jadi_unknown_bukan_angka_pengaturan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        siapkan_apache(
+            &engine,
+            "2.4.72",
+            "ServerRoot \"C:/Apache24\"\nListen 80\n",
+            &[],
+        );
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72".to_string()];
+            component.active = Some("2.4.72".to_string());
+        }
+        let mut settings = engine.settings();
+        settings.http_port = 8080;
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan tersimpan");
+        let conf = engine.layout().etc().join("apache").join("httpd.conf");
+        std::fs::remove_file(&conf).expect("hapus konfigurasi");
+
+        let statuses = engine.service_statuses();
+        let apache = statuses
+            .iter()
+            .find(|status| status.id == "apache")
+            .expect("apache punya status");
+        let port = apache.port_aktif.clone().expect("apache punya port_aktif");
+        assert!(
+            port.ports.is_empty(),
+            "port tidak terbaca, jadi tidak boleh ada angka: {:?}",
+            port.ports
+        );
+        assert_eq!(port.utama(), None);
+        let galat = port.galat.clone().unwrap_or_default();
+        assert!(
+            galat.contains("httpd.conf"),
+            "galat harus menyebut berkas yang dicoba: {galat}"
+        );
+        assert!(
+            port.berkas
+                .iter()
+                .any(|berkas| berkas.ends_with("httpd.conf")),
+            "berkas yang dicoba harus dilaporkan: {:?}",
+            port.berkas
+        );
+    }
+
+    /// Port situs dan port FastCGI-nya dibaca dari berkas vhost situs itu.
+    #[test]
+    fn port_situs_dan_fastcgi_dibaca_dari_berkas_vhost() {
+        let dir = crate::testutil::tempdir_aman();
+        let engine = engine_di(dir.path());
+        let www = engine.layout().www();
+        std::fs::create_dir_all(www.join("blog")).expect("folder situs");
+        std::fs::write(www.join("blog").join("index.php"), "<?php echo 1;").expect("index");
+        let vhosts = engine.layout().vhost_dir();
+        std::fs::create_dir_all(&vhosts).expect("folder vhost");
+        std::fs::write(
+            vhosts.join("apache-blog.conf"),
+            "<VirtualHost *:8080>\n    ServerName blog.test\n    <FilesMatch \"\\.php$\">\n        SetHandler \"proxy:fcgi://127.0.0.1:9001\"\n    </FilesMatch>\n</VirtualHost>\n",
+        )
+        .expect("vhost");
+
+        let sites = engine.sites().expect("daftar situs");
+        let blog = sites
+            .iter()
+            .find(|site| site.name == "blog")
+            .expect("situs blog");
+        let port = blog.port.clone().expect("situs punya port");
+        assert_eq!(port.ports, vec![8080]);
+        assert!(
+            port.berkas[0].ends_with("apache-blog.conf"),
+            "berkas vhost harus disebut: {:?}",
+            port.berkas
+        );
+        let php = blog.port_php.clone().expect("situs PHP punya port FastCGI");
+        assert_eq!(php.ports, vec![9001]);
+        assert!(
+            blog.url.ends_with(":8080"),
+            "alamat situs harus memakai port vhost, bukan port pengaturan: {}",
+            blog.url
+        );
+    }
+
+    /// Port MariaDB dibaca dari my.ini yang dipakai `--defaults-file`.
+    #[test]
+    fn port_mysql_dibaca_dari_my_ini_bukan_dari_pengaturan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let bin = engine.layout().component_version_dir("mariadb", "11.4.4");
+        std::fs::create_dir_all(bin.join("bin")).expect("bin");
+        std::fs::write(bin.join("bin").join("mysqld.exe"), "stub").expect("exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.4".to_string()];
+            component.active = Some("11.4.4".to_string());
+        }
+        engine.rebuild_specs();
+        let my_ini = engine.layout().etc().join("mysql").join("my.ini");
+        std::fs::create_dir_all(my_ini.parent().expect("folder")).expect("folder my.ini");
+        std::fs::write(&my_ini, "[mysqld]\nport=3307\n").expect("my.ini");
+
+        let statuses = engine.service_statuses();
+        let mysql = statuses
+            .iter()
+            .find(|status| status.id == "mysql")
+            .expect("mysql punya status");
+        let port = mysql.port_aktif.clone().expect("mysql punya port_aktif");
+        assert_eq!(
+            port.ports,
+            vec![3307],
+            "port harus dari my.ini, bukan 3306 dari pengaturan"
+        );
+    }
+
+    /// Port FastCGI PHP dibaca dari perintah yang dipakai menyalakannya.
+    ///
+    /// Versi yang port-nya sudah tersimpan memakai port itu walau pengaturan
+    /// sudah diubah, jadi angka di pengaturan bukan keadaan.
+    #[test]
+    fn port_fastcgi_php_dibaca_dari_perintah_yang_dipakai() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi_dir = engine.layout().component_version_dir("php", "8.3.14");
+        std::fs::create_dir_all(&versi_dir).expect("folder versi");
+        std::fs::write(versi_dir.join("php-cgi.exe"), "stub").expect("exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("php".to_string())
+                .or_default();
+            component.versions = vec!["8.3.14".to_string()];
+            component.active = Some("8.3.14".to_string());
+        }
+        // Port versi ini sudah tersimpan dari sesi sebelumnya.
+        engine.state_mut().set_php_fpm_port("8.3.14", 9000);
+        let mut settings = engine.settings();
+        settings.php_fastcgi_port = 9100;
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan tersimpan");
+        let www = engine.layout().www();
+        std::fs::create_dir_all(www.join("blog")).expect("folder situs");
+        std::fs::write(www.join("blog").join("index.php"), "<?php echo 1;").expect("index");
+        engine.rebuild_specs();
+
+        let statuses = engine.service_statuses();
+        let php = statuses
+            .iter()
+            .find(|status| status.id == "php")
+            .expect("php punya status");
+        let port = php.port_aktif.clone().expect("php punya port_aktif");
+        assert_eq!(
+            port.ports,
+            vec![9000],
+            "port harus dari argumen -b yang dipakai, bukan 9100 dari pengaturan"
+        );
+        assert!(
+            port.berkas[0].contains("-b"),
+            "sumbernya harus disebut sebagai perintah -b: {:?}",
+            port.berkas
         );
     }
 
