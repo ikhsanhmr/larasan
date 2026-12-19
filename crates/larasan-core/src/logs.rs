@@ -37,12 +37,78 @@ pub fn tail(path: &Path, max_lines: usize) -> Result<Vec<String>> {
         collected = buffer;
     }
 
-    let text = String::from_utf8_lossy(&collected).to_string();
-    let mut lines: Vec<String> = text.lines().map(|line| line.to_string()).collect();
-    if lines.len() > max_lines {
-        lines = lines.split_off(lines.len() - max_lines);
+    // C2: berkas biner tidak ditampilkan sebagai teks rusak. Penampil log
+    // bukan hex viewer, dan teks yang kacau membuat pengguna mengira lognya
+    // rusak padahal berkasnya memang bukan teks.
+    if tampak_biner(&collected) {
+        return Err(Error::config(format!(
+            "{} is not a text log: it contains binary data, so Larasan will not show it. Open it with the program that wrote it.",
+            path.display()
+        )));
     }
-    Ok(lines)
+
+    let teks = String::from_utf8_lossy(&collected).to_string();
+    let mut lines: Vec<String> = teks.lines().map(|line| line.to_string()).collect();
+    // Jendela baca bisa mulai di tengah baris: bagian awal baris pertama tidak
+    // ikut terbaca, dan itu harus terlihat, bukan tampak seperti baris utuh.
+    let mulai_di_tengah = position > 0 || (collected.len() as u64) >= MAX_BYTES;
+    if lines.len() > max_lines {
+        let dibuang = lines.len() - max_lines;
+        lines = lines.split_off(dibuang);
+    }
+    let mut hasil: Vec<String> = Vec::with_capacity(lines.len());
+    for (nomor, line) in lines.into_iter().enumerate() {
+        let mut baris = potong_baris(&line);
+        if nomor == 0 && mulai_di_tengah {
+            baris = format!("{AWAL_TERPOTONG}{baris}");
+        }
+        hasil.push(baris);
+    }
+    Ok(hasil)
+}
+
+/// Batas panjang satu baris yang ditampilkan. Satu baris raksasa (mis. satu
+/// baris JSON tanpa newline) tidak boleh mengisi seluruh penampil log.
+const MAX_CHARS_PER_LINE: usize = 2000;
+
+/// Penanda bahwa awal baris pertama tidak ikut terbaca.
+const AWAL_TERPOTONG: &str = "... [earlier part of this line not shown] ";
+
+/// Memotong baris yang terlalu panjang DAN menandainya.
+///
+/// Penandanya ikut terkirim ke UI, jadi pengguna melihat barisnya memang
+/// dipotong, bukan mengira lognya berhenti di tengah. Baris yang tidak
+/// terpotong dikembalikan apa adanya.
+fn potong_baris(line: &str) -> String {
+    let jumlah = line.chars().count();
+    if jumlah <= MAX_CHARS_PER_LINE {
+        return line.to_string();
+    }
+    let awal: String = line.chars().take(MAX_CHARS_PER_LINE).collect();
+    format!("{awal} ... [line cut: {MAX_CHARS_PER_LINE} of {jumlah} characters shown]")
+}
+
+/// Apakah isi ini bukan teks: ada byte NUL, atau penggantian UTF-8 terlalu
+/// banyak.
+fn tampak_biner(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes.contains(&0) {
+        return true;
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return false;
+    }
+    let teks = String::from_utf8_lossy(bytes);
+    let jumlah = teks.chars().count();
+    if jumlah == 0 {
+        return false;
+    }
+    let rusak = teks.chars().filter(|huruf| *huruf == '\u{FFFD}').count();
+    // Satu dua byte rusak masih wajar di log yang terganggu; seperlima isi
+    // berarti berkasnya memang bukan teks.
+    rusak * 5 > jumlah
 }
 
 fn count_newlines(bytes: &[u8]) -> usize {
@@ -83,5 +149,68 @@ mod tests {
     fn tail_file_hilang_memberi_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(tail(&dir.path().join("missing.log"), 5).is_err());
+    }
+
+    /// C1: baris yang lebih panjang dari batas dipotong DAN ditandai, supaya
+    /// pengguna tidak mengira lognya berhenti di tengah. Baris lain apa adanya.
+    #[test]
+    fn baris_panjang_dipotong_dengan_penanda_dan_baris_lain_utuh() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("app.log");
+        let panjang = "x".repeat(MAX_CHARS_PER_LINE + 500);
+        std::fs::write(&path, format!("baris pendek\n{panjang}\nbaris terakhir\n")).expect("tulis");
+
+        let lines = tail(&path, 10).expect("tail");
+        assert_eq!(lines[0], "baris pendek", "baris pendek tidak boleh berubah");
+        assert_eq!(
+            lines[2], "baris terakhir",
+            "baris pendek tidak boleh berubah"
+        );
+        let tengah = &lines[1];
+        assert!(
+            tengah.ends_with("characters shown]"),
+            "baris panjang harus ditandai: ...{}",
+            &tengah[tengah.len().saturating_sub(60)..]
+        );
+        assert!(
+            tengah.contains(&format!(
+                "{MAX_CHARS_PER_LINE} of {}",
+                MAX_CHARS_PER_LINE + 500
+            )),
+            "penanda harus menyebut berapa karakter yang ditampilkan"
+        );
+        assert_eq!(
+            tengah.chars().filter(|huruf| *huruf == 'x').count(),
+            MAX_CHARS_PER_LINE,
+            "isi yang ditampilkan harus tepat sepanjang batas"
+        );
+    }
+
+    /// C2: berkas biner ditolak dengan pesan yang bisa dibaca, bukan
+    /// ditampilkan sebagai teks rusak.
+    #[test]
+    fn berkas_biner_ditolak_dengan_pesan_jelas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("biner.log");
+        let mut isi: Vec<u8> = Vec::new();
+        for nomor in 0..64u8 {
+            isi.extend_from_slice(&[0x00, 0x01, nomor, 0xFF, 0x7F]);
+        }
+        std::fs::write(&path, &isi).expect("tulis");
+
+        let pesan = tail(&path, 10)
+            .expect_err("berkas biner harus ditolak")
+            .to_string();
+        assert!(pesan.contains("not a text log"), "{pesan}");
+        assert!(
+            pesan.contains("binary data"),
+            "pesan harus menyebut sebabnya: {pesan}"
+        );
+
+        // Log teks biasa, termasuk UTF-8 dengan aksen, tetap terbaca.
+        let teks = dir.path().join("teks.log");
+        std::fs::write(&teks, "café sudah siap\nnpm install selesai\n").expect("tulis");
+        let lines = tail(&teks, 10).expect("log teks harus terbaca");
+        assert_eq!(lines[0], "café sudah siap");
     }
 }

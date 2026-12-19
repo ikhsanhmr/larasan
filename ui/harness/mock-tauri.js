@@ -292,6 +292,17 @@
       if (cmd === "set_site_paused") return syncReport();
       if (cmd === "tail_log") {
         if (LOGFAIL) throw "could not read C:\\laragon\\logs\\apache.log: access is denied";
+        // C2: berkas biner ditolak backend dengan pesan yang bisa dibaca.
+        if (PARAMS.get("logbiner") === "1") {
+          throw "C:\\laragon\\logs\\apache.log is not a text log: it contains binary data, so Larasan will not show it. Open it with the program that wrote it.";
+        }
+        // C1: satu baris panjang yang sudah dipotong backend, ditandai.
+        if (PARAMS.get("logcut") === "1") {
+          return [
+            "[Wed Dec 18 17:40:02.113 2026] [mpm_winnt:notice] baris biasa yang utuh",
+            "yyyy ... [line cut: 2000 of 91234 characters shown]"
+          ];
+        }
         return [
           "[Wed Dec 18 17:40:02.113 2026] [mpm_winnt:notice] [pid 4412:tid 712] AH00455: Apache/2.4.62 (Win64) configured -- resuming normal operations",
           "[Wed Dec 18 17:40:02.114 2026] [core:notice] [pid 4412:tid 712] AH00094: Command line: 'httpd.exe -f C:/laragon/etc/apache2/httpd.conf'"

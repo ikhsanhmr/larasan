@@ -317,6 +317,7 @@ const openPath = async (doc, labels) => {
   ok("teks log memakai warna terang di tema gelap", getComputedStyle(pre).color !== "rgb(0, 0, 0)", getComputedStyle(pre).color);
   ok("panel log punya tombol Refresh", [...document.querySelectorAll("#panel-body .link-btn")].some((b) => b.textContent === "Refresh"));
 
+
   // Banner Sync sites untuk setiap bentuk SyncReport.
   const frame = async (query) => {
     const frameNode = document.createElement("iframe");
@@ -339,6 +340,47 @@ const openPath = async (doc, labels) => {
     frameNode.remove();
     return result;
   };
+
+  // C1 dan C2: penanda baris terpotong harus terlihat di penampil log, dan
+  // berkas biner harus ditolak dengan pesan yang bisa dibaca.
+  {
+    const f = await frame("logcut=1");
+    const d = f.contentWindow.document;
+    d.getElementById("menu-button").click();
+    await wait(200);
+    const logItem = [...d.querySelectorAll("#menu .menu-item")]
+      .find((node) => node.textContent === "Log");
+    if (logItem) {
+      logItem.click();
+      await wait(500);
+    }
+    const potong = [...d.querySelectorAll("#panel-body pre .log-cut")].map((n) => n.textContent);
+    const utuh = [...d.querySelectorAll("#panel-body pre .log-line")]
+      .filter((n) => !n.classList.contains("log-cut"))
+      .map((n) => n.textContent);
+    ok("penampil log menandai baris yang dipotong dan membiarkan baris lain apa adanya",
+      potong.length === 1 && potong[0].includes("[line cut: 2000 of 91234 characters shown]") &&
+        utuh.some((teks) => teks.includes("baris biasa yang utuh")),
+      "terpotong: " + potong.join(" | ") + " / utuh: " + utuh.length);
+    f.remove();
+
+    const g = await frame("logbiner=1");
+    const gd = g.contentWindow.document;
+    gd.getElementById("menu-button").click();
+    await wait(200);
+    const logItem2 = [...gd.querySelectorAll("#menu .menu-item")]
+      .find((node) => node.textContent === "Log");
+    if (logItem2) {
+      logItem2.click();
+      await wait(500);
+    }
+    const galat = gd.querySelector("#panel-body .panel-error");
+    ok("penampil log menolak berkas biner dengan pesan yang menyebut sebabnya",
+      !!galat && !galat.classList.contains("hidden") &&
+        galat.textContent.includes("not a text log"),
+      galat ? galat.textContent.slice(0, 90) : "tidak ada pesan");
+    g.remove();
+  }
 
   const reloaded = await syncBanner("sync=reloaded");
   ok("sync: Apache disebut restarted, bukan reloaded", reloaded.text === "3 vhost files written, hosts updated, Apache restarted.", reloaded.text);
