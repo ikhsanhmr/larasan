@@ -11709,10 +11709,14 @@ mod tests {
             "mysqldump",
             ".exe"
         ));
-        // Nama yang hanya berakhiran sama tidak boleh lolos.
-        assert!(!nama_berkas_sama(
+        // Nama yang hanya berakhiran sama tidak boleh lolos. Ekstensinya
+        // disebut eksplisit: dengan nama_berkas_sama, di Windows assertion ini
+        // lulus bukan karena menolak akhiran yang mirip, tetapi karena
+        // harapannya ber-ekstensi .exe sedangkan path-nya tidak.
+        assert!(!nama_berkas_sama_dengan_ekstensi(
             Path::new("/x/bin/notmysqldump"),
-            "mysqldump"
+            "mysqldump",
+            ""
         ));
         assert!(!nama_berkas_sama_dengan_ekstensi(
             Path::new("C:/x/bin/notmysqldump.exe"),
