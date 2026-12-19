@@ -1798,20 +1798,6 @@ impl Larasan {
         ))
     }
 
-    /// Isi my.ini yang seharusnya, dibuat di memori.
-    fn mysql_conf_contents(&self) -> Result<String> {
-        let base = self
-            .active_dir("mariadb")
-            .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
-        let data = self.layout.data().join("mysql");
-        Ok(format!(
-            "# dibuat otomatis oleh Larasan\n[mysqld]\nbasedir=\"{base}\"\ndatadir=\"{data}\"\nport={port}\nbind-address=127.0.0.1\nskip-name-resolve\n\n[client]\nport={port}\nhost=127.0.0.1\n",
-            base = self.layout.config_path(&base),
-            data = self.layout.config_path(&data),
-            port = self.state.settings.mysql_port
-        ))
-    }
-
     /// Mencari berkas mkcert apa pun namanya di folder komponen, memilih yang
     /// paling baru kalau ada beberapa.
     fn mkcert_exe(&self) -> Option<PathBuf> {
@@ -3095,21 +3081,36 @@ impl Larasan {
         let mysql_installed = self.component_exe("mariadb", "bin/mysqld.exe").is_some();
         let mysql_target = self.layout.etc().join("mysql").join("my.ini");
         if mysql_installed {
-            if conf_needs_rewrite(&mysql_target, &format!("port={}", settings.mysql_port)) {
-                match self.mysql_conf_contents() {
-                    Ok(text) => {
-                        if let Err(err) = crate::paths::write_atomic(&mysql_target, text.as_bytes())
-                        {
-                            problems.push(format!("my.ini: {err}"));
+            // B-22: my.ini milik pengguna disunting di tempat, bukan ditulis
+            // ulang. Dulu seluruh berkas dibuat ulang dari pola bawaan setiap
+            // kali port berubah, sehingga max_connections, komentar, dan
+            // suntingan lain pengguna hilang. Hanya direktif port di bagian
+            // [mysqld] dan [client] yang diganti; baris lain tetap kata per
+            // kata.
+            if let Ok(isi) = std::fs::read_to_string(&mysql_target) {
+                if !memakai_port(&isi, settings.mysql_port) {
+                    match sesuaikan_port_mysql(&isi, settings.mysql_port) {
+                        Some(baru) => {
+                            if let Err(err) =
+                                crate::paths::write_atomic(&mysql_target, baru.as_bytes())
+                            {
+                                problems.push(format!("my.ini: {err}"));
+                            }
                         }
+                        // Tidak ada bagian [mysqld]: berkas ini bukan my.ini
+                        // yang bisa disunting dengan aman, dan menulis ulang
+                        // seluruhnya berarti membuang isi pengguna.
+                        None => problems.push(format!(
+                            "my.ini has no [mysqld] section, so port {} could not be written; the file was left untouched",
+                            settings.mysql_port
+                        )),
                     }
-                    Err(err) => problems.push(format!("my.ini: {err}")),
                 }
             }
             if let Err(err) = self.ensure_mysql_conf() {
                 problems.push(format!("my.ini: {err}"));
             } else if let Ok(text) = std::fs::read_to_string(&mysql_target) {
-                if !text.contains(&format!("port={}", settings.mysql_port)) {
+                if !memakai_port(&text, settings.mysql_port) {
                     problems.push(format!(
                         "my.ini still does not use port {}",
                         settings.mysql_port
@@ -5529,6 +5530,98 @@ mod tests {
             "repair PHP yang gagal",
             true,
         );
+    }
+
+    /// B-22: mengubah port MySQL menyunting my.ini di tempat. Komentar dan
+    /// max_connections pengguna harus tetap ada, dan hanya satu direktif port
+    /// yang aktif di tiap bagian.
+    #[test]
+    fn b22_port_mysql_baru_menyunting_my_ini_di_tempat() {
+        let isi = "# suntingan saya, jangan dibuang\n[mysqld]\nbasedir=\"C:/larasan/bin/mariadb/11.4.4\"\ndatadir=\"C:/larasan/data/mysql\"\nport=3306\nmax_connections=500\n\n[client]\nport=3306\nhost=127.0.0.1\n";
+        let baru = sesuaikan_port_mysql(isi, 3307).expect("my.ini dengan [mysqld]");
+        assert!(baru.contains("# suntingan saya, jangan dibuang"), "{baru}");
+        assert!(baru.contains("max_connections=500"), "{baru}");
+        assert!(baru.contains("datadir=\"C:/larasan/data/mysql\""), "{baru}");
+        assert!(baru.contains("port=3307"), "{baru}");
+        assert!(!baru.contains("port=3306\n"), "{baru}");
+        // Satu direktif port aktif di [mysqld] dan satu di [client].
+        let aktif: Vec<&str> = baru
+            .lines()
+            .map(|baris| baris.trim())
+            .filter(|baris| baris.starts_with("port="))
+            .collect();
+        assert_eq!(aktif, vec!["port=3307", "port=3307"], "isi: {baru}");
+        // Jumlah baris tidak berubah: tidak ada baris yang hilang.
+        assert_eq!(isi.lines().count(), baru.lines().count(), "{baru}");
+    }
+
+    /// Direktif port ganda: hanya satu yang aktif, sisanya dikomentari, bukan
+    /// dihapus.
+    #[test]
+    fn b22_port_ganda_dikomentari_bukan_dihapus() {
+        let isi = "[mysqld]\nport=3306\nport=3306\nmax_connections=200\n";
+        let baru = sesuaikan_port_mysql(isi, 3310).expect("my.ini");
+        assert!(baru.contains("port=3310"), "{baru}");
+        assert!(baru.contains("# port=3306"), "{baru}");
+        assert!(baru.contains("max_connections=200"), "{baru}");
+        assert_eq!(
+            baru.lines().filter(|b| b.trim() == "port=3310").count(),
+            1,
+            "{baru}"
+        );
+    }
+
+    /// Berkas tanpa bagian [mysqld] bukan my.ini yang aman disunting: jangan
+    /// ditulis ulang, cukup dilaporkan.
+    #[test]
+    fn b22_berkas_tanpa_bagian_mysqld_tidak_ditulis_ulang() {
+        assert!(sesuaikan_port_mysql("[client]\nport=3306\n", 3307).is_none());
+        assert!(sesuaikan_port_mysql("", 3307).is_none());
+    }
+
+    /// Penanda port yang dipakai pemeriksaan harus menerima spasi di sekitar
+    /// "=", karena berkas hasil suntingan tangan boleh menulis "port = 3307".
+    #[test]
+    fn b22_penanda_port_menerima_spasi() {
+        assert!(memakai_port("[mysqld]\nport=3307\n", 3307));
+        assert!(memakai_port("[mysqld]\nport = 3307\n", 3307));
+        assert!(!memakai_port("[mysqld]\nport=3306\n", 3307));
+        assert!(!memakai_port("# port=3307\n", 3307));
+    }
+
+    /// Uji ujung ke ujung: port MySQL berubah, my.ini pengguna tetap utuh
+    /// kecuali direktif port.
+    #[test]
+    fn b22_rewrite_configs_mempertahankan_isi_my_ini() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let my_ini = engine.layout().etc().join("mysql").join("my.ini");
+        std::fs::create_dir_all(my_ini.parent().expect("folder")).expect("folder");
+        let lama = "# catatan pengguna\n[mysqld]\ndatadir=\"C:/larasan/data/mysql\"\nport=3306\nmax_connections=500\n";
+        std::fs::write(&my_ini, lama).expect("my.ini");
+        let versi = engine.layout().component_version_dir("mariadb", "11.4.4");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(versi.join("bin").join("mysqld.exe"), "stub").expect("exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.4".to_string()];
+            component.active = Some("11.4.4".to_string());
+        }
+        // Aturan: uji harus memanggil jalur yang benar-benar dijalankan
+        // aplikasi. Port diubah lewat apply_settings, bukan dengan menulis
+        // state atau memanggil rewrite_configs langsung.
+        let mut settings = engine.settings().clone();
+        settings.mysql_port = 3307;
+        engine.apply_settings(settings).expect("ubah port");
+        let baru = std::fs::read_to_string(&my_ini).expect("my.ini");
+        assert!(baru.contains("# catatan pengguna"), "{baru}");
+        assert!(baru.contains("max_connections=500"), "{baru}");
+        assert!(baru.contains("port=3307"), "{baru}");
+        assert!(!baru.contains("port=3306"), "{baru}");
     }
 
     /// Memasang versi MariaDB baru hanya menyesuaikan basedir di my.ini;
@@ -8674,6 +8767,87 @@ pub fn sesuaikan_direktif(konten: &str, kunci: &str, nilai: &str) -> String {
         teks.push('\n');
     }
     teks
+}
+
+/// B-22: apakah teks konfigurasi sudah memakai port ini pada direktif `port`
+/// yang aktif. Spasi di sekitar `=` diabaikan, karena berkas yang disunting
+/// tangan boleh menulis "port = 3307".
+fn memakai_port(konten: &str, port: u16) -> bool {
+    let diinginkan = port.to_string();
+    konten.lines().any(|baris| {
+        let rapi = baris.trim();
+        if rapi.starts_with('#') || rapi.starts_with(';') {
+            return false;
+        }
+        let Some((nama, nilai)) = rapi.split_once('=') else {
+            return false;
+        };
+        nama.trim().eq_ignore_ascii_case("port") && nilai.trim() == diinginkan
+    })
+}
+
+/// B-22: mengganti port di my.ini di tempat, tanpa menulis ulang berkasnya.
+///
+/// Hanya bagian `[mysqld]` dan `[client]` yang memakai direktif `port`.
+/// Direktif pertama yang aktif diganti, direktif ganda dikomentari (hanya satu
+/// yang boleh aktif), dan kalau bagiannya belum punya port, satu baris
+/// ditambahkan di akhir bagian itu. Baris lain, termasuk komentar dan
+/// `max_connections`, tidak disentuh. `None` kalau berkasnya tidak punya
+/// bagian `[mysqld]` sama sekali: berkas seperti itu bukan my.ini yang bisa
+/// disunting dengan aman.
+fn sesuaikan_port_mysql(konten: &str, port: u16) -> Option<String> {
+    fn target(bagian: &str) -> bool {
+        bagian == "mysqld" || bagian == "client"
+    }
+    let mut hasil: Vec<String> = Vec::new();
+    let mut bagian = String::new();
+    let mut ada_mysqld = false;
+    let mut sudah: Vec<String> = Vec::new();
+    for baris in konten.lines() {
+        let rapi = baris.trim();
+        if rapi.starts_with('[') && rapi.ends_with(']') {
+            if target(&bagian) && !sudah.contains(&bagian) {
+                hasil.push(format!("port={port}"));
+                sudah.push(bagian.clone());
+            }
+            bagian = rapi
+                .trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .to_ascii_lowercase();
+            if bagian == "mysqld" {
+                ada_mysqld = true;
+            }
+            hasil.push(baris.to_string());
+            continue;
+        }
+        let aktif = !rapi.starts_with('#') && !rapi.starts_with(';');
+        let nama = rapi
+            .split(|c: char| c.is_whitespace() || c == '=')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if aktif && nama == "port" && target(&bagian) {
+            if !sudah.contains(&bagian) {
+                hasil.push(format!("port={port}"));
+                sudah.push(bagian.clone());
+            } else {
+                hasil.push(format!("# {baris}"));
+            }
+            continue;
+        }
+        hasil.push(baris.to_string());
+    }
+    if target(&bagian) && !sudah.contains(&bagian) {
+        hasil.push(format!("port={port}"));
+    }
+    if !ada_mysqld {
+        return None;
+    }
+    let mut teks = hasil.join("\n");
+    if konten.ends_with('\n') || !konten.is_empty() {
+        teks.push('\n');
+    }
+    Some(teks)
 }
 
 /// Semua berkas di dalam folder Include, rekursif dengan batas kedalaman.
