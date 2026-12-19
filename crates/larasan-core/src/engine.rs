@@ -111,6 +111,11 @@ pub struct Snapshot {
     pub notes: Vec<String>,
     /// Keterangan sambungan database awal (user, database, port, berkas sandi).
     pub databases: Vec<dbinit::Access>,
+    /// Folder proyek pengguna (`Documents\Larasan\www` pada pemasangan biasa).
+    pub www_path: PathBuf,
+    /// Peringatan tetap: folder proyek masih di dalam folder pemasangan, jadi
+    /// hilang kalau aplikasi dicopot. `None` berarti lokasinya aman.
+    pub peringatan_lokasi: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -220,6 +225,10 @@ pub struct Larasan {
 
 impl Larasan {
     pub fn open(layout: Layout) -> Result<Self> {
+        // U-1: pemasangan lama menyimpan proyek dan data di dalam folder
+        // pemasangan, dan uninstaller menghapus folder itu. Pindahkan sekali
+        // sebelum apa pun dibaca, lalu catat hasilnya.
+        let migrasi = layout.migrasi_sekali();
         layout.ensure()?;
         let mut state = State::load(&layout.state_file())?;
         let elevated = platform::is_elevated();
@@ -257,6 +266,10 @@ impl Larasan {
         // padahal salinan lengkapnya ada di sebelahnya.
         if let Some(pesan) = engine.pulihkan_cadangan_versi() {
             engine.state.load_notes.push(pesan);
+        }
+        for catatan in migrasi {
+            crate::cleanup::catat(&engine.layout, &catatan);
+            engine.state.load_notes.push(catatan);
         }
         if let Some(pesan) = engine.catatan_situs_setengah_jadi() {
             engine.state.load_notes.push(pesan);
@@ -4079,7 +4092,21 @@ impl Larasan {
             hosts_path: self.hosts_path.clone(),
             notes,
             databases: vec![dbinit::access(&self.layout, self.state.settings.mysql_port)],
+            www_path: self.layout.www(),
+            peringatan_lokasi: self.peringatan_lokasi(),
         }
+    }
+
+    /// Peringatan yang harus tampil TERUS, bukan sekali di banner: proyek yang
+    /// masih berada di folder pemasangan akan hilang saat aplikasi dicopot.
+    pub fn peringatan_lokasi(&self) -> Option<String> {
+        if self.layout.proyek_di_folder_aplikasi() {
+            return Some(format!(
+                "Your projects are stored in {}, inside the Larasan program folder. Uninstalling Larasan deletes that folder, and your projects with it. Move the www folder somewhere else, for example Documents, before you uninstall.",
+                self.layout.www().display()
+            ));
+        }
+        None
     }
 
     pub fn hosts_block_preview(&self) -> Result<String> {

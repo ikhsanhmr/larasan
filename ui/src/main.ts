@@ -87,6 +87,8 @@ type Snapshot = {
   hosts_path: string;
   notes: string[];
   databases?: DatabaseAccess[];
+  www_path?: string;
+  peringatan_lokasi?: string | null;
 };
 
 // Keterangan sambungan database awal yang dibuat engine setelah service
@@ -1313,6 +1315,32 @@ function openSettings(): void {
     // Kaki panel menempel di dasar: padding bawah badan panel dilepas supaya
     // tidak ada baris isi yang menyembul di bawah tombol Save.
     el("panel-body").classList.add("settings-body");
+    // Lokasi proyek dan peringatan lokasi. Peringatan ini harus tetap terlihat
+    // selama folder proyek berada di folder pemasangan: proyek pengguna hilang
+    // kalau aplikasi dicopot, dan itu tidak boleh baru diketahui sesudahnya.
+    if (snapshot?.peringatan_lokasi) {
+      const warn = document.createElement("p");
+      warn.className = "settings-warning";
+      warn.setAttribute("role", "alert");
+      warn.textContent = snapshot.peringatan_lokasi;
+      body.appendChild(warn);
+    }
+    if (snapshot?.www_path) {
+      const where = document.createElement("div");
+      where.className = "settings-path";
+      const label = document.createElement("span");
+      label.textContent = `Projects folder: ${snapshot.www_path}`;
+      const open = document.createElement("button");
+      open.className = "link-btn panel-btn";
+      open.textContent = "Open in Explorer";
+      open.title = `Open ${snapshot.www_path}`;
+      open.addEventListener("click", () => {
+        void call("open_path", { kind: "www" }).catch(() => undefined);
+      });
+      where.append(label, open);
+      body.appendChild(where);
+    }
+
     const inputs = new Map<FieldKey, HTMLInputElement>();
     const errors = new Map<FieldKey, HTMLSpanElement>();
 

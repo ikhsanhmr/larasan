@@ -82,6 +82,37 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     hasil
 }
 
+/// Memindahkan folder ke lokasi baru. `rename` dipakai lebih dulu karena
+/// cepat dan atomik; kalau gagal karena beda volume, isinya disalin lalu
+/// sumbernya dihapus. Salinan ganda tanpa pemberitahuan tidak boleh terjadi:
+/// kegagalan apa pun dikembalikan sebagai galat.
+fn pindahkan_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
+    if let Some(parent) = baru.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(lama, baru) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            salin_folder(lama, baru)?;
+            std::fs::remove_dir_all(lama)
+        }
+    }
+}
+
+fn salin_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(baru)?;
+    for item in std::fs::read_dir(lama)? {
+        let item = item?;
+        let tujuan = baru.join(item.file_name());
+        if item.file_type()?.is_dir() {
+            salin_folder(&item.path(), &tujuan)?;
+        } else {
+            std::fs::copy(item.path(), &tujuan)?;
+        }
+    }
+    Ok(())
+}
+
 /// Menentukan root folder aplikasi dari nilai `LARASAN_ROOT`. Root relatif
 /// tidak dipakai apa adanya: kalau dibiarkan, `data` dan `www` mengikuti folder
 /// kerja proses dan Apache menerima DocumentRoot relatif. Root relatif
@@ -122,24 +153,99 @@ pub fn resolve_root(value: Option<PathBuf>, exe_dir: Option<&Path>) -> Result<Pa
     Ok(bersih)
 }
 
+/// Folder data dan proyek pengguna di luar folder pemasangan.
+///
+/// Windows: data di `%APPDATA%\Larasan`, proyek di
+/// `%USERPROFILE%\Documents\Larasan\www` supaya terlihat di Explorer dan
+/// ikut tercadang. Sistem lain memakai XDG/HOME untuk tes di Linux.
+fn lokasi_pengguna() -> (PathBuf, PathBuf) {
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let profil = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| appdata.clone());
+        (
+            appdata.join("Larasan"),
+            profil.join("Documents").join("Larasan").join("www"),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let dasar = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        let dokumen = std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Documents"))
+            .unwrap_or_else(std::env::temp_dir);
+        (dasar.join("larasan"), dokumen.join("Larasan").join("www"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     root: PathBuf,
+    /// Folder data pengguna di luar folder pemasangan (`%APPDATA%\Larasan`).
+    /// `None` berarti mode portabel: semuanya di dalam root.
+    home: Option<PathBuf>,
+    /// Folder proyek pengguna di luar folder pemasangan
+    /// (`Documents\Larasan\www`). `None` berarti mode portabel.
+    projects: Option<PathBuf>,
 }
 
 impl Layout {
+    /// Mode portabel: seluruh isi di dalam satu folder. Dipakai tes dan
+    /// pemakaian dari USB.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            home: None,
+            projects: None,
+        }
+    }
+
+    /// Mode terpasang: data dan proyek di luar folder pemasangan, karena
+    /// uninstaller menghapus folder pemasangan.
+    pub fn with_home(
+        root: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+        projects: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            home: Some(home.into()),
+            projects: Some(projects.into()),
+        }
+    }
+
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    pub fn projects(&self) -> Option<&Path> {
+        self.projects.as_deref()
     }
 
     /// Root folder aplikasi: `LARASAN_ROOT` kalau diset (dipakai tes dan
     /// pemakaian portabel), kalau tidak folder tempat larasan.exe berada.
     pub fn discover() -> Result<Self> {
         let value = std::env::var_os(ROOT_ENV).map(PathBuf::from);
+        let portabel = value.is_some();
         let exe = std::env::current_exe().ok();
         let exe_dir = exe.as_deref().and_then(Path::parent);
         let root = resolve_root(value, exe_dir)?;
-        Ok(Self::new(root))
+        if portabel {
+            // LARASAN_ROOT berarti pengguna memilih mode portabel: semua di
+            // dalam satu folder, termasuk data dan proyek.
+            return Ok(Self::new(root));
+        }
+        let (home, projects) = lokasi_pengguna();
+        Ok(Self::with_home(root, home, projects))
     }
 
     pub fn root(&self) -> &Path {
@@ -151,11 +257,17 @@ impl Layout {
     }
 
     pub fn www(&self) -> PathBuf {
-        self.root.join("www")
+        match &self.projects {
+            Some(projects) => projects.clone(),
+            None => self.root.join("www"),
+        }
     }
 
     pub fn data(&self) -> PathBuf {
-        self.root.join("data")
+        match &self.home {
+            Some(home) => home.join("data"),
+            None => self.root.join("data"),
+        }
     }
 
     pub fn etc(&self) -> PathBuf {
@@ -196,7 +308,12 @@ impl Layout {
     }
 
     pub fn cert_dir(&self) -> PathBuf {
-        self.etc().join("certs")
+        match &self.home {
+            // Sertifikat ikut data: pembaruan atau pemasangan ulang aplikasi
+            // tidak boleh membuat pengguna membuat ulang sertifikat situsnya.
+            Some(home) => home.join("certs"),
+            None => self.etc().join("certs"),
+        }
     }
 
     pub fn component_dir(&self, id: &str) -> PathBuf {
@@ -205,6 +322,59 @@ impl Layout {
 
     pub fn component_version_dir(&self, id: &str, version: &str) -> PathBuf {
         self.component_dir(id).join(version)
+    }
+
+    /// Apakah folder proyek masih di dalam folder pemasangan. Kalau ya, proyek
+    /// pengguna akan hilang saat aplikasi dicopot, jadi UI harus memperingatkan
+    /// terus, bukan sekali.
+    pub fn proyek_di_folder_aplikasi(&self) -> bool {
+        self.home.is_some() && self.www().starts_with(&self.root)
+    }
+
+    /// Memindahkan folder lama dari dalam folder pemasangan ke lokasi pengguna.
+    /// Hanya untuk pemasangan yang sudah ada: folder tujuan yang sudah berisi
+    /// tidak ditimpa, dan folder lama yang tidak bisa dipindah dilaporkan
+    /// apa adanya, bukan dibiarkan tanpa catatan.
+    pub fn migrasi_sekali(&self) -> Vec<String> {
+        let mut catatan = Vec::new();
+        if self.home.is_none() {
+            return catatan;
+        }
+        let pasangan = [
+            (self.root.join("www"), self.www(), "projects"),
+            (self.root.join("data"), self.data(), "settings and data"),
+            (
+                self.etc().join("certs"),
+                self.cert_dir(),
+                "site certificates",
+            ),
+        ];
+        for (lama, baru, label) in pasangan {
+            if lama == baru || !lama.exists() {
+                continue;
+            }
+            if baru.exists() {
+                catatan.push(format!(
+                    "{label} were left in {} because {} already exists; whatever is still in the app folder will be lost if Larasan is uninstalled",
+                    lama.display(),
+                    baru.display()
+                ));
+                continue;
+            }
+            match pindahkan_folder(&lama, &baru) {
+                Ok(()) => catatan.push(format!(
+                    "moved {label} from {} to {}",
+                    lama.display(),
+                    baru.display()
+                )),
+                Err(err) => catatan.push(format!(
+                    "{label} could not be moved from {} to {} ({err}), so they stay in the app folder and will be lost if Larasan is uninstalled",
+                    lama.display(),
+                    baru.display()
+                )),
+            }
+        }
+        catatan
     }
 
     /// Membuat semua folder dasar. Aman dipanggil berulang.
@@ -307,5 +477,97 @@ mod tests {
             layout.root(),
             folder.join("data")
         );
+    }
+
+    #[test]
+    fn u1_proyek_dan_data_di_luar_folder_pemasangan() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("Program Files/Larasan");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        let layout = Layout::with_home(&root, &home, &projects);
+        assert_eq!(layout.www(), projects);
+        assert_eq!(layout.data(), home.join("data"));
+        assert_eq!(layout.cert_dir(), home.join("certs"));
+        // Yang bisa diunduh ulang tetap di folder pemasangan.
+        assert_eq!(layout.bin(), root.join("bin"));
+        assert_eq!(layout.etc(), root.join("etc"));
+        assert!(!layout.proyek_di_folder_aplikasi());
+    }
+
+    #[test]
+    fn u1_portabel_tetap_di_dalam_satu_folder() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        assert_eq!(layout.www(), dir.path().join("www"));
+        assert_eq!(layout.data(), dir.path().join("data"));
+        assert_eq!(layout.cert_dir(), dir.path().join("etc/certs"));
+        // Mode portabel tidak punya uninstaller, jadi tidak ada peringatan.
+        assert!(!layout.proyek_di_folder_aplikasi());
+    }
+
+    #[test]
+    fn u1_migrasi_memindahkan_proyek_data_dan_sertifikat() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("www/blog")).expect("www");
+        std::fs::write(root.join("www/blog/index.php"), "<?php").expect("index");
+        std::fs::create_dir_all(root.join("data")).expect("data");
+        std::fs::write(root.join("data/state.json"), "{}").expect("state");
+        std::fs::create_dir_all(root.join("etc/certs")).expect("certs");
+        std::fs::write(root.join("etc/certs/blog.pem"), "pem").expect("pem");
+
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        assert_eq!(catatan.len(), 3, "{catatan:?}");
+        assert!(
+            catatan.iter().all(|baris| baris.starts_with("moved")),
+            "{catatan:?}"
+        );
+        assert!(projects.join("blog/index.php").is_file());
+        assert!(home.join("data/state.json").is_file());
+        assert!(home.join("certs/blog.pem").is_file());
+        // Tidak ada salinan ganda.
+        assert!(!root.join("www").exists());
+        assert!(!root.join("data").exists());
+        assert!(!root.join("etc/certs").exists());
+        // Sekali jalan: pemanggilan kedua tidak melakukan apa pun.
+        assert!(layout.migrasi_sekali().is_empty());
+    }
+
+    #[test]
+    fn u1_migrasi_tidak_menimpa_dan_melaporkannya() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("www/lama")).expect("www");
+        std::fs::create_dir_all(&projects).expect("tujuan");
+        std::fs::write(projects.join("baru.txt"), "baru").expect("isi");
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        assert!(
+            catatan.iter().any(|baris| baris.contains("left in")
+                && baris.contains("lost if Larasan is uninstalled")),
+            "{catatan:?}"
+        );
+        assert!(
+            root.join("www/lama").is_dir(),
+            "folder lama tidak boleh dihapus"
+        );
+        assert!(
+            projects.join("baru.txt").is_file(),
+            "folder tujuan tidak boleh ditimpa"
+        );
+    }
+
+    #[test]
+    fn u1_peringatan_tetap_kalau_proyek_masih_di_folder_aplikasi() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let layout = Layout::with_home(&root, dir.path().join("AppData/Larasan"), root.join("www"));
+        assert!(layout.proyek_di_folder_aplikasi());
     }
 }
