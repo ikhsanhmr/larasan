@@ -98,12 +98,32 @@ fn listen_table() -> Option<String> {
 /// Membaca tabel socket dari `netstat -ano` (Windows) atau `ss -ltnp` (Linux).
 pub fn parse_owner(text: &str, port: u16) -> Option<u32> {
     let suffix = format!(":{port}");
-    let wildcard = format!(":{port}*");
     for line in text.lines() {
-        let has_port = line
-            .split_whitespace()
-            .any(|token| token.ends_with(&suffix) || token.ends_with(&wildcard));
-        if !has_port {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        // Hanya baris yang benar-benar mendengarkan di port itu. Kolom alamat
+        // tujuan (Foreign/Peer) juga bisa berakhiran ":<port>" pada koneksi
+        // keluar, dan PID di baris itu milik klien, bukan pemilik port: pesan
+        // galatnya akan menunjuk program yang salah.
+        let lokal = if tokens
+            .first()
+            .map(|token| token.eq_ignore_ascii_case("LISTEN"))
+            .unwrap_or(false)
+        {
+            // ss -ltnp: State Recv-Q Send-Q Local:Port Peer:Port Process
+            tokens.get(3).copied()
+        } else if tokens
+            .iter()
+            .any(|token| token.eq_ignore_ascii_case("LISTENING"))
+        {
+            // netstat -ano: Proto Local Foreign State PID
+            tokens.get(1).copied()
+        } else {
+            None
+        };
+        let Some(lokal) = lokal else {
+            continue;
+        };
+        if !lokal.ends_with(&suffix) {
             continue;
         }
         if let Some(idx) = line.find("pid=") {
@@ -115,7 +135,7 @@ pub fn parse_owner(text: &str, port: u16) -> Option<u32> {
                 return Some(pid);
             }
         }
-        if let Some(last) = line.split_whitespace().last() {
+        if let Some(last) = tokens.last() {
             if let Ok(pid) = last.parse::<u32>() {
                 return Some(pid);
             }
@@ -165,5 +185,27 @@ mod tests {
     fn parse_owner_ss_linux() {
         let text = "State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0      511          0.0.0.0:8080      0.0.0.0:*     users:((\"nginx\",pid=1234,fd=6))\n";
         assert_eq!(parse_owner(text, 8080), Some(1234));
+    }
+
+    /// Baris koneksi keluar (ESTABLISHED) menyebut port tujuan di kolom
+    /// Foreign Address. Port itu bukan milik proses klien, jadi PID-nya tidak
+    /// boleh dilaporkan sebagai pemilik port: pesan galatnya akan menunjuk
+    /// program yang salah.
+    #[test]
+    fn parse_owner_mengabaikan_koneksi_keluar() {
+        let text = "Active Connections\n\n  Proto  Local Address          Foreign Address        State           PID\n  TCP    127.0.0.1:52000        127.0.0.1:8080         ESTABLISHED     5555\n  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       4321\n";
+        assert_eq!(
+            parse_owner(text, 8080),
+            Some(4321),
+            "pemilik port adalah pendengar, bukan klien yang terhubung ke sana"
+        );
+    }
+
+    /// Port yang hanya muncul sebagai tujuan koneksi tidak punya pemilik yang
+    /// bisa dilaporkan.
+    #[test]
+    fn parse_owner_tanpa_baris_listening_tidak_menebak() {
+        let text = "  TCP    127.0.0.1:52000        127.0.0.1:8080         ESTABLISHED     5555\n";
+        assert_eq!(parse_owner(text, 8080), None);
     }
 }

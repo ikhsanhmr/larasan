@@ -1818,9 +1818,10 @@ function openSettings(): void {
             portsStatus.textContent = text;
             banner(text, "success");
             await refresh();
-            // Hanya port yang bisa dipindah perintah ini yang disegarkan;
-            // isian lain yang sedang diketik pengguna tidak disentuh.
-            for (const key of ["http_port", "mysql_port"] as const) {
+            // Port yang bisa dipindah perintah ini disegarkan, termasuk HTTPS:
+            // Apache selalu mendengarkan port HTTPS, jadi port itu juga ikut
+            // dipindah. Isian lain yang sedang diketik pengguna tidak disentuh.
+            for (const key of ["http_port", "https_port", "mysql_port"] as const) {
               const input = inputs.get(key);
               if (input) {
                 input.value = String(snapshot?.settings[key] ?? input.value);
