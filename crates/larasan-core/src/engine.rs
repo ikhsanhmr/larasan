@@ -149,6 +149,12 @@ pub struct Snapshot {
     pub notes: Vec<String>,
     /// Keterangan sambungan database awal (user, database, port, berkas sandi).
     pub databases: Vec<dbinit::Access>,
+    /// Waktu backup otomatis terakhir yang berhasil (detik epoch).
+    #[serde(default)]
+    pub backup_terakhir_detik: Option<u64>,
+    /// Kegagalan backup otomatis terakhir, kalau ada.
+    #[serde(default)]
+    pub backup_gagal_terakhir: Option<String>,
     /// Folder proyek pengguna (`Documents\Larasan\www` pada pemasangan biasa).
     pub www_path: PathBuf,
     /// Peringatan tetap: folder proyek masih di dalam folder pemasangan, jadi
@@ -4859,7 +4865,7 @@ impl Larasan {
             .unwrap_or(0);
         if !backup::perlu_otomatis(
             sekarang,
-            self.state.backup_terakhir_detik,
+            self.state.backup_terakhir_coba_detik,
             self.state.settings.backup_interval_hours,
         ) {
             return Ok(None);
@@ -4876,6 +4882,10 @@ impl Larasan {
             .map(|akses| akses.database)
             .unwrap_or_else(|| "larasan".to_string());
         let hasil = self.backup_now(backup::ENGINE, &database);
+        // Waktu percobaan dicatat untuk berhasil maupun gagal: percobaan yang
+        // gagal tidak boleh diulang setiap putaran, dan jadwal berikutnya
+        // dihitung dari percobaan terakhir - satu kali, lalu maju.
+        self.state.backup_terakhir_coba_detik = Some(sekarang);
         match hasil {
             Ok(path) => {
                 self.state.backup_terakhir_detik = Some(sekarang);
@@ -5483,6 +5493,8 @@ impl Larasan {
             hosts_path: self.hosts_path.clone(),
             notes,
             databases: self.database_akses(),
+            backup_terakhir_detik: self.state.backup_terakhir_detik,
+            backup_gagal_terakhir: self.state.backup_gagal_terakhir.clone(),
             www_path: self.layout.www(),
             peringatan_lokasi: self.peringatan_lokasi(),
             migrasi_gagal: self.migrasi_gagal.clone(),

@@ -188,6 +188,11 @@ pub struct State {
     /// dan nilai ini bukan pilihan pengguna.
     #[serde(default)]
     pub ngrok_situs: Option<String>,
+    /// Waktu percobaan backup otomatis terakhir, berhasil atau gagal (detik
+    /// epoch). Dipakai untuk menjadwalkan, supaya percobaan yang gagal tidak
+    /// diulang setiap putaran.
+    #[serde(default)]
+    pub backup_terakhir_coba_detik: Option<u64>,
     /// Waktu backup otomatis terakhir yang berhasil (detik epoch).
     ///
     /// Di state, bukan di Settings: layar Preferences mengirim pengaturan utuh,
@@ -242,6 +247,7 @@ impl Default for State {
             sites: BTreeMap::new(),
             profiles,
             ngrok_situs: None,
+            backup_terakhir_coba_detik: None,
             backup_terakhir_detik: None,
             backup_gagal_terakhir: None,
             desired_running: BTreeMap::new(),

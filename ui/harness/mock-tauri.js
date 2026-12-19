@@ -88,7 +88,7 @@
     settings: {
       tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
       php_fastcgi_port: 9000, web_server: "apache",
-      hosts_path: null, backup_keep: 7, autostart_on_launch: false,
+      hosts_path: null, backup_keep: 7, backup_interval_hours: 6, autostart_on_launch: false,
       system_php_dir: null, theme: "light", auto_download_updates: true
     },
     // port_aktif: port yang dibaca backend dari konfigurasi yang dipakai,
@@ -142,6 +142,10 @@
         port_php: { ports: [], berkas: ["C:\\larasan\\etc\\vhosts\\apache-blog.conf"], galat: "blog is paused, so its virtual host is commented out" }
       }
     ],
+    backup_terakhir_detik: PARAMS.get("backuppernah") === "1" ? 1766000000 : null,
+    backup_gagal_terakhir: PARAMS.get("backupgagal") === "1"
+      ? "mysqldump could not read the database (exit status: 2)"
+      : null,
     databases: [
       { engine: "postgres", host: "127.0.0.1", port: 5433, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\postgres-app-password.txt", ready: PARAMS.get("pgready") === "1" },
       { engine: "mysql", host: "127.0.0.1", port: 3306, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\mysql-app-password.txt", ready: true }
@@ -528,6 +532,10 @@
           replaced: PARAMS.get("ngrokreplace") || null,
           log_path: "C:\\larasan\\logs\\ngrok.log",
         };
+      }
+      if (cmd === "backup_otomatis") {
+        if (PARAMS.get("backupgagal") === "1") throw "Backup of database larasan failed: mysqldump could not read the database (exit status: 2).";
+        return null;
       }
       if (cmd === "save_profile") return null;
       if (cmd === "delete_profile") {

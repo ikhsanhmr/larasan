@@ -112,6 +112,7 @@ type Settings = {
   web_server: string;
   hosts_path: string | null;
   backup_keep: number;
+  backup_interval_hours: number;
   autostart_on_launch: boolean;
   system_php_dir: string | null;
   theme: string;
@@ -128,6 +129,10 @@ type Snapshot = {
   hosts_path: string;
   notes: string[];
   databases?: DatabaseAccess[];
+  // Waktu backup otomatis terakhir yang berhasil (detik epoch) dan kegagalan
+  // terakhir, kalau ada. Panel Database menyebut keduanya.
+  backup_terakhir_detik?: number | null;
+  backup_gagal_terakhir?: string | null;
   www_path?: string;
   peringatan_lokasi?: string | null;
   migrasi_gagal?: string | null;
@@ -1505,7 +1510,8 @@ type FieldKey =
   | "https_port"
   | "mysql_port"
   | "php_fastcgi_port"
-  | "backup_keep";
+  | "backup_keep"
+  | "backup_interval_hours";
 
 type FieldSpec = {
   key: FieldKey;
@@ -1563,6 +1569,18 @@ function tldError(raw: string): string | null {
   return null;
 }
 
+// Interval backup: bilangan bulat jam, 0 berarti mati.
+const jamError = (raw: string): string | null => {
+  const teks = raw.trim();
+  if (teks === "") {
+    return null;
+  }
+  if (!/^\d+$/.test(teks)) {
+    return "Use whole hours, for example 6; 0 turns automatic backups off.";
+  }
+  return null;
+};
+
 const SETTINGS_FIELDS: FieldSpec[] = [
   { key: "tld", label: "TLD", type: "text", validate: tldError },
   { key: "http_port", label: "Port HTTP", type: "number", validate: portError },
@@ -1570,6 +1588,12 @@ const SETTINGS_FIELDS: FieldSpec[] = [
   { key: "mysql_port", label: "Port MySQL", type: "number", validate: portError },
   { key: "php_fastcgi_port", label: "Port PHP FastCGI", type: "number", validate: portError },
   { key: "backup_keep", label: "Keep backups", type: "number", validate: countError },
+  {
+    key: "backup_interval_hours",
+    label: "Back up automatically every (hours, 0 = off)",
+    type: "number",
+    validate: jamError,
+  },
 ];
 
 // Satu bagian Preferences: judul, satu baris penjelasan, isian, lalu tombol
@@ -1821,8 +1845,9 @@ function openSettings(): void {
       input.type = spec.type;
       input.value = String(snapshot?.settings[spec.key] ?? "");
       if (spec.type === "number") {
-        input.min = "1";
-        input.max = spec.key === "backup_keep" ? "365" : "65535";
+        input.min = spec.key === "backup_interval_hours" ? "0" : "1";
+        input.max =
+          spec.key === "backup_keep" ? "365" : spec.key === "backup_interval_hours" ? "8760" : "65535";
         input.step = "1";
         input.inputMode = "numeric";
       }
@@ -2131,6 +2156,11 @@ function openSettings(): void {
     );
     const backupGrid = sectionGrid(backupSection);
     addField(backupGrid, SETTINGS_FIELDS[5], "The oldest backup is removed when a new one would go over this number.");
+    addField(
+      backupGrid,
+      SETTINGS_FIELDS[6],
+      "0 turns automatic backups off. A schedule missed while Larasan was closed runs once at the next start.",
+    );
     const backupActions = sectionActions(backupSection);
     const folderButton = actionButton("Open data folder", () => {
       void call("open_path", { kind: "data" }).catch(() => undefined);
@@ -2333,6 +2363,9 @@ function openSettings(): void {
         mysql_port: Number(inputs.get("mysql_port")?.value ?? base.mysql_port),
         php_fastcgi_port: Number(inputs.get("php_fastcgi_port")?.value ?? base.php_fastcgi_port),
         backup_keep: Number(inputs.get("backup_keep")?.value ?? base.backup_keep),
+        backup_interval_hours: Number(
+          inputs.get("backup_interval_hours")?.value ?? base.backup_interval_hours ?? 0,
+        ),
         web_server: web.value,
         theme: themeSelect.value,
         auto_download_updates: autoBox.checked,
@@ -5202,6 +5235,25 @@ function openDatabase(): void {
       body.appendChild(pgRow);
     }
 
+    // Keadaan backup otomatis: keberhasilan terakhir dan kegagalan terakhir
+    // sama-sama disebut, supaya percobaan yang gagal tidak tersembunyi di
+    // balik keberhasilan lama.
+    const backupOtomatis = document.createElement("p");
+    backupOtomatis.className = "panel-note backup-otomatis";
+    const jamInterval = Number(snapshot?.settings.backup_interval_hours ?? 0);
+    const terakhir = snapshot?.backup_terakhir_detik ?? null;
+    const gagal = snapshot?.backup_gagal_terakhir ?? null;
+    const kapan = terakhir === null
+      ? "never"
+      : new Date(terakhir * 1000).toLocaleString();
+    const jadwal = jamInterval === 0
+      ? "Automatic backups are off."
+      : `Automatic backups run every ${jamInterval} hour${jamInterval === 1 ? "" : "s"}.`;
+    backupOtomatis.textContent = gagal
+      ? `${jadwal} The last automatic backup failed: ${gagal}`
+      : `${jadwal} The last automatic backup was ${kapan}.`;
+    body.appendChild(backupOtomatis);
+
     const backupHeading = document.createElement("h3");
     backupHeading.className = "help-heading";
     backupHeading.textContent = "Make a backup";
@@ -6520,6 +6572,27 @@ function wire(): void {
   }
 }
 
+// Backup otomatis: sekali saat aplikasi siap, lalu berkala selama aplikasi
+// berjalan. Keputusan "sudah waktunya" ada di backend (backup::perlu_otomatis),
+// jadi jadwal yang terlewat karena aplikasi mati dijalankan sekali di sini,
+// bukan dikejar berkali-kali.
+function startAutomaticBackup(): void {
+  const sekali = async (): Promise<void> => {
+    try {
+      const hasil = await call<string | null>("backup_otomatis");
+      if (hasil) {
+        banner(`Automatic backup written: ${hasil}`, "success");
+        await refresh();
+      }
+    } catch {
+      // call() sudah menampilkan galatnya; kegagalannya juga tercatat di state
+      // sehingga panel Database menyebutnya.
+    }
+  };
+  void sekali();
+  window.setInterval(() => void sekali(), 15 * 60 * 1000);
+}
+
 // Penyegaran ringan: hanya status proses, tanpa rebuild_specs atau is_elevated.
 function startStatusPolling(): void {
   window.setInterval(() => {
@@ -6600,6 +6673,7 @@ window.addEventListener("DOMContentLoaded", () => {
     await refresh();
   })();
   startStatusPolling();
+  startAutomaticBackup();
 });
 
 // ---------------------------------------------------------------- pembaruan

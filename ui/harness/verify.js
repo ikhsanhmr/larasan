@@ -158,7 +158,26 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database") {
+    if (shoot === "preferensi") {
+      await openPath(document, ["Tools", "Preferences..."]);
+      await wait(600);
+      const bagian = [...document.querySelectorAll("#panel-body .settings-section")]
+        .find((node) => node.textContent?.includes("Keep backups")) ?? null;
+      bagian?.scrollIntoView({ block: "center" });
+      await wait(400);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
+    if (shoot === "database") {
+      await openPath(document, ["Tools", "Database..."]);
+      await wait(600);
+      const status = document.querySelector("#panel-body .backup-otomatis");
+      status?.scrollIntoView({ block: "center" });
+      await wait(300);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
     const nama = [...document.querySelectorAll("#site-list .site-name")]
       .find((node) => node.textContent.includes("laravel-app"));
     if (nama) {
