@@ -1816,6 +1816,19 @@ impl Larasan {
         for catatan in self.rebuild_specs() {
             crate::cleanup::catat(&self.layout, &catatan);
         }
+        // Baris hosts milik pengguna yang menunjuk hostname situs ke alamat
+        // lain tidak diubah, tapi harus bisa ditemukan lagi sesudah jendela
+        // ditutup: dicatat ke log, bukan hanya dikirim ke UI.
+        if !hosts_conflicts.is_empty() {
+            crate::cleanup::catat(
+                &self.layout,
+                &format!(
+                    "{} hosts line(s) outside the Larasan block point a site hostname somewhere else and were left alone: {}",
+                    hosts_conflicts.len(),
+                    hosts_conflicts.join("; ")
+                ),
+            );
+        }
         Ok(SyncReport {
             sites: sites
                 .iter()
