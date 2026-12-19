@@ -2563,6 +2563,15 @@ const openPath = async (doc, labels) => {
     teksPindah.includes("still in the data folder") &&
       !teksPindah.includes("nothing was changed"),
     teksPindah.slice(0, 200));
+  // L4 jalur 2 (lanjutan): refresh() berikutnya gagal lagi tanpa menyebut
+  // jalur, dan kartunya tidak boleh kembali ke kalimat jalur "buka".
+  mDoc.defaultView.dispatchEvent(new mDoc.defaultView.Event("focus"));
+  await wait(700);
+  const teksPindahLagi = mDoc.querySelector("#dashboard-error > p")?.textContent ?? "";
+  ok("layar galat: kalimat karantina bertahan sesudah penyegaran yang gagal lagi",
+    teksPindahLagi.includes("state.json.corrupt-20261219-101500") &&
+      teksPindahLagi.includes("still in the data folder"),
+    teksPindahLagi.slice(0, 160));
   moveFrame.remove();
 
   // Build lama tanpa perintah itu: tidak ada tombol, dan tidak ada galat yang
@@ -2573,6 +2582,34 @@ const openPath = async (doc, labels) => {
   const ncButtons = [...ncDoc.querySelectorAll("#dashboard-error .dash-error-actions button")]
     .map((node) => node.textContent);
   const ncBanner = ncDoc.getElementById("banner");
+  // C24: semua select di satu panel memakai lebar yang sama.
+  const pilihFrame = await frame("");
+  const pilihDoc = pilihFrame.contentWindow.document;
+  pilihDoc.getElementById("btn-preferences").click();
+  await wait(500);
+  const lebarSelect = [...pilihDoc.querySelectorAll("#panel-body select")]
+    .map((node) => Math.round(node.getBoundingClientRect().width));
+  ok("Preferences: select memakai lebar yang sama",
+    lebarSelect.length >= 2 && Math.max(...lebarSelect) - Math.min(...lebarSelect) <= 1,
+    lebarSelect.join(" | "));
+
+  // C08: tepi pengubah ukuran tidak menutupi tombol jendela.
+  const tumpang = [];
+  const tombolJendela = [...pilihDoc.querySelectorAll(".win-btn")].map((node) => node.getBoundingClientRect());
+  for (const tepi of [...pilihDoc.querySelectorAll(".resize-edge")]) {
+    const r = tepi.getBoundingClientRect();
+    for (const t of tombolJendela) {
+      const lebar = Math.min(r.right, t.right) - Math.max(r.left, t.left);
+      const tinggi = Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top);
+      if (lebar > 0 && tinggi > 0) {
+        tumpang.push(tepi.className + " " + Math.round(lebar) + "x" + Math.round(tinggi));
+      }
+    }
+  }
+  ok("jendela: tepi pengubah ukuran tidak menutupi tombol minimize dan Close",
+    tumpang.length === 0, tumpang.join(", ") || "tidak ada irisan");
+  lebarFrame.remove();
+
   ok("layar galat: perintah yang tidak ada di build lama tidak menampilkan tombol atau galat",
     !ncButtons.includes("Start with default settings") && ncBanner.hidden && ncBanner.textContent.trim() === "",
     ncButtons.join(",") + " / banner: " + (ncBanner.hidden ? "tersembunyi" : ncBanner.textContent.slice(0, 60)));

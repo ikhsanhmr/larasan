@@ -269,3 +269,6 @@ Catatan: penyegaran panel mempertahankan ketikan dan tidak membaca ulang berkasn
 layanan: selama menyalakan, banner menyebut pekerjaannya lalu hilang sesudah selesai
 Database: manifest rusak menawarkan pemulihan paksa dan menyebut berkasnya
 Database: pemulihan paksa menyebut berkas dan database tujuan sebelum berjalan
+Preferences: select memakai lebar yang sama
+jendela: tepi pengubah ukuran tidak menutupi tombol minimize dan Close
+layar galat: kalimat karantina bertahan sesudah penyegaran yang gagal lagi

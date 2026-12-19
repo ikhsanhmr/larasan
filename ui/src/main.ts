@@ -998,7 +998,14 @@ function segarkanPanelTerbuka(): void {
     if (kotak && catatanSitus) {
       catatanSitus.text = kotak.value;
     }
-    panelSegarkan?.();
+    // C23: keadaan dibaca ulang lebih dulu. Membangun ulang panel dari snapshot
+    // lama hanya mengubah cap waktunya, sedangkan isinya tetap keadaan saat
+    // panel dibuka.
+    void refresh()
+      .catch(() => undefined)
+      .then(() => {
+        panelSegarkan?.();
+      });
   }
 }
 
@@ -5414,10 +5421,20 @@ let fatalRetry: "retry" | "defaults" | null = null;
 /// changed" salah, dan yang benar adalah menyebut ke mana berkasnya pergi.
 type JalurGalat = "buka" | "bawaan";
 
+/// L4: jalur yang sedang berlaku untuk kartu galat.
+///
+/// Sesudah pengguna menekan Start with default settings, refresh() berikutnya
+/// bisa gagal lagi dan memanggil renderFatalError tanpa jalur. Tanpa penanda
+/// ini kartu itu kembali memakai kalimat jalur "buka", sehingga nama berkas
+/// karantina hanya tersisa di banner. Penanda dilepas begitu data berhasil
+/// dibaca lagi.
+let jalurFatal: JalurGalat = "buka";
+let karantinaFatal: string | null = null;
+
 function renderFatalError(
   message: string,
-  jalur: JalurGalat = "buka",
-  karantina: string | null = null,
+  jalur: JalurGalat = jalurFatal,
+  karantina: string | null = karantinaFatal,
 ): void {
   snapshot = null;
   stopLogTimer();
@@ -5513,6 +5530,8 @@ function renderFatalError(
             typeof isi === "object" && isi !== null && typeof isi.quarantine === "string"
               ? isi.quarantine
               : null;
+          jalurFatal = "bawaan";
+          karantinaFatal = karantina;
           renderFatalError(pesan, "bawaan", karantina);
         })
         .finally(() => {
@@ -5554,6 +5573,9 @@ function renderFatalError(
 
 function renderSnapshot(next: Snapshot): void {
   snapshot = next;
+  // Data terbaca lagi: kartu galat jalur bawaan tidak berlaku lagi.
+  jalurFatal = "buka";
+  karantinaFatal = null;
   el("dashboard-error").classList.add("hidden");
   setActionsEnabled(true);
   applyTheme(next.settings.theme);
