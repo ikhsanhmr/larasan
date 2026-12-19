@@ -903,3 +903,91 @@ mod tests {
         assert!(!layout.data().join("postgres").exists());
     }
 }
+
+/// Apakah nama folder adalah sisa unduhan pembaruan Tauri:
+/// `larasan-<versi>-updater-<acak>`. Hanya pola itu yang boleh disentuh;
+/// folder lain di %TEMP% bukan milik Larasan.
+pub fn folder_updater(nama: &str) -> bool {
+    let Some(sisa) = nama.strip_prefix("larasan-") else {
+        return false;
+    };
+    let Some((versi, ekor)) = sisa.split_once("-updater-") else {
+        return false;
+    };
+    if ekor.is_empty() || !ekor.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    // Versi harus dimulai angka dan hanya berisi huruf/angka, titik, dan tanda
+    // hubung (mis. 0.1.14 atau 0.1.14-beta.1). Pemisah jalur tidak diterima,
+    // jadi pola ini tidak bisa menunjuk folder lain.
+    versi.starts_with(|c: char| c.is_ascii_digit())
+        && versi
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+/// Menghapus sisa folder pembaruan di folder temp. Proses keluar sebelum
+/// folder `larasan-<versi>-updater-<acak>` dihapus, dan plugin updater sengaja
+/// tidak menghapusnya, jadi folder 3-8 MB tertinggal setiap pembaruan berhasil.
+/// Mengembalikan folder yang benar-benar dihapus.
+pub fn bersihkan_updater(temp: &Path) -> Vec<PathBuf> {
+    let mut dihapus = Vec::new();
+    let Ok(isi) = std::fs::read_dir(temp) else {
+        return dihapus;
+    };
+    for item in isi.flatten() {
+        let nama = item.file_name().to_string_lossy().to_string();
+        if !folder_updater(&nama) {
+            continue;
+        }
+        let path = item.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            dihapus.push(path);
+        }
+    }
+    dihapus
+}
+
+#[cfg(test)]
+mod tes_updater {
+    use super::*;
+
+    #[test]
+    fn hanya_folder_updater_yang_dikenali_dan_dihapus() {
+        assert!(folder_updater("larasan-0.1.14-updater-AbC123"));
+        assert!(folder_updater("larasan-0.1.14-beta.1-updater-x9"));
+        // Bukan pola Larasan: tidak boleh disentuh.
+        assert!(!folder_updater("larasan-0.1.14"));
+        assert!(!folder_updater("larasan-updater-x"));
+        assert!(!folder_updater("sallarasan-0.1.14-updater-x"));
+        assert!(!folder_updater("larasan-0.1.14-updater-"));
+        assert!(!folder_updater("larasan-0.1.14-updater-x/../lain"));
+        assert!(!folder_updater("folder-lain"));
+
+        let dir = crate::testutil::tempdir_aman();
+        let sisa = dir.path().join("larasan-0.1.14-updater-AbC123");
+        std::fs::create_dir_all(sisa.join("nested")).expect("sisa");
+        std::fs::write(sisa.join("larasan_0.1.14_x64-setup.exe"), vec![0u8; 4096]).expect("exe");
+        let milik_lain = dir.path().join("larasan-0.1.14");
+        std::fs::create_dir_all(&milik_lain).expect("lain");
+        let bukan_larasan = dir.path().join("proyek-pengguna");
+        std::fs::create_dir_all(&bukan_larasan).expect("proyek");
+
+        let dihapus = bersihkan_updater(dir.path());
+        assert_eq!(dihapus.len(), 1, "{dihapus:?}");
+        assert!(!sisa.exists(), "folder updater harus terhapus");
+        assert!(
+            milik_lain.exists(),
+            "folder tanpa -updater- tidak boleh disentuh"
+        );
+        assert!(
+            bukan_larasan.exists(),
+            "folder pengguna tidak boleh disentuh"
+        );
+        // Pemanggilan kedua tidak menemukan apa pun.
+        assert!(bersihkan_updater(dir.path()).is_empty());
+    }
+}

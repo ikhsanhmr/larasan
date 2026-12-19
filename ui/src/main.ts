@@ -5353,8 +5353,14 @@ function wireUpdates(): void {
     }
   };
 
+  // Penolakan pemasangan (mis. service masih berjalan) harus BERTAHAN: refresh
+  // menggambar ulang status dari keadaan yang masih "ready", dan dulu kalimat
+  // penolakan tertimpa dalam hitungan milidetik sehingga tombolnya terasa
+  // tidak melakukan apa pun.
+  let penolakan: string | null = null;
+
   const render = (next: UpdateStatus): void => {
-    status.textContent = describe(next);
+    status.textContent = penolakan ?? describe(next);
     bar.hidden = next.stage !== "downloading";
     bar.value =
       next.total !== null && next.total > 0
@@ -5513,13 +5519,17 @@ function wireUpdates(): void {
         await refresh();
         return;
       }
+      penolakan = null;
       status.textContent = "Installing the update...";
       try {
         await invoke("install_update");
         status.textContent = "Update installed. Restart Larasan to finish.";
         restartButton.hidden = false;
       } catch (error) {
-        status.textContent = `Update failed: ${String(error)}`;
+        penolakan = `Update was not installed. ${String(error)}`;
+        status.textContent = penolakan;
+        // refresh tetap dipanggil supaya keadaan lain (versi, tombol) benar,
+        // tetapi kalimat penolakan dipertahankan oleh render.
         await refresh();
       }
     })();

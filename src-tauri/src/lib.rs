@@ -26,6 +26,20 @@ pub fn run() -> Result<(), String> {
         Err(err) => return Err(err.to_string()),
     };
 
+    // Sisa folder unduhan pembaruan di %TEMP%\larasan-<versi>-updater-<acak>:
+    // proses keluar sebelum folder itu dihapus, dan plugin updater sengaja
+    // tidak menghapusnya. Hanya pola nama itu yang disentuh.
+    let sisa_updater = larasan_core::cleanup::bersihkan_updater(&std::env::temp_dir());
+    if !sisa_updater.is_empty() {
+        larasan_core::cleanup::catat(
+            &layout,
+            &format!(
+                "removed {} leftover update folder(s) from the temp folder",
+                sisa_updater.len()
+            ),
+        );
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
