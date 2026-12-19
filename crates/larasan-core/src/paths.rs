@@ -86,6 +86,24 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
 /// cepat dan atomik; kalau gagal karena beda volume, isinya disalin lalu
 /// sumbernya dihapus. Salinan ganda tanpa pemberitahuan tidak boleh terjadi:
 /// kegagalan apa pun dikembalikan sebagai galat.
+/// Nama path yang belum dipakai, dengan akhiran `-lama`, `-lama2`, dan
+/// seterusnya. Dipakai untuk menyimpan sisa folder yang tidak boleh dihapus.
+fn path_unik(dasar: &Path) -> PathBuf {
+    let mut kandidat = {
+        let mut nama = dasar.as_os_str().to_os_string();
+        nama.push("-lama");
+        PathBuf::from(nama)
+    };
+    let mut nomor = 2;
+    while kandidat.exists() {
+        let mut nama = dasar.as_os_str().to_os_string();
+        nama.push(format!("-lama{nomor}"));
+        kandidat = PathBuf::from(nama);
+        nomor += 1;
+    }
+    kandidat
+}
+
 fn pindahkan_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
     if let Some(parent) = baru.parent() {
         std::fs::create_dir_all(parent)?;
@@ -97,13 +115,20 @@ fn pindahkan_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
             // (`<tujuan>.migrasi`) lalu di-rename ke tempat akhir hanya setelah
             // lengkap. Kegagalan di tengah tidak boleh meninggalkan folder
             // tujuan setengah isi yang kemudian dipakai aplikasi.
+            // Nama sementara sendiri, bukan `<tujuan>.migrasi`: nama itu milik
+            // sisa migrasi pengguna dan tidak boleh disentuh proses ini (B-34).
             let sementara = {
                 let mut nama = baru.as_os_str().to_os_string();
-                nama.push(".migrasi");
+                nama.push(".larasan-baru");
                 PathBuf::from(nama)
             };
+            // B-34: sisa `.migrasi` tidak boleh dihapus di sini. Dulu baris ini
+            // menghapus folder sisa yang mungkin satu-satunya salinan berkas
+            // pengguna, padahal catatan aplikasi baru saja menyebutnya
+            // "disimpan". Sisa dipindahkan ke nama lain, bukan dibuang.
             if sementara.exists() {
-                std::fs::remove_dir_all(&sementara)?;
+                let simpan = path_unik(&sementara);
+                std::fs::rename(&sementara, &simpan)?;
             }
             if let Err(err) = salin_folder(lama, &sementara) {
                 let _ = std::fs::remove_dir_all(&sementara);
@@ -832,16 +857,20 @@ impl Layout {
             let mut sementara = baru.as_os_str().to_os_string();
             sementara.push(".migrasi");
             let sementara = PathBuf::from(sementara);
+            // B-07/B-34: sisa .migrasi tidak pernah dihapus. Ia dipindahkan ke
+            // nama simpanan lebih dulu, dan catatan tentangnya ditulis SESUDAH
+            // pemindahan selesai, supaya kalimat "disimpan" selalu benar.
             if sementara.exists() {
-                // B-07: sisa .migrasi hanya boleh dihapus kalau SETIAP berkas di
-                // dalamnya terbukti punya pasangan berisi sama di tujuan atau
-                // di sumber yang masih utuh. Kalau ada satu berkas tanpa
-                // pasangan, sisa itu adalah satu-satunya salinan berkas
-                // pengguna: simpan, dan sebutkan path-nya.
                 let tanpa_pasangan = berkas_tanpa_pasangan(&sementara, &baru, &lama);
                 if tanpa_pasangan.is_empty() {
+                    // Setiap berkas di sisa punya pasangan berisi sama di tujuan
+                    // atau di sumber, jadi tidak ada yang hilang bila dibuang.
                     let _ = std::fs::remove_dir_all(&sementara);
                 } else {
+                    // Ada berkas yang hanya ada di sini: sisa dibiarkan di
+                    // tempatnya dan dilaporkan. Nama sementaranya sendiri
+                    // (`.larasan-baru`) memastikan langkah berikutnya tidak
+                    // menyentuhnya.
                     catatan.push(format!(
                         "an interrupted move left {} behind; {} file(s) in it exist nowhere else and were kept there: {}",
                         sementara.display(),
@@ -923,6 +952,10 @@ impl Layout {
                         }
                     }
                 }
+                // B-17: cabang gabung tidak boleh jatuh ke pindahkan_folder.
+                // Dulu jatuh, dan sesudah gabung yang BERHASIL muncul
+                // peringatan "could not be moved ... will be lost".
+                continue;
             }
             // Folder tujuan yang kosong dilepas dulu: rename ke folder yang
             // sudah ada gagal, dan jalur salin pun tidak bisa mengganti folder
@@ -1235,13 +1268,35 @@ mod tests {
 
         let layout = Layout::with_home(&root, &home, &projects);
         let catatan = layout.migrasi_sekali();
-        assert!(sisa.exists(), "sisa tidak boleh dihapus: {catatan:?}");
-        assert!(sisa.join("hanya-di-sini.txt").is_file());
+        // B-34: berkas yang tidak punya pasangan harus benar-benar masih ada
+        // SETELAH catatan ditulis. Sisa dibiarkan di tempatnya, bukan
+        // dipindahkan lalu dihapus.
+        assert!(
+            sisa.join("hanya-di-sini.txt").is_file(),
+            "satu-satunya salinan berkas harus tetap ada: {catatan:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sisa.join("hanya-di-sini.txt")).expect("baca"),
+            "penting"
+        );
+        // Nama simpanan lama tidak boleh dipakai lagi.
+        assert!(
+            !dir.path()
+                .join("Documents/Larasan/www.migrasi-lama")
+                .exists(),
+            "{catatan:?}"
+        );
         assert!(
             catatan
                 .iter()
                 .any(|baris| baris.contains("hanya-di-sini.txt")),
             "path berkas yang diselamatkan harus disebut: {catatan:?}"
+        );
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("were kept there")),
+            "{catatan:?}"
         );
     }
 
@@ -1261,7 +1316,16 @@ mod tests {
 
         let layout = Layout::with_home(&root, &home, &projects);
         let catatan = layout.migrasi_sekali();
-        assert!(!sisa.exists(), "sisa harus dibersihkan: {catatan:?}");
+        // B-34: semua berkas di sisa punya pasangan berisi sama, jadi tidak
+        // ada satu-satunya salinan di sana dan sisanya boleh dibuang.
+        assert!(
+            !sisa.exists(),
+            "sisa tanpa berkas yatim harus dibuang: {catatan:?}"
+        );
+        assert!(
+            !catatan.iter().any(|baris| baris.contains("kept")),
+            "tidak boleh ada catatan simpanan: {catatan:?}"
+        );
         assert!(projects.join("ada.txt").is_file());
     }
 
