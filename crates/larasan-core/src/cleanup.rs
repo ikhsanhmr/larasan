@@ -944,6 +944,13 @@ pub fn bersihkan_updater(temp: &Path) -> Vec<PathBuf> {
         if !path.is_dir() {
             continue;
         }
+        // B-09: nama yang berpola saja tidak cukup. Folder hanya dihapus kalau
+        // isinya benar-benar milik updater Larasan, yaitu paket pemasangan yang
+        // diunduh updater dan tidak ada berkas lain di dalamnya. Folder bernama
+        // sama yang berisi berkas pengguna tidak disentuh.
+        if !folder_updater_boleh_dihapus(&path) {
+            continue;
+        }
         if std::fs::remove_dir_all(&path).is_ok() {
             dihapus.push(path);
         }
@@ -951,9 +958,62 @@ pub fn bersihkan_updater(temp: &Path) -> Vec<PathBuf> {
     dihapus
 }
 
+/// Apakah isi folder sisa updater benar-benar milik updater.
+///
+/// Syaratnya: ada paket pemasangan yang diunduh updater (`*-setup.exe` atau
+/// `.msi`), dan tidak ada berkas lain di tingkat atas folder. Subfolder
+/// diabaikan karena paket pemasangan bisa membawa foldernya sendiri. Folder
+/// yang tidak memenuhi syarat dibiarkan: lebih baik sisa folder tetap ada
+/// daripada berkas pengguna terhapus karena kebetulan namanya berpola.
+fn folder_updater_boleh_dihapus(path: &Path) -> bool {
+    let Ok(isi) = std::fs::read_dir(path) else {
+        return false;
+    };
+    let mut ada_paket = false;
+    for item in isi.flatten() {
+        if item.path().is_dir() {
+            continue;
+        }
+        let nama = item.file_name().to_string_lossy().to_ascii_lowercase();
+        if nama.ends_with("-setup.exe") || nama.ends_with(".msi") {
+            ada_paket = true;
+            continue;
+        }
+        return false;
+    }
+    ada_paket
+}
+
 #[cfg(test)]
 mod tes_updater {
     use super::*;
+
+    /// B-09: folder berpola tanpa paket pemasangan tidak dihapus, walau
+    /// namanya cocok. Uji ini merah kalau syarat isi dicabut.
+    #[test]
+    fn folder_berpola_tanpa_paket_updater_tidak_dihapus() {
+        let dir = crate::testutil::tempdir_aman();
+        let sisa = dir.path().join("larasan-0.1.14-updater-AbC123");
+        std::fs::create_dir_all(&sisa).expect("sisa");
+        std::fs::write(sisa.join("catatan-penting.txt"), "milik pengguna").expect("berkas");
+        let dihapus = bersihkan_updater(dir.path());
+        assert!(
+            sisa.join("catatan-penting.txt").is_file(),
+            "berkas pengguna tidak boleh hilang karena nama folder: {dihapus:?}"
+        );
+        assert!(
+            dihapus.is_empty(),
+            "tidak ada yang boleh dihapus: {dihapus:?}"
+        );
+
+        // Dengan paket pemasangan di dalamnya, folder yang sama boleh dibuang.
+        let sisa2 = dir.path().join("larasan-0.1.15-updater-XyZ789");
+        std::fs::create_dir_all(&sisa2).expect("sisa2");
+        std::fs::write(sisa2.join("larasan_0.1.15_x64-setup.exe"), vec![0u8; 16]).expect("paket");
+        let dihapus = bersihkan_updater(dir.path());
+        assert!(!sisa2.exists(), "folder dengan paket updater harus dibuang");
+        assert_eq!(dihapus.len(), 1, "{dihapus:?}");
+    }
 
     #[test]
     fn hanya_folder_updater_yang_dikenali_dan_dihapus() {
