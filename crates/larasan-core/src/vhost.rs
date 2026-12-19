@@ -463,7 +463,7 @@ pub fn write_vhosts(
 
     for (name, content) in &desired {
         let path = dir.join(name);
-        let (berubah, salinan) = write_if_changed_dengan_cadangan(&path, content)?;
+        let (berubah, salinan) = write_if_changed_dengan_cadangan(&path, content, &layout.data())?;
         changed |= berubah;
         if let Some(salinan) = salinan {
             cadangan.push(salinan);
@@ -821,11 +821,84 @@ pub fn patch_nginx_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
 /// kalau berkas yang ditimpa berisi suntingan pengguna.
 ///
 /// Suntingan pengguna pada vhost buatan Larasan dulu hilang tanpa jejak. Sekarang
-/// isi lama disalin ke `<nama>.bak-<tanggal-jam>` sebelum ditimpa, dan jalurnya
+/// isi lama disalin ke `<data>/vhost-backup/<tanggal-jam>/<nama>` sebelum ditimpa, dan jalurnya
 /// dilaporkan supaya pengguna bisa mengambil kembali suntingannya.
+/// Folder cadangan vhost untuk satu cap waktu: `<data>/vhost-backup/<tanggal>/`.
+pub fn folder_cadangan(data: &std::path::Path, tanggal: &str) -> PathBuf {
+    data.join("vhost-backup").join(tanggal)
+}
+
+/// Menulis satu cadangan. Gagal berarti pemanggil tidak mencatat cadangan, dan
+/// berkas aslinya tidak disentuh.
+fn tulis_cadangan(tujuan: &std::path::Path, isi: &[u8]) -> std::io::Result<()> {
+    if let Some(induk) = tujuan.parent() {
+        std::fs::create_dir_all(induk)?;
+    }
+    std::fs::write(tujuan, isi)
+}
+
+/// Apakah cadangan lama di folder vhost boleh dihapus sesudah disalin.
+///
+/// Hanya kalau salinannya benar-benar ada dan ukurannya sama. Ragu berarti
+/// berkas lama dibiarkan: kehilangan vhost pengguna jauh lebih mahal daripada
+/// satu berkas sisa.
+pub fn cadangan_lama_boleh_dihapus(ukuran_lama: u64, ukuran_salinan: Option<u64>) -> bool {
+    matches!(ukuran_salinan, Some(ukuran) if ukuran == ukuran_lama)
+}
+
+/// Memindahkan cadangan `*.bak-<tanggal>` yang masih tertinggal di folder vhost
+/// ke folder data.
+///
+/// Versi lama menulis cadangan di sebelah berkasnya, di dalam folder yang ikut
+/// terhapus saat pencopotan. Sekali jalan, berkas lama disalin lalu dihapus
+/// hanya kalau salinannya terbukti ada dan ukurannya sama.
+pub fn migrasi_cadangan(layout: &Layout) -> Vec<String> {
+    let mut catatan = Vec::new();
+    let dir = layout.vhost_dir();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return catatan,
+    };
+    for entry in entries.flatten() {
+        let nama = entry.file_name().to_string_lossy().to_string();
+        let Some((asli, tanggal)) = nama.split_once(".bak-") else {
+            continue;
+        };
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let tujuan = folder_cadangan(&layout.data(), tanggal).join(asli);
+        if tulis_cadangan(&tujuan, &std::fs::read(&path).unwrap_or_default()).is_err() {
+            catatan.push(format!(
+                "an old vhost backup could not be copied and was left in place: {}",
+                path.display()
+            ));
+            continue;
+        }
+        let ukuran_lama = std::fs::metadata(&path).map(|m| m.len()).ok();
+        let ukuran_salinan = std::fs::metadata(&tujuan).map(|m| m.len()).ok();
+        if !cadangan_lama_boleh_dihapus(ukuran_lama.unwrap_or(0), ukuran_salinan) {
+            catatan.push(format!(
+                "an old vhost backup was copied but left in place because its size could not be confirmed: {}",
+                path.display()
+            ));
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            catatan.push(format!(
+                "an old vhost backup was moved to {}",
+                tujuan.display()
+            ));
+        }
+    }
+    catatan
+}
+
 fn write_if_changed_dengan_cadangan(
     path: &std::path::Path,
     content: &str,
+    data: &std::path::Path,
 ) -> Result<(bool, Option<PathBuf>)> {
     let mut cadangan = None;
     if let Ok(existing) = std::fs::read_to_string(path) {
@@ -837,11 +910,12 @@ fn write_if_changed_dengan_cadangan(
                 .file_name()
                 .map(|nama| nama.to_string_lossy().to_string())
                 .unwrap_or_else(|| "vhost".to_string());
-            let tujuan = path.with_file_name(format!(
-                "{nama}.bak-{}",
-                crate::state::timestamp_nama_berkas()
-            ));
-            if std::fs::write(&tujuan, existing.as_bytes()).is_ok() {
+            // Cadangan disimpan di folder data, BUKAN di sebelah berkasnya.
+            // Folder vhost ikut terhapus saat pencopotan dan saat pemasangan
+            // ulang, sedangkan folder data tidak; cadangan yang tidak bisa
+            // ditemukan pengguna sama saja dengan tidak ada.
+            let tujuan = folder_cadangan(data, &crate::state::timestamp_nama_berkas()).join(nama);
+            if tulis_cadangan(&tujuan, existing.as_bytes()).is_ok() {
                 cadangan = Some(tujuan);
             }
         }
@@ -938,6 +1012,110 @@ mod tests {
 
     /// B-24: berkas vhost buatan pengguna tidak dihapus oleh sinkronisasi.
     /// Uji ini merah kalau syarat penanda dicabut.
+    /// Cadangan vhost pindah ke folder data, bukan ke sebelah berkasnya.
+    #[test]
+    fn cadangan_vhost_ditulis_ke_folder_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let vdir = layout.vhost_dir();
+        std::fs::create_dir_all(&vdir).expect("folder vhost");
+        let path = vdir.join("apache-a.conf");
+        let lama = format!("{PENANDA_LARASAN}\n# suntingan pengguna\n");
+        std::fs::write(&path, &lama).expect("tulis vhost lama");
+
+        let (_, _, cadangan) =
+            write_vhosts(&[site_uji("a")], &Settings::default(), &layout).expect("sinkronisasi");
+        assert_eq!(cadangan.len(), 1, "satu vhost berubah, satu cadangan");
+        let salinan = &cadangan[0];
+        assert!(
+            salinan.starts_with(layout.data().join("vhost-backup")),
+            "cadangan harus di folder data, bukan di folder vhost: {}",
+            salinan.display()
+        );
+        assert!(
+            !salinan.starts_with(&vdir),
+            "cadangan tidak boleh di folder vhost"
+        );
+        assert_eq!(
+            std::fs::read_to_string(salinan).expect("baca cadangan"),
+            lama,
+            "isi cadangan harus isi lama apa adanya"
+        );
+    }
+
+    /// Migrasi sekali jalan: cadangan lama di folder vhost pindah ke folder
+    /// data, isinya identik, dan berkas lama hilang hanya setelah salinannya
+    /// terbukti ada.
+    #[test]
+    fn cadangan_lama_dipindah_ke_folder_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let vdir = layout.vhost_dir();
+        std::fs::create_dir_all(&vdir).expect("folder vhost");
+        let isi = format!("{PENANDA_LARASAN}\n# vhost lama\n");
+        let lama = vdir.join("apache-a.test.conf.bak-20260101-101500");
+        std::fs::write(&lama, &isi).expect("tulis cadangan lama");
+
+        let catatan = migrasi_cadangan(&layout);
+        assert_eq!(catatan.len(), 1, "satu cadangan dipindah: {catatan:?}");
+        let baru = layout
+            .data()
+            .join("vhost-backup")
+            .join("20260101-101500")
+            .join("apache-a.test.conf");
+        assert_eq!(
+            std::fs::read_to_string(&baru).expect("baca cadangan baru"),
+            isi,
+            "isi harus identik"
+        );
+        assert!(
+            !lama.exists(),
+            "berkas lama harus hilang setelah salinannya ada"
+        );
+    }
+
+    /// Kalau salinan gagal, tidak ada yang dihapus dan pengguna diberi tahu.
+    #[test]
+    fn cadangan_lama_tidak_dihapus_kalau_salinan_gagal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let vdir = layout.vhost_dir();
+        std::fs::create_dir_all(&vdir).expect("folder vhost");
+        let isi = format!("{PENANDA_LARASAN}\n# vhost lama\n");
+        let lama = vdir.join("apache-a.test.conf.bak-20260101-101500");
+        std::fs::write(&lama, &isi).expect("tulis cadangan lama");
+        // Tujuan dibuat sebagai FOLDER, jadi penulisan salinan pasti gagal.
+        std::fs::create_dir_all(
+            layout
+                .data()
+                .join("vhost-backup")
+                .join("20260101-101500")
+                .join("apache-a.test.conf"),
+        )
+        .expect("folder tujuan");
+
+        let catatan = migrasi_cadangan(&layout);
+        assert!(
+            lama.exists(),
+            "cadangan lama tidak boleh hilang kalau salinannya gagal"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&lama).expect("baca cadangan lama"),
+            isi
+        );
+        assert!(
+            catatan.iter().any(|baris| baris.contains("left in place")),
+            "pengguna harus diberi tahu berkasnya dibiarkan: {catatan:?}"
+        );
+    }
+
+    #[test]
+    fn cadangan_lama_hanya_boleh_dihapus_kalau_ukurannya_sama() {
+        assert!(cadangan_lama_boleh_dihapus(10, Some(10)));
+        assert!(!cadangan_lama_boleh_dihapus(10, Some(9)));
+        assert!(!cadangan_lama_boleh_dihapus(10, None));
+    }
+
     #[test]
     fn vhost_buatan_pengguna_tidak_dihapus_sinkronisasi() {
         let dir = tempfile::tempdir().expect("tempdir");
