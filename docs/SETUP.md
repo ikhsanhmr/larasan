@@ -13,7 +13,7 @@ Ukuran unduhan resminya, diukur langsung dari server vendor pada 18 Desember 202
 | MariaDB 11.4.14 | `mariadb-11.4.14-winx64.zip` | 97,2 MB |
 | **Total** | | **sekitar 147 MB** |
 
-Membundel semuanya berarti installer naik dari ratusan KB menjadi sekitar 150 MB, dan setiap pembaruan komponen harus lewat rilis aplikasi baru. Dengan unduh-saat-dipakai, installer tetap kecil dan komponen bisa diperbarui tanpa merilis ulang aplikasi. Lisensi ketiganya mengizinkan redistribusi, jadi keputusan ini soal ukuran dan kecepatan pembaruan, bukan soal lisensi.
+Membundel semuanya berarti installer naik dari ratusan KB menjadi sekitar 150 MB, dan setiap pembaruan komponen harus lewat rilis aplikasi baru. Dengan unduh-saat-dipakai, installer tetap kecil dan komponen bisa diperbarui tanpa merilis ulang aplikasi. Lisensi ketiganya mengizinkan redistribusi: Apache License 2.0 untuk Apache, PHP License 3.01 untuk PHP, dan GNU GPL version 2 untuk MariaDB (sumber versi yang didistribusikan ditautkan di LICENSE-BUNDLED.txt). Jadi keputusan ini soal ukuran dan kecepatan pembaruan, bukan soal lisensi.
 
 ## Dari mana versi dan checksum diambil
 
