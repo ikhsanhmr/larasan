@@ -457,8 +457,16 @@ pub fn autostart() -> bool {
 /// sesudah ditulis. Gagal menulis registry/LaunchAgent dilaporkan sebagai
 /// galat, bukan diam-diam dianggap berhasil.
 #[tauri::command]
-pub fn set_autostart(enabled: bool) -> Result<bool, String> {
-    larasan_core::autostart::set(enabled)
+pub fn set_autostart(enabled: bool, state: State<'_, AppState>) -> Result<bool, String> {
+    // P4: niat pengguna disimpan di state, bukan hanya di registry. Tanpa itu
+    // entri yang dihapus uninstaller versi lama tidak bisa dipasang kembali.
+    let hasil = larasan_core::autostart::set(enabled)?;
+    state.with(|core| {
+        let mut settings = core.settings();
+        settings.autostart_app = Some(hasil);
+        core.apply_settings(settings).map_err(error_text)
+    })?;
+    Ok(hasil)
 }
 
 /// Membuka SQLsan tersambung ke satu database.

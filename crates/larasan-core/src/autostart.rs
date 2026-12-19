@@ -118,6 +118,32 @@ pub fn set(_enabled: bool) -> Result<bool, String> {
     Err("Autostart is only implemented for Windows and macOS.".to_string())
 }
 
+/// Apa yang harus dilakukan pada entri autostart saat aplikasi dibuka.
+///
+/// Murni, tanpa menyentuh registry, supaya tiga keadaan yang penting bisa diuji
+/// tanpa Windows: state lama tanpa catatan dan autostart menyala, state lama
+/// tanpa catatan dan autostart mati, dan state baru yang sudah punya catatan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TindakanAutostart {
+    /// State lama belum menyimpan niat pengguna. Simpan keadaan sebenarnya
+    /// yang dibaca dari registry, jangan menganggapnya mati.
+    SimpanKeadaan(bool),
+    /// Pengguna pernah menyalakan autostart, tetapi entri di registry hilang
+    /// (uninstaller versi lama menghapusnya). Pasang ulang.
+    PasangUlang,
+    /// Tidak ada yang perlu dilakukan.
+    TidakAda,
+}
+
+pub fn putuskan_autostart(tercatat: Option<bool>, registry_aktif: bool) -> TindakanAutostart {
+    match tercatat {
+        None => TindakanAutostart::SimpanKeadaan(registry_aktif),
+        Some(true) if !registry_aktif => TindakanAutostart::PasangUlang,
+        // Sudah cocok, atau pengguna memang mematikannya: jangan sentuh apa pun.
+        _ => TindakanAutostart::TidakAda,
+    }
+}
+
 /// Jalur executable Larasan sekarang.
 pub fn exe_path() -> Result<String, String> {
     std::env::current_exe()
@@ -178,6 +204,35 @@ pub fn plist_untuk(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P4: tiga keadaan yang menentukan niat pengguna tidak boleh hilang.
+    #[test]
+    fn rekonsiliasi_autostart_membedakan_state_lama_dan_state_baru() {
+        // State lama, autostart sedang menyala: simpan keadaan sebenarnya,
+        // jangan dianggap mati.
+        assert_eq!(
+            putuskan_autostart(None, true),
+            TindakanAutostart::SimpanKeadaan(true)
+        );
+        // State lama, autostart sedang mati.
+        assert_eq!(
+            putuskan_autostart(None, false),
+            TindakanAutostart::SimpanKeadaan(false)
+        );
+        // State baru: niat pengguna menang atas registry.
+        assert_eq!(
+            putuskan_autostart(Some(true), false),
+            TindakanAutostart::PasangUlang
+        );
+        assert_eq!(
+            putuskan_autostart(Some(true), true),
+            TindakanAutostart::TidakAda
+        );
+        assert_eq!(
+            putuskan_autostart(Some(false), false),
+            TindakanAutostart::TidakAda
+        );
+    }
 
     #[test]
     fn jalur_dibaca_dari_keluaran_reg_query() {

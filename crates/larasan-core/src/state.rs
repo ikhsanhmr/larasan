@@ -46,6 +46,15 @@ pub struct Settings {
     /// dibaca, termasuk berkas state yang disunting tangan.
     #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f64,
+    /// Niat pengguna soal autostart aplikasi.
+    ///
+    /// `None` berarti berkas state ini dibuat versi yang belum menyimpan niat
+    /// itu. Saat pertama dimuat, keadaan sebenarnya dibaca dari registry Run
+    /// lalu disimpan, jadi pengguna lama yang autostart-nya menyala tidak
+    /// kehilangan niatnya tanpa sadar. `Some(false)` tidak sama dengan `None`:
+    /// yang pertama berarti pengguna memang mematikannya.
+    #[serde(default)]
+    pub autostart_app: Option<bool>,
 }
 
 /// Batas skala tampilan. 150 persen adalah batas atas: di atas itu kolom situs
@@ -94,6 +103,7 @@ impl Default for Settings {
             theme: default_theme(),
             auto_download_updates: default_auto_download_updates(),
             ui_zoom: default_ui_zoom(),
+            autostart_app: None,
         }
     }
 }

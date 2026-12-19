@@ -70,6 +70,17 @@ fn copot_membersihkan_kunci_registry_dan_berkas_program() {
         !hooks.contains("RMDir /r \"$PROFILE") && !hooks.contains("Delete \"$PROFILE"),
         "hook tidak boleh menghapus folder proyek pengguna"
     );
+    // Vhost buatan pengguna dan salinan bertanggalnya ada di etc/vhosts, dan
+    // tidak pernah disalin ke folder data. Menghapus etc/ berarti menghapus
+    // satu-satunya salinannya, jadi folder itu harus dibiarkan.
+    assert!(
+        !hooks.contains("RMDir /r \"$INSTDIR\\etc\""),
+        "etc/ tidak boleh dihapus: salinan vhost pengguna ada di dalamnya"
+    );
+    assert!(
+        hooks.contains("etc\\vhosts"),
+        "pesan pencopotan harus menyebut lokasi vhost dan salinannya"
+    );
     assert!(
         !hooks.contains("$APPDATA\\Larasan\""),
         "hook tidak boleh menghapus folder data pengguna"

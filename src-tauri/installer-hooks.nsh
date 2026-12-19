@@ -7,7 +7,7 @@
 !macro NSIS_HOOK_PREUNINSTALL
   ; /SD IDOK wajib: tanpa itu "setup.exe /S" menunggu klik yang tidak akan
   ; datang, dan pencopotan senyap menggantung.
-  MessageBox MB_OK "Larasan keeps your work:$\r$\n$\r$\nProjects: $PROFILE\Documents\Larasan\www$\r$\nSettings, data and certificates: $APPDATA\Larasan$\r$\n$\r$\nThe uninstaller removes the Larasan program files and leaves those two folders behind, without the app that used them. That is why they live outside the program folder. Delete them yourself if you no longer need them." /SD IDOK
+  MessageBox MB_OK "Larasan keeps your work:$\r$\n$\r$\nProjects: $PROFILE\Documents\Larasan\www$\r$\nSettings, data and certificates: $APPDATA\Larasan$\r$\nVhost files and their dated copies: $INSTDIR\etc\vhosts$\r$\n$\r$\nThe uninstaller removes the Larasan program files and the downloaded servers in $INSTDIR\bin. It leaves your projects and settings in place, and it leaves $INSTDIR\etc alone because your own vhost files live there." /SD IDOK
 !macroend
 
 ; Hook sesudah pencopotan: kunci registry dan sisa berkas program.
@@ -31,7 +31,10 @@
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
     RMDir /r "$INSTDIR\bin"
-    RMDir /r "$INSTDIR\etc"
+    ; etc/ SENGAJA tidak dihapus. Salinan bertanggal vhost yang ditulis Larasan
+    ; (.bak-<tanggal>) ada DI DALAM folder itu, bukan di folder data, dan vhost
+    ; buatan pengguna tidak pernah disalin ke mana pun. Menghapus etc/ berarti
+    ; menghapus satu-satunya salinan berkas buatan pengguna.
     RMDir "$INSTDIR"
   ${EndIf}
 !macroend
