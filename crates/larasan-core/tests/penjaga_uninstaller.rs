@@ -18,6 +18,55 @@ fn hooks() -> String {
         .unwrap_or_else(|err| panic!("baca {}: {err}", berkas.display()))
 }
 
+/// Macro FileFunc yang dikenal. Daftarnya sengaja tetap: macro baru yang
+/// dipakai tanpa di-insert harus menambah namanya di sini, dan itu keputusan
+/// yang terlihat di diff.
+const MACRO_FILEFUNC: [&str; 12] = [
+    "GetFullPathName",
+    "GetParent",
+    "GetFileName",
+    "GetRoot",
+    "GetTempFileName",
+    "GetSize",
+    "GetDrives",
+    "GetTime",
+    "GetFileVersion",
+    "GetExeName",
+    "GetExePath",
+    "GetOptions",
+];
+
+/// Setiap macro FileFunc yang dipakai di hook wajib punya `!insertmacro`.
+///
+/// FileFunc.nsh memang di-include templat Tauri, tetapi macro di dalamnya
+/// tidak otomatis tersedia. Tanpa baris insert, NSIS berhenti dengan
+/// "Invalid command" saat installer dibangun - dan build itu tidak jalan di
+/// Linux, jadi hanya uji teks inilah yang bisa menangkapnya sebelum CI.
+#[test]
+fn setiap_macro_filefunc_yang_dipakai_sudah_di_insert() {
+    let isi = hooks();
+    let mut hilang: Vec<&str> = Vec::new();
+    for nama in MACRO_FILEFUNC {
+        if !isi.contains(&format!("${{{nama}}}")) {
+            continue;
+        }
+        let dideklarasikan = isi.lines().any(|baris| {
+            let baris = baris.trim();
+            match baris.strip_prefix("!insertmacro") {
+                Some(sisa) => sisa.split_whitespace().next() == Some(nama),
+                None => false,
+            }
+        });
+        if !dideklarasikan {
+            hilang.push(nama);
+        }
+    }
+    assert!(
+        hilang.is_empty(),
+        "macro FileFunc dipakai tetapi tidak di-insert (installer akan gagal dibangun): {hilang:?}"
+    );
+}
+
 #[test]
 fn penjaga_installdir_menolak_titik_titik_dan_menormalkan_jalur() {
     let isi = hooks();

@@ -21,6 +21,12 @@ Var LarasanCaDilewati
 Var LarasanHostsGagal
 Var LarasanHapusGagal
 
+; FileFunc.nsh di-include templat Tauri, tetapi setiap macro di dalamnya tetap
+; harus di-insert sebelum dipakai. Tanpa baris ini NSIS berhenti dengan
+; "Invalid command: ${GetFullPathName}" dan installer tidak pernah terbangun,
+; walaupun uji teks di Linux senang-senang saja.
+!insertmacro GetFullPathName
+
 !macro NSIS_HOOK_PREUNINSTALL
   ; Pembaruan menjalankan uninstaller lama dengan $UpdateMode = 1. Mencabut CA
   ; di tengah pembaruan akan mematikan HTTPS semua situs sampai CA dipasang
