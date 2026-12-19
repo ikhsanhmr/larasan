@@ -175,6 +175,11 @@ pub struct SyncReport {
     /// hostname situs ke alamat lain. Tidak diubah, hanya dilaporkan.
     #[serde(default)]
     pub hosts_conflicts: Vec<String>,
+    /// t8: httpd.conf dipaksa mendengarkan 127.0.0.1 saja. UI memakainya untuk
+    /// memberi tahu bahwa situs tidak bisa dibuka dari perangkat lain di
+    /// jaringan, dan sebabnya.
+    #[serde(default)]
+    pub listen_loopback_forced: bool,
 }
 
 /// Catatan berkas pendukung nginx yang pernah disalin Larasan: hash sumber
@@ -1826,6 +1831,7 @@ impl Larasan {
             reloaded,
             reload_skipped,
             hosts_conflicts,
+            listen_loopback_forced: self.listen_dipaksa_loopback(),
         })
     }
 
@@ -3199,6 +3205,17 @@ impl Larasan {
                 problems.join("; ")
             )))
         }
+    }
+
+    /// t8: apakah httpd.conf yang dipakai sekarang memaksa Listen ke loopback.
+    ///
+    /// Dibaca dari berkasnya, bukan dari niat di kode, supaya yang dilaporkan
+    /// ke pengguna adalah keadaan yang benar-benar berlaku.
+    fn listen_dipaksa_loopback(&self) -> bool {
+        let target = self.layout.etc().join("apache").join("httpd.conf");
+        std::fs::read_to_string(&target)
+            .map(|isi| isi.contains(crate::vhost::KOMENTAR_LOOPBACK))
+            .unwrap_or(false)
     }
 
     fn ensure_apache_conf(&self) -> Result<PathBuf> {
@@ -9475,13 +9492,17 @@ mod tests_baru {
             }
             Err(err) => err.to_string(),
         };
+        // Pesan yang benar-benar keluar penjaga sekarang: satu kalimat per
+        // folder yang terbukti bisa ditulis pengguna lain, dan kalimat penutup
+        // yang menyebut apa yang harus dilakukan. Catatan terpisah tidak
+        // dituntut: penolakan yang pasti tidak butuh peringatan tambahan.
         assert!(
-            pesan.to_lowercase().contains("write"),
-            "penolakan harus menyebut hak tulis pengguna lain, bukan galat lain: {pesan}"
+            pesan.contains("other Windows users can write to"),
+            "penolakan harus menyebut folder yang bisa ditulis pengguna lain: {pesan}"
         );
         assert!(
-            !catatan.is_empty(),
-            "penolakan harus menjelaskan sebabnya: {pesan}"
+            pesan.to_lowercase().contains("administrator"),
+            "penolakan harus menyebut sebabnya menjalankan sebagai Administrator: {pesan}"
         );
     }
 

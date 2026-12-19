@@ -182,7 +182,14 @@ impl InstanceLock {
                     let sah = lain
                         .map(|pid_lain| pemegang_sah(pid_lain, exe.as_deref()))
                         .unwrap_or(false);
-                    let handle = buka_kunci_eksklusif(&path).ok();
+                    let handle = match buka_kunci_eksklusif(&path) {
+                        Ok(handle) => Some(handle),
+                        // Berkas benar-benar dipegang proses lain.
+                        Err(err) if kunci_dipegang_proses_lain(&err) => None,
+                        // Kegagalan lain bukan "ditahan program lain": laporkan
+                        // pesan aslinya supaya bug berikutnya tidak tersembunyi.
+                        Err(err) => return Err(LockError::Io(err)),
+                    };
                     if !kunci_boleh_dihapus(hidup, sah, handle.is_some()) {
                         return Err(penolakan_kunci(hidup, sah, lain, &path));
                     }
@@ -193,7 +200,18 @@ impl InstanceLock {
                         continue;
                     }
                     drop(handle);
-                    let _ = std::fs::remove_file(&path);
+                    if let Err(err) = std::fs::remove_file(&path) {
+                        if err.kind() == std::io::ErrorKind::NotFound {
+                            continue;
+                        }
+                        return Err(if kunci_dipegang_proses_lain(&err) {
+                            penolakan_kunci(hidup, sah, lain, &path)
+                        } else {
+                            // Gagal menghapus bukan "ditahan program lain":
+                            // pesan aslinya yang ditampilkan.
+                            LockError::Io(err)
+                        });
+                    }
                 }
                 Err(err) => return Err(LockError::Io(err)),
             }
@@ -283,12 +301,15 @@ pub fn hapus_kunci(path: &Path) -> std::result::Result<(), String> {
     match buka_kunci_eksklusif(path) {
         Ok(handle) => drop(handle),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => {
+        Err(err) if kunci_dipegang_proses_lain(&err) => {
             return Err(
                 "The lock file is still open in another program. Close it, then try again."
                     .to_string(),
             )
         }
+        // Galat lain (hak akses, disk) ditampilkan apa adanya, bukan
+        // disamarkan sebagai "masih dipegang program lain".
+        Err(err) => return Err(format!("could not open the lock file: {err}")),
     }
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -391,9 +412,35 @@ fn buka_kunci_eksklusif(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(0);
+        // Hanya berbagi DELETE. Baca dan tulis tetap tidak dibagi, jadi berkas
+        // ini tetap terkunci untuk proses lain, tetapi berkasnya bisa dihapus
+        // atau diganti nama selama handle ini terbuka. Tanpa FILE_SHARE_DELETE,
+        // jalur pemulihan (periksa PID lalu hapus berkas sisa) gagal dengan
+        // sharing violation, dan kegagalan itu dulu salah dilaporkan sebagai
+        // "dipegang program lain".
+        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+        options.share_mode(FILE_SHARE_DELETE);
     }
     options.open(path)
+}
+
+/// Apakah kegagalan membuka atau menghapus berkas kunci berasal dari proses
+/// lain yang memegangnya.
+///
+/// Hanya kode sharing/lock violation Windows yang dianggap begitu. Galat lain
+/// (hak akses, disk penuh, berkas hilang) adalah galat sungguhan dan dilaporkan
+/// apa adanya, bukan disamarkan menjadi "ditahan program lain".
+fn kunci_dipegang_proses_lain(err: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        // 32 = ERROR_SHARING_VIOLATION, 33 = ERROR_LOCK_VIOLATION.
+        matches!(err.raw_os_error(), Some(32) | Some(33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = err;
+        false
+    }
 }
 
 /// Jalur exe proses ini, ditulis ke berkas kunci. Kosong kalau sistem tidak

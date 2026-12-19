@@ -420,6 +420,13 @@ pub fn hosts_entries(sites: &[Site], settings: &Settings) -> Vec<(String, String
 /// Penanda yang ditulis Larasan di baris pertama setiap konfigurasi buatannya.
 const PENANDA_LARASAN: &str = "# dibuat otomatis oleh Larasan";
 
+/// Keterangan yang ditulis di httpd.conf ketika Listen dipaksa ke loopback.
+///
+/// t8: paksaan itu tidak boleh diam-diam. Pengguna yang sengaja ingin situsnya
+/// bisa dibuka dari HP di jaringan yang sama harus melihat sebabnya di berkas,
+/// di catatan sinkronisasi, dan di UI.
+pub const KOMENTAR_LOOPBACK: &str = "# Larasan listens on 127.0.0.1 only: the local sites do not need to be reachable from the network, and binding every interface would expose Apache to the LAN.";
+
 /// Apakah berkas konfigurasi ini ditulis Larasan.
 ///
 /// Berkas yang tidak bisa dibaca dianggap bukan milik Larasan: lebih baik satu
@@ -706,6 +713,10 @@ pub fn patch_httpd_conf(
         // dan Apache tetap mengikat 0.0.0.0:80.
         if direktif(trimmed, "Listen").is_some() {
             if !listen_written {
+                // t8: sebabnya ditulis di berkas, bukan hanya di kode.
+                if !text.contains(KOMENTAR_LOOPBACK) {
+                    lines.push(KOMENTAR_LOOPBACK.to_string());
+                }
                 lines.push(format!("Listen 127.0.0.1:{}", settings.http_port));
                 // B-11: tanpa Listen di port HTTPS, blok <VirtualHost *:443>
                 // tidak pernah dilayani dan SSL mustahil walau sertifikat ada.
