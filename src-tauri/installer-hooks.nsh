@@ -88,10 +88,7 @@
       RMDir /r "$INSTDIR"
     ${Else}
       DetailPrint "Larasan: $INSTDIR is not inside $LOCALAPPDATA or $PROGRAMFILES with the folder name ${PRODUCTNAME}, so no files were removed."
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Larasan did not remove the install folder:$$
-$INSTDIR$$
-$$
-Larasan only removes a folder that sits inside your local application data folder or Program Files and is named ${PRODUCTNAME}. Remove this folder yourself if you are sure it is the Larasan program folder." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Larasan did not remove the install folder: $\r$\n$INSTDIR$\r$\n$\r$\nLarasan only removes a folder that sits inside your local application data folder or Program Files and is named ${PRODUCTNAME}. Remove this folder yourself if you are sure it is the Larasan program folder." /SD IDOK
     ${EndIf}
   ${EndIf}
 !macroend
