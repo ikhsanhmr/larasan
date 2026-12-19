@@ -131,6 +131,44 @@ jobs:
           foreach ($d in $daftar) { Write-Host "registry: $($d.DisplayName) $($d.DisplayVersion)" }
           "PASANG OK: $produk $versi di $($exe.DirectoryName); uninstaller terdaftar" | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
 
+
+      # Bukti COPOT, terpisah dari bukti pasang: kalau copot gagal, pasang
+      # tetap tercatat berhasil di langkah sebelumnya.
+      - name: Copot senyap dan periksa hasilnya
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $produk = ($setup.BaseName -split '_')[0]
+          $akar = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+          $entri = @()
+          foreach ($a in $akar) { if (Test-Path $a) { $entri += Get-ChildItem $a -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like "$produk*" } } }
+          if (-not $entri) { Write-Error "tidak ada entri uninstaller; tidak bisa mencopot"; exit 1 }
+          $folder = (Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA $produk) -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
+          $perintah = $entri[0].QuietUninstallString
+          if (-not $perintah) { $perintah = $entri[0].UninstallString }
+          Write-Host "perintah copot: $perintah"
+          $exeCopot = ($perintah -replace '^"([^"]+)".*$','$1') -replace '^(\S+\.exe).*$','$1'
+          $p = Start-Process -FilePath $exeCopot -ArgumentList "/S" -Wait -PassThru
+          Write-Host "kode keluar copot: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { Write-Error "copot senyap gagal dengan kode $($p.ExitCode)"; exit 1 }
+          Start-Sleep -Seconds 8
+          $sisaExe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA $produk) -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sisaExe) { Write-Error "exe masih ada sesudah copot: $($sisaExe.FullName)"; exit 1 }
+          $masihDaftar = @()
+          foreach ($a in $akar) { if (Test-Path $a) { $masihDaftar += Get-ChildItem $a -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like "$produk*" } } }
+          if ($masihDaftar) { Write-Error "pendaftaran uninstaller masih ada sesudah copot: $($masihDaftar[0].DisplayName)"; exit 1 }
+          if ($folder -and (Test-Path $folder)) {
+            $sisa = Get-ChildItem $folder -Recurse -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty FullName
+            Write-Host "folder pemasangan masih ada: $folder"
+            Write-Host "sisa (tidak dihapus, hanya dilaporkan):"
+            $sisa | ForEach-Object { Write-Host "  $_" }
+          } else { Write-Host "folder pemasangan hilang: OK" }
+                    foreach ($d in @((Join-Path $env:APPDATA "Larasan"), (Join-Path $env:USERPROFILE "Documents\Larasan"))) {
+            if (Test-Path $d) { Write-Host "data pengguna masih ada (benar): $d" }
+            else { Write-Error "data pengguna hilang sesudah copot: $d"; exit 1 }
+          }
+          "COPOT OK: $produk hilang, uninstaller tidak terdaftar lagi" | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: installer-uji-larasan
