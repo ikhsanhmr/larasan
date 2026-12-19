@@ -141,3 +141,157 @@ jobs:
       - name: Tidak ada unwrap/expect/panic di kode produksi
         if: runner.os == 'Linux'
         run: python3 scripts/check-no-unwrap.py
+
+  # Berkas gerbang Larasan (22 berkas uji, common-mod.rs, fixtures) sengaja tidak
+  # ada di pohon kerja cabang ini: clippy --all-targets -D warnings gagal pada
+  # berkas gerbang itu sendiri, jadi job clippy akan merah karena alat ujinya,
+  # bukan karena produknya. Job ini mengambil paket gerbang dari cabang
+  # tersendiri, memeriksa sha256-nya, lalu menyalin berkas uji dan fixtures hanya
+  # di dalam runner.
+  gerbang-windows:
+    name: Gerbang Windows (berkas uji gerbang)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ambil paket gerbang dari cabang gerbang-uji
+        uses: actions/checkout@v4
+        with:
+          ref: 5cfc1f7bb10d4a9f43fc4cec20def6126afe68b3
+          path: .gerbang-paket
+
+      - name: Pasang Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Tes gerbang memakai Apache sungguhan (apache_conf_windows), sama seperti
+      # job CI utama. Tanpa ini, merahnya bukan karena produk.
+      - name: Siapkan paket Apache (Windows)
+        shell: pwsh
+        run: |
+          $url = "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "httpd.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "apache"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          curl.exe -fsSL --retry 2 -o $zip $url
+          if (-not (Test-Path $zip)) { throw "unduhan paket Apache gagal: $url" }
+          tar.exe -xf $zip -C $dir
+          $root = Join-Path $dir "Apache24"
+          if (-not (Test-Path (Join-Path $root "bin\httpd.exe"))) { throw "paket Apache tidak berisi bin\httpd.exe di $root" }
+          "LARASAN_APACHE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Periksa sha256 paket gerbang lalu ekstrak
+        shell: pwsh
+        run: |
+          $zip = ".gerbang-paket/gerbang-larasan-52c0bc31-v3.zip"
+          if (-not (Test-Path $zip)) { throw "paket gerbang tidak ada di cabang gerbang-uji: $zip" }
+          $dapat = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $harap = "4120ecc8f720c1b00ce007edc86b5d8259032926adc7c0235287520682c4318e"
+          if ($dapat -ne $harap) { throw "sha256 paket gerbang berbeda: $dapat, seharusnya $harap" }
+          Expand-Archive $zip -DestinationPath .gerbang -Force
+          Write-Host "paket gerbang v3 lolos pemeriksaan sha256"
+
+      - name: Salin berkas uji gerbang ke pohon kerja
+        shell: pwsh
+        run: |
+          $uji = "crates/larasan-core/tests"
+          New-Item -ItemType Directory -Force -Path "$uji/common" | Out-Null
+          # audit_lock_hosts dan audit_b18 memakai API Unix sehingga tidak bisa
+          # dikompilasi di Windows; keduanya sengaja tidak disalin.
+          $lewati = @("audit_lock_hosts", "audit_b18")
+          $salin = @()
+          Get-ChildItem ".gerbang/*.rs" | ForEach-Object {
+            if ($lewati -contains $_.BaseName) { return }
+            Copy-Item $_.FullName (Join-Path $uji $_.Name) -Force
+            $salin += $_.BaseName
+          }
+          Copy-Item ".gerbang/common-mod.rs" "$uji/common/mod.rs" -Force
+          Write-Host "berkas uji disalin: $($salin.Count) -> $($salin -join ', ')"
+
+      - name: Siapkan C:\tmp dari fixtures
+        shell: pwsh
+        run: |
+          # Uji gerbang menulis path literal "/tmp/..." yang di Windows berarti
+          # "<drive saat ini>:\tmp\...". Cargo menjalankan biner uji dengan
+          # direktori kerja di folder paket, bukan di folder kerja yang kita
+          # set, jadi drive-nya adalah drive pohon kerja (D: di runner). Karena
+          # itu fixtures disalin ke KEDUA tempat: C:\tmp (untuk pemanggilan
+          # manual) dan <drive pohon kerja>:\tmp (yang benar-benar dibaca uji).
+          $drive = (Get-Item $env:GITHUB_WORKSPACE).PSDrive.Name
+          foreach ($akar in @("C:\tmp", "$($drive):\tmp")) {
+            New-Item -ItemType Directory -Force -Path $akar | Out-Null
+            foreach ($k in @("b19", "b25", "b29")) {
+              if (Test-Path "$akar\$k") { Remove-Item -Recurse -Force "$akar\$k" }
+              Copy-Item -Recurse -Force ".gerbang/fixtures/$k" "$akar\$k"
+            }
+            $berkas = Get-ChildItem -Recurse $akar -File
+            Write-Host "berkas uji di $akar : $($berkas.Count)"
+          }
+
+      - name: Jalankan tiap berkas uji gerbang
+        shell: pwsh
+        run: |
+          # Merah di daftar ini sesuai harapan: cacat yang sedang ditutup.
+          $cacat = @("audit_cleanup_hosts", "cek_sertifikat", "gate_kedaluwarsa", "gate_paket_bawaan")
+          # Dua target ini syarat fitur; selama fiturnya belum ada, tidak bisa
+          # dikompilasi dan tidak dihitung gagal.
+          $fitur = @("gate_situs", "gate_sertifikat")
+          $baris = @()
+          $baru = @()
+          $cacatHijau = @()
+          $belumDinilai = @()
+          # Uji gerbang menulis path "/tmp/..." yang di Windows menjadi
+          # <drive saat ini>:\tmp\... . Fixtures disalin ke C:\tmp, jadi uji
+          # dijalankan dengan direktori kerja di C: supaya path itu menunjuk ke
+          # sana, bukan ke D:\tmp.
+          $manifest = Join-Path $env:GITHUB_WORKSPACE "Cargo.toml"
+          Push-Location C:\
+          Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE "crates/larasan-core/tests/*.rs") | Sort-Object Name | ForEach-Object {
+            $nama = $_.BaseName
+            $keluar = (& cargo test -q -p larasan-core --test $nama --manifest-path $manifest 2>&1 | Out-String)
+            $ringkas = ([regex]::Matches($keluar, "test result: [a-zA-Z]+\. \d+ passed; \d+ failed") | Select-Object -Last 1)
+            if ($ringkas) {
+              $teks = $ringkas.Value
+              $gagal = $teks -notmatch " 0 failed"
+              if ($gagal -and ($cacat -contains $nama)) { $status = "MERAH (cacat diketahui)" }
+              elseif ($gagal) { $status = "MERAH BARU"; $baru += $nama }
+              else {
+                $status = "HIJAU"
+                if ($cacat -contains $nama) { $cacatHijau += $nama }
+              }
+              $baris += [pscustomobject]@{ target = $nama; hasil = $teks; status = $status }
+              if ($gagal) {
+                Write-Host "---- detail $nama ----"
+                $barisUji = ($keluar -split "`n")
+                for ($i = 0; $i -lt $barisUji.Count; $i++) {
+                  if ($barisUji[$i] -match "panicked at|^test .* FAILED") {
+                    Write-Host $barisUji[$i].Trim()
+                    # Pesan panik ada di baris berikutnya; itu bagian yang
+                    # menjelaskan apa yang dituntut versus apa yang terjadi.
+                    if ($i + 1 -lt $barisUji.Count) { Write-Host ("    " + $barisUji[$i + 1].Trim()) }
+                  }
+                }
+              }
+            } else {
+              $galat = (($keluar -split "`n") | Where-Object { $_ -match "^error" } | Select-Object -First 1)
+              if ($fitur -contains $nama) {
+                $status = "BELUM DINILAI (fitur belum ada)"
+                $belumDinilai += $nama
+              } elseif ($cacat -contains $nama) {
+                $status = "TIDAK BISA DIKOMPILASI (cacat diketahui)"
+              } else {
+                $status = "TIDAK BISA DIKOMPILASI"
+                $baru += $nama
+              }
+              $baris += [pscustomobject]@{ target = $nama; hasil = "$galat".Trim(); status = $status }
+            }
+          }
+          Write-Host ""
+          $baris | Format-Table -AutoSize -Wrap | Out-String -Width 200 | Write-Host
+          Write-Host "TARGET: $($baris.Count)"
+          Write-Host "MERAH BARU: $(if ($baru.Count) { $baru -join ', ' } else { 'tidak ada' })"
+          Write-Host "BELUM DINILAI (fitur belum ada): $(if ($belumDinilai.Count) { $belumDinilai -join ', ' } else { 'tidak ada' })"
+          Write-Host "CACAT SUDAH HIJAU (keluarkan dari daftar cacat): $(if ($cacatHijau.Count) { $cacatHijau -join ', ' } else { 'tidak ada' })"
+          Pop-Location
+          if ($baru.Count) { throw "ada $($baru.Count) target merah di luar cacat yang sudah diketahui: $($baru -join ', ')" }
