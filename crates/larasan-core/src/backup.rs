@@ -349,11 +349,44 @@ pub fn manifest_path(dir: &Path) -> PathBuf {
     dir.join(MANIFEST_NAME)
 }
 
-pub fn load_manifest(dir: &Path) -> BackupManifest {
-    match std::fs::read_to_string(manifest_path(dir)) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => BackupManifest::default(),
+/// Keadaan berkas manifest cadangan.
+///
+/// B-20: "manifest tidak ada" dan "manifest tidak terbaca" adalah dua hal yang
+/// berbeda. Dulu keduanya menghasilkan manifest kosong tanpa galat, sehingga
+/// pemulihan darurat ditolak dengan "not listed in the backup manifest"
+/// padahal berkas cadangannya utuh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestState {
+    /// Belum ada manifest: belum pernah ada cadangan yang dicatat.
+    Hilang,
+    /// Manifest terbaca.
+    Terbaca,
+    /// Manifest ada tetapi tidak bisa dibaca. Isinya rusak, bukan kosong.
+    Rusak(String),
+}
+
+pub fn baca_manifest(dir: &Path) -> (BackupManifest, ManifestState) {
+    let path = manifest_path(dir);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<BackupManifest>(&text) {
+            Ok(manifest) => (manifest, ManifestState::Terbaca),
+            Err(err) => (
+                BackupManifest::default(),
+                ManifestState::Rusak(err.to_string()),
+            ),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (BackupManifest::default(), ManifestState::Hilang)
+        }
+        Err(err) => (
+            BackupManifest::default(),
+            ManifestState::Rusak(err.to_string()),
+        ),
     }
+}
+
+pub fn load_manifest(dir: &Path) -> BackupManifest {
+    baca_manifest(dir).0
 }
 
 fn save_manifest(dir: &Path, manifest: &BackupManifest) -> Result<()> {
@@ -565,7 +598,15 @@ pub fn plan_restore(
         .ok_or_else(|| Error::config("backup file has no name"))?
         .to_string_lossy()
         .to_string();
-    let manifest = load_manifest(&backups);
+    let (manifest, keadaan) = baca_manifest(&backups);
+    // B-20: manifest yang rusak dilaporkan sebagai rusak, bukan sebagai "tidak
+    // tercatat". Berkas cadangannya utuh; yang tidak terbaca hanya catatannya.
+    if let ManifestState::Rusak(sebab) = &keadaan {
+        return Err(Error::config(format!(
+            "the backup manifest {} cannot be read ({sebab}), so Larasan cannot tell which database {name} belongs to. The backup file itself is intact: repair or move the manifest aside, then restore again",
+            manifest_path(&backups).display()
+        )));
+    }
     let entry = manifest
         .entries
         .iter()
@@ -1055,6 +1096,47 @@ mod tests {
             pesan.contains("toko"),
             "pesan harus menyebut database tujuan: {pesan}"
         );
+    }
+
+    /// B-20: manifest yang rusak dibedakan dari manifest yang tidak ada, dan
+    /// pesannya menyebut kerusakan catatannya, bukan "tidak tercatat".
+    #[test]
+    fn manifest_rusak_dilaporkan_sebagai_rusak_bukan_sebagai_tidak_tercatat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let backups = layout.backups();
+        std::fs::create_dir_all(&backups).expect("folder backup");
+        let dump = backups.join("mysql-blog-1700000000.sql");
+        std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis dump");
+        // Manifest rusak: satu karakter saja sudah cukup.
+        std::fs::write(manifest_path(&backups), "{ entries: [ oops").expect("tulis manifest");
+
+        let (_, keadaan) = baca_manifest(&backups);
+        assert!(
+            matches!(keadaan, ManifestState::Rusak(_)),
+            "manifest yang tidak bisa dibaca harus dilaporkan rusak: {keadaan:?}"
+        );
+        let pesan = plan_restore(&layout, "mysql", "blog", &dump, true)
+            .expect_err("manifest rusak harus menolak dengan sebabnya")
+            .to_string();
+        assert!(
+            pesan.contains("cannot be read"),
+            "pesan harus menyebut manifestnya tidak terbaca: {pesan}"
+        );
+        assert!(
+            pesan.contains("intact"),
+            "pesan harus menyebut berkas cadangannya utuh: {pesan}"
+        );
+        assert!(
+            !pesan.contains("not listed in the backup manifest"),
+            "manifest rusak bukan berarti berkasnya tidak tercatat: {pesan}"
+        );
+
+        // Manifest yang tidak ada tetap dilaporkan hilang, bukan rusak.
+        std::fs::remove_file(manifest_path(&backups)).expect("hapus manifest");
+        let (_, keadaan) = baca_manifest(&backups);
+        assert_eq!(keadaan, ManifestState::Hilang);
     }
 
     #[test]
