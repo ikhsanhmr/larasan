@@ -1321,6 +1321,25 @@ const openPath = async (doc, labels) => {
         ", instance_conflict " + panggilan + " kali" +
         ", body '" + d.body.className + "'" +
         ", display " + w.getComputedStyle(kepala).display);
+    // C23: pendengar fokus tidak boleh menyegarkan di layar konflik. Refresh
+    // yang gagal di sana mengganti kartu konflik dengan kartu galat lain, dan
+    // tombol yang baru diklik pengguna ikut hilang.
+    const sebelumFokus = kartu.textContent;
+    const tombolTutup = [...kartu.querySelectorAll("button")]
+      .find((node) => /Close this window/i.test(node.textContent));
+    w.dispatchEvent(new w.Event("focus"));
+    await wait(600);
+    const sesudahFokus = kartu.textContent;
+    const tombolMasihAda = [...kartu.querySelectorAll("button")]
+      .some((node) => /Close this window/i.test(node.textContent));
+    const kartuMasihTampil = !kartu.classList.contains("hidden") &&
+      w.getComputedStyle(kartu).display !== "none";
+    ok("kartu salinan lain berjalan tetap utuh sesudah jendela kembali fokus",
+      !!tombolTutup && sebelumFokus === sesudahFokus && tombolMasihAda && kartuMasihTampil &&
+        sesudahFokus.includes("Larasan is already running"),
+      "berubah: " + String(sebelumFokus !== sesudahFokus) +
+        " / tombol tutup " + (tombolMasihAda ? "ada" : "HILANG") +
+        " / " + sesudahFokus.slice(0, 60));
     f.remove();
   }
 

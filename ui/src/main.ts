@@ -5918,6 +5918,13 @@ async function periksaKonflikInstance(): Promise<boolean> {
 window.addEventListener("focus", () => {
   // C23: keadaan dibaca ulang lebih dulu; renderSnapshot yang membangun ulang
   // panel yang sedang terbuka.
+  //
+  // Tidak di layar konflik dan layar galat: di sana tidak ada daftar layanan
+  // yang perlu disegarkan, dan refresh yang gagal justru mengganti kartunya
+  // dengan kartu galat lain, termasuk tombol yang baru saja diklik pengguna.
+  if (snapshot === null || konflikInstance) {
+    return;
+  }
   void refresh().catch(() => undefined);
 });
 
