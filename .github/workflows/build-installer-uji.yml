@@ -135,6 +135,19 @@ jobs:
           }
           if (-not $daftar) { Write-Error "tidak ada pendaftaran uninstaller untuk $produk di registry"; exit 1 }
           foreach ($d in $daftar) { Write-Host "registry: $($d.DisplayName) $($d.DisplayVersion)" }
+          # Penanda data pengguna dibuat di sini, SEBELUM pencopotan. Aplikasi
+          # tidak pernah dijalankan di runner, jadi folder datanya tidak akan
+          # ada dengan sendirinya; memeriksa folder yang tidak pernah dibuat
+          # bukan bukti apa pun. Yang diuji: berkas penanda ini harus SELAMAT.
+          $penanda = @()
+          foreach ($d in @((Join-Path $env:APPDATA "Larasan"), (Join-Path $env:USERPROFILE "Documents\Larasan"))) {
+            New-Item -ItemType Directory -Path $d -Force | Out-Null
+            $f = Join-Path $d "uji-pasang-copot.txt"
+            "penanda data pengguna $produk $versi" | Out-File -Encoding utf8 $f
+            $penanda += $f
+            Write-Host "penanda dibuat: $f"
+          }
+          $penanda -join "`n" | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP "penanda-data.txt")
           "PASANG OK: $produk $versi di $($exe.DirectoryName); uninstaller terdaftar" | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
 
 
@@ -186,9 +199,15 @@ jobs:
             Write-Host "sisa (tidak dihapus, hanya dilaporkan):"
             $sisa | ForEach-Object { Write-Host "  $_" }
           } else { Write-Host "folder pemasangan hilang: OK" }
-                    foreach ($d in @((Join-Path $env:APPDATA "Larasan"), (Join-Path $env:USERPROFILE "Documents\Larasan"))) {
-            if (Test-Path $d) { Write-Host "data pengguna masih ada (benar): $d" }
-            else { Write-Error "data pengguna hilang sesudah copot: $d"; exit 1 }
+          # Data pengguna: berkas penanda yang dibuat langkah pasang harus
+          # selamat. Ini yang dijanjikan pencopotan, bukan sekadar foldernya ada.
+          $penanda = Get-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP "penanda-data.txt")
+          if (-not $penanda) { Write-Error "daftar penanda data pengguna tidak ditemukan; langkah pasang tidak membuatnya"; exit 1 }
+          foreach ($f in $penanda) {
+            if (-not (Test-Path $f)) { Write-Error "data pengguna hilang sesudah copot: $f"; exit 1 }
+            $isi = Get-Content -Encoding utf8 -Raw $f
+            if ($isi -notmatch "penanda data pengguna") { Write-Error "isi penanda data pengguna berubah sesudah copot: $f"; exit 1 }
+            Write-Host "data pengguna selamat: $f"
           }
           "COPOT OK: $produk hilang, uninstaller tidak terdaftar lagi" | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
 
