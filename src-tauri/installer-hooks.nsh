@@ -30,8 +30,40 @@
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
-    RMDir /r "$INSTDIR\bin"
-    RMDir /r "$INSTDIR\etc"
-    RMDir "$INSTDIR"
+    ; Penjaga: tidak pernah menghapus folder yang bisa menunjuk data pengguna.
+    ; Kalau $INSTDIR kosong atau sama dengan salah satu folder pengguna, tidak
+    ; ada satu berkas pun yang dihapus, dan sebabnya dicatat di log pencopotan.
+    ; Jumlah pemisah jalur di $INSTDIR. Jalur pemasangan yang wajar punya
+    ; sekurangnya tiga ("C:\Users\x\AppData\Local\Larasan"); akar drive
+    ; dan folder tingkat satu tidak. Dihitung tanpa StrFunc supaya tidak
+    ; bergantung pada include yang bisa berubah.
+    StrCpy $R0 0
+    StrCpy $R1 0
+    StrLen $R2 $INSTDIR
+    penjaga_hitung_pemisah:
+      ${If} $R1 >= $R2
+        Goto penjaga_selesai
+      ${EndIf}
+      StrCpy $R3 $INSTDIR 1 $R1
+      ${If} $R3 == "\"
+        IntOp $R0 $R0 + 1
+      ${EndIf}
+      IntOp $R1 $R1 + 1
+      Goto penjaga_hitung_pemisah
+    penjaga_selesai:
+
+    ${If} $INSTDIR == ""
+    ${OrIf} $INSTDIR == "$APPDATA"
+    ${OrIf} $INSTDIR == "$PROFILE"
+    ${OrIf} $INSTDIR == "$PROFILE\Documents"
+    ${OrIf} $INSTDIR == "$LOCALAPPDATA"
+    ${OrIf} "${PRODUCTNAME}" == ""
+    ${OrIf} $R0 < 3
+      DetailPrint "Larasan: $INSTDIR is not a Larasan install folder, so no files were removed."
+    ${Else}
+      RMDir /r "$INSTDIR\bin"
+      RMDir /r "$INSTDIR\etc"
+      RMDir "$INSTDIR"
+    ${EndIf}
   ${EndIf}
 !macroend

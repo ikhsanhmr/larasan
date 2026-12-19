@@ -117,7 +117,7 @@ situs: HTTPS menyala tampil sebagai lencana bergembok dan berteks
 situs: HTTPS mati ditulis apa adanya
 layanan: chip port membuka keadaan port
 situs baru: satu dialog dengan nama, TLD dan HTTPS
-situs baru: nama tidak sah menahan tombol
+situs baru: nama tidak sah ditolak validasi aplikasi
 situs baru: nama yang sudah dipakai ditolak
 situs baru: nama sah membuka tombol Create site
 situs baru: folder, vhost, hosts lalu peramban dijalankan berurutan
@@ -258,3 +258,4 @@ log: panel Log punya tombol Open logs folder yang membuka folder logs
 composer: catatan yang gagal ditulis tidak menunjuk berkas log
 database: galat backup tampil sebagai kalimat dari backend apa adanya
 penutup: seluruh pemeriksaan dijalankan sampai akhir
+Preferences: semua isian angka sama lebar

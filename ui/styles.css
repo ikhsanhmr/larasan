@@ -13,6 +13,10 @@
   --bg: #f9f9f9;
   --fg: #000000;
   --muted: #4b5563;
+  /* C10: warna teks "loaded" pada lencana ekstensi. Nilainya dulu hanya
+     tertulis sebagai fallback di aturannya, jadi tema gelap memakai hijau
+     gelap di atas latar gelap dan kontrasnya jauh di bawah 4,5:1. */
+  --berhasil: #167a43;
   /* Permukaan kerangka (bilah judul dan bilah status) memakai satu token yang
      sama dengan SQLsan dan Pentest-san: terang #ffffff, gelap #1c1f24. Dulu
      Larasan satu langkah lebih abu-abu, sehingga berdampingan terlihat sebagai
@@ -105,6 +109,7 @@ html[data-theme="dark"] {
   --surface-frame: #1c1f24;
   --fg: #e6e8ea;
   --muted: #9aa2ad;
+  --berhasil: #7bd8a0;
   --titlebar-bg: var(--surface-frame);
   --border: #33373d;
   --hover-bg: #33383f;
@@ -180,6 +185,7 @@ html[data-theme="blue"] {
   --bg: #eaf2fb;
   --fg: #0f2740;
   --muted: #40607f;
+  --berhasil: #1a6b3c;
   --titlebar-bg: #dbe9f8;
   --border: #c2d8ef;
   --hover-bg: #cfe3f8;
@@ -724,6 +730,10 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
 .panel-body .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: start; }
 /* Satu isian: label, isian, galat, lalu penjelasan satu baris di bawahnya. */
 .panel-body .field { display: grid; gap: 4px; align-content: start; }
+/* C24: lebar isian ditentukan oleh kelas isian, bukan oleh wadahnya. Tanpa ini
+   Port HTTP dan Port HTTPS tampil 279 px sementara Port MySQL dan Port PHP
+   FastCGI 1147 px di panel yang sama, karena keduanya memakai baris penuh. */
+.panel-body .field input[type="number"] { width: 100%; max-width: 160px; }
 .field-label { font-size: 12px; color: var(--muted); }
 .field-value { font-size: 13px; color: var(--fg); }
 .panel-body label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -1355,6 +1365,33 @@ select:focus-visible,
 .keadaan-paths dt { font-size: var(--fs-115, 11.5px); color: var(--muted); }
 .keadaan-paths dd { margin: 0; font-family: var(--mono); font-size: var(--fs-115, 11.5px); color: var(--text); overflow-wrap: anywhere; }
 .keadaan-actions { margin-bottom: var(--sp-4, 10px); }
+/* C07: di jendela pendek (mis. 150% pada layar kecil) tombol kartu keadaan
+   harus tetap terjangkau tanpa menggulir lebih dulu. Barisnya menempel di
+   dasar area gulir, jadi tombol tidak pernah berada di bawah tepi jendela. */
+.dash-error .keadaan-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-top: 4px;
+  background: var(--panel-bg);
+}
+/* Jendela pendek (mis. 150% di layar kecil): kalimat penjelas dan daftar path
+   dilipat ke dalam Details, supaya tombol kartu keadaan tetap terjangkau tanpa
+   menggulir. Isinya tidak hilang: kalimat lengkapnya tetap ada di Details. */
+@media (max-height: 420px) {
+  .dash-error .keadaan-ket,
+  .dash-error .keadaan-paths,
+  .dash-error .keadaan-saran { display: none; }
+  /* Details dilipat juga di jendela sangat pendek: isinya sudah disebut di
+     baris tombol (dua jalan keluar) dan di banner, dan tanpa ini tombol
+     terakhir tetap berada di bawah tepi jendela. */
+  .dash-error .keadaan-details { display: none; }
+}
+/* Kartu keadaan menggulir di dalam dirinya sendiri kalau isinya lebih tinggi
+   dari jendela, dan blok Details yang terbuka punya tinggi terbatas. Tanpa itu
+   tombol di dalam Details berada di luar tepi jendela pada 150%. */
+.dash-error { max-height: calc(100vh - 20px); overflow: auto; }
+.dash-error .keadaan-details { max-height: 96px; overflow: auto; }
 .keadaan-saran { margin: 0 0 var(--sp-4, 10px); font-size: var(--fs-115, 11.5px); color: var(--muted); }
 .keadaan-details { font-size: var(--fs-115, 11.5px); color: var(--muted); }
 .keadaan-details summary { cursor: pointer; }
