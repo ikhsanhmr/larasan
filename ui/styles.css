@@ -402,6 +402,11 @@ html, body {
   margin: 0 auto;
   padding: 8px 44px 16px;
   overflow: auto;
+  /* Spanduk Administrator menempel di dasar jendela (position: fixed). Tanpa
+     ruang bawah setinggi spanduk, baris situs terakhir tertutup dan tidak bisa
+     digulir ke atasnya. Ruangnya ikut tumbuh saat spanduk muncul, dan kembali
+     nol saat spanduk ditutup (--banner-space diatur syncBannerSpace). */
+  padding-bottom: calc(16px + var(--banner-space));
 }
 /* Kepala halaman: judul, ringkasan, pencarian, dan aksi utama. */
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
@@ -786,7 +791,12 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
    saat pengguna sedang mengetik. Panel tetap dinaikkan lewat --banner-space
    supaya tidak tertutup. */
 .banner {
-  position: fixed; left: 44px; right: 44px; bottom: 12px; z-index: 60;
+  /* Spanduk adalah bagian alur tata letak, bukan lapisan di atasnya. Sebagai
+     lapisan tetap ia menutupi baris situs terakhir di jendela pendek, dan di
+     320x180 barisnya bahkan lebih tinggi dari ruang yang tersisa sehingga tidak
+     bisa digulir ke atasnya sama sekali. Sebagai bagian alur, ruangnya diambil
+     dari daftar dan baris terakhir selalu bisa dicapai. */
+  position: static; margin: 0 44px 12px; z-index: 60;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
   display: flex; align-items: flex-start; gap: 10px;
   margin: 0; padding: 8px 10px; border-radius: 4px;
@@ -1296,11 +1306,13 @@ select:focus-visible,
 /* Di lebar minimum, jarak tepi halaman dikurangi supaya isi tidak perlu
    digulir ke samping; tata letak lain tidak berubah. */
 @media (max-width: 980px) {
-  .dashboard { padding: 8px 24px 16px; }
+  /* padding-bottom ikut ruang spanduk: aturan ini menimpa padding di atas,
+     jadi tanpa calc spanduk kembali menutupi baris terakhir di lebar ini. */
+  .dashboard { padding: 8px 24px calc(16px + var(--banner-space)); }
   .panel { max-width: calc(100vw - 24px); }
 }
 @media (max-width: 900px) {
-  .dashboard { padding: 8px 16px 16px; }
+  .dashboard { padding: 8px 16px calc(16px + var(--banner-space)); }
   .site-search input { width: 150px; }
 }
 

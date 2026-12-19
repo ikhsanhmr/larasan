@@ -8157,9 +8157,27 @@ mod tests {
             component.active = Some("11.4.2".to_string());
         }
 
-        let report = engine
-            .restore_backup("mysql", "blog", &dump, true)
-            .expect("restore harus berhasil");
+        // ETXTBSY di Linux: berkas yang baru ditulis lalu langsung dieksekusi
+        // bisa gagal kalau proses lain sedang memegang handle tulis untuk
+        // berkas itu (utas uji lain menulis dan menjalankan biner tiruan pada
+        // saat yang sama). Bukan cacat produk: percobaan berikutnya berhasil
+        // sesudah handle itu ditutup. Diulang dengan batas, bukan diabaikan,
+        // supaya kegagalan yang sebenarnya tetap terlihat.
+        let mut percobaan = 0;
+        let report = loop {
+            match engine.restore_backup("mysql", "blog", &dump, true) {
+                Ok(report) => break report,
+                Err(err) => {
+                    let teks = err.to_string();
+                    let sibuk = teks.contains("Text file busy") || teks.contains("os error 26");
+                    percobaan += 1;
+                    if !sibuk || percobaan >= 40 {
+                        panic!("restore harus berhasil: {teks}");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        };
         let jalur = report
             .safety_backup
             .clone()
