@@ -172,6 +172,18 @@ pub struct Snapshot {
     pub folder_data_baru: Option<PathBuf>,
 }
 
+/// Profil seperti yang dilihat UI: isinya, plus apakah profil itu bawaan.
+///
+/// Penandanya dihitung di sini, bukan disimpan di state dan bukan disalin ke
+/// UI: daftar nama bawaan hanya ada di satu tempat (`profiles::bawaan`), jadi
+/// tombol Delete di UI tidak perlu tahu namanya sendiri.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProfileView {
+    #[serde(flatten)]
+    pub profil: crate::profiles::Profile,
+    pub bawaan: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActionReport {
     pub started: Vec<String>,
@@ -182,6 +194,18 @@ pub struct ActionReport {
     #[serde(default)]
     pub stopped: Vec<String>,
     pub notes: Vec<String>,
+}
+
+/// Tunnel ngrok untuk satu situs, seperti yang dilaporkan ke UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NgrokTunnel {
+    /// Situs yang diekspos.
+    pub site: String,
+    /// Host header yang dikirim ngrok, mis. "blog.test".
+    pub host: String,
+    /// Situs yang tadinya diekspos, kalau tunnel ini menggantikannya.
+    pub replaced: Option<String>,
+    pub log_path: String,
 }
 
 /// Satu proses dari `Procfile` sebuah situs, seperti yang dilihat UI.
@@ -2355,8 +2379,15 @@ impl Larasan {
         self.save()
     }
 
-    pub fn profiles(&self) -> Vec<crate::profiles::Profile> {
-        self.state.profiles.values().cloned().collect()
+    pub fn profiles(&self) -> Vec<ProfileView> {
+        self.state
+            .profiles
+            .values()
+            .map(|profil| ProfileView {
+                bawaan: crate::profiles::bawaan(&profil.name),
+                profil: profil.clone(),
+            })
+            .collect()
     }
 
     /// Memindai `www`, menulis virtual host, dan memperbarui file hosts.
@@ -5101,6 +5132,88 @@ impl Larasan {
         Ok(())
     }
 
+    /// Menyalakan tunnel untuk satu situs.
+    ///
+    /// Satu tunnel hanya menunjuk satu port, dan port itu melayani semua situs.
+    /// Tanpa host header, tautan publiknya membuka situs pertama - tautan yang
+    /// membuka situs yang salah lebih buruk daripada tidak ada tautan, karena
+    /// pengguna mengirimkannya ke orang lain. Karena itu host header situs ini
+    /// yang dikirim ngrok.
+    ///
+    /// Kalau tunnel lain sedang menyala untuk situs lain, tunnel itu diganti,
+    /// dan laporannya menyebut kedua nama. Tidak ada pertukaran senyap.
+    pub fn ngrok_start_situs(&mut self, situs: &str) -> Result<NgrokTunnel> {
+        let situs = vhost::validate_name(situs)?;
+        if !self.layout.www().join(&situs).is_dir() {
+            return Err(Error::config(format!(
+                "site '{situs}' does not exist, so there is nothing to expose"
+            )));
+        }
+        let host = format!("{}.{}", situs, self.state.settings.tld);
+        let sebelumnya = self.state.ngrok_situs.clone();
+        let digantikan = match sebelumnya {
+            Some(lama) if lama != situs => {
+                // Tunnel lama dihentikan lebih dulu: ngrok hanya satu proses,
+                // dan membiarkannya menyala membuat dua tautan publik hidup
+                // untuk dua situs tanpa ada yang menjelaskannya.
+                self.manager.stop("ngrok").ok();
+                Some(lama)
+            }
+            _ => None,
+        };
+
+        let exe = self
+            .component_exe("ngrok", platform::exe_name("ngrok").as_str())
+            .ok_or_else(|| Error::process("ngrok is not installed".to_string()))?;
+        let command = ngrok::command_dengan_host(
+            &self.layout,
+            &exe,
+            self.state.settings.http_port,
+            None,
+            Some(&host),
+        )?;
+        let mut spec = ServiceSpec::new(
+            "ngrok",
+            "ngrok tunnel",
+            &command.program,
+            self.layout.root(),
+        );
+        for arg in &command.args {
+            spec = spec.arg(arg.clone());
+        }
+        for (key, value) in &command.env {
+            spec = spec.env(key.clone(), value.clone());
+        }
+        self.manager.register(spec);
+        self.manager.start("ngrok")?;
+
+        self.state.ngrok_situs = Some(situs.clone());
+        self.save()?;
+
+        let log_path = self.layout.logs().join("ngrok.log");
+        // Keluaran ngrok ditulis apa adanya ke log. Kalau ngrok menggemakan
+        // token saat menolaknya, token itu tidak boleh tertinggal di berkas
+        // yang bisa dibaca pengguna.
+        self.sensor_token_di_log(&log_path);
+        Ok(NgrokTunnel {
+            site: situs,
+            host,
+            replaced: digantikan,
+            log_path: log_path.to_string_lossy().to_string(),
+        })
+    }
+
+    /// Mengganti token di log ngrok dengan penanda, kalau ada.
+    fn sensor_token_di_log(&self, path: &std::path::Path) {
+        let Ok(isi) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let bersih = ngrok::sensor_token(&self.layout, &isi);
+        if bersih != isi {
+            let _ = std::fs::write(path, bersih);
+        }
+    }
+
     pub fn ngrok_start(&mut self, domain: Option<&str>) -> Result<String> {
         let exe = self
             .component_exe("ngrok", platform::exe_name("ngrok").as_str())
@@ -5129,7 +5242,13 @@ impl Larasan {
     }
 
     pub fn ngrok_stop(&mut self) -> Result<()> {
-        self.manager.stop("ngrok").map(|_| ())
+        self.manager.stop("ngrok").map(|_| ())?;
+        // Tanpa ini, UI akan terus menyebut situs lama sebagai yang diekspos
+        // padahal tunnelnya sudah mati.
+        if self.state.ngrok_situs.take().is_some() {
+            self.save()?;
+        }
+        Ok(())
     }
 
     pub fn ngrok_public_url(&self) -> Result<Option<String>> {
@@ -9261,6 +9380,84 @@ mod tests {
             "jalan keluarnya harus disebut: {pesan}"
         );
         assert!(!pesan.contains("Apache is not installed"), "{pesan}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tunnel_ngrok_menunjuk_situs_yang_diminta_dan_menggantikan_yang_lama() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let exe = engine.layout().component_version_dir("ngrok", "3.0.0");
+        std::fs::create_dir_all(&exe).expect("folder ngrok");
+        let program = exe.join("ngrok");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").expect("program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let entry = engine
+                .state_mut()
+                .components
+                .entry("ngrok".to_string())
+                .or_default();
+            entry.versions = vec!["3.0.0".to_string()];
+            entry.active = Some("3.0.0".to_string());
+        }
+        for nama in ["blog", "shop"] {
+            std::fs::create_dir_all(engine.layout().www().join(nama)).expect("situs");
+        }
+
+        let pertama = engine.ngrok_start_situs("blog").expect("tunnel blog");
+        assert_eq!(pertama.site, "blog");
+        assert_eq!(pertama.host, "blog.test", "host header harus nama situs");
+        assert_eq!(pertama.replaced, None, "belum ada tunnel sebelumnya");
+        assert_eq!(
+            engine.state().ngrok_situs.as_deref(),
+            Some("blog"),
+            "situs yang diekspos harus tercatat supaya UI bisa menjawabnya"
+        );
+
+        // Situs kedua: tunnel lama diganti, dan laporannya menyebut yang lama.
+        let kedua = engine.ngrok_start_situs("shop").expect("tunnel shop");
+        assert_eq!(kedua.site, "shop");
+        assert_eq!(kedua.host, "shop.test");
+        assert_eq!(
+            kedua.replaced.as_deref(),
+            Some("blog"),
+            "pertukaran tunnel tidak boleh senyap"
+        );
+        engine.manager.stop("ngrok").ok();
+
+        // Situs yang tidak ada ditolak, bukan membuka tautan ke folder kosong.
+        let pesan = engine
+            .ngrok_start_situs("tidak-ada")
+            .expect_err("situs tidak ada harus ditolak")
+            .to_string();
+        assert!(pesan.contains("does not exist"), "{pesan}");
+    }
+
+    #[test]
+    fn daftar_profil_menandai_yang_bawaan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine
+            .save_profile(
+                "Milik saya",
+                crate::profiles::Profile::new("Milik saya", "", vec!["apache".into()]),
+            )
+            .expect("simpan profil sendiri");
+
+        let daftar = engine.profiles();
+        let klasik = daftar
+            .iter()
+            .find(|satu| satu.profil.name == "Web classic")
+            .expect("profil bawaan harus ada");
+        let sendiri = daftar
+            .iter()
+            .find(|satu| satu.profil.name == "Milik saya")
+            .expect("profil sendiri harus ada");
+        assert!(klasik.bawaan, "Web classic adalah profil bawaan");
+        assert!(!sendiri.bawaan, "profil buatan pengguna bukan bawaan");
     }
 
     #[test]

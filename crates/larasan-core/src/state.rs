@@ -176,6 +176,14 @@ pub struct State {
     pub sites: BTreeMap<String, SiteState>,
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
+    /// Situs yang sedang diekspos ngrok, kalau tunnel menyala.
+    ///
+    /// Satu tunnel hanya menunjuk satu situs, jadi ini yang membuat UI bisa
+    /// menjawab situs mana yang bisa diakses dari internet. Disimpan di state,
+    /// bukan di Settings: pengaturan dikirim ulang utuh dari layar Preferences,
+    /// dan nilai ini bukan pilihan pengguna.
+    #[serde(default)]
+    pub ngrok_situs: Option<String>,
     /// Service yang diminta menyala; dipakai untuk memulihkan kondisi setelah
     /// aplikasi dibuka lagi. Berkas lama belum punya field ini, dan tanpa
     /// `serde(default)` seluruh state ditolak hanya karena field yang belum
@@ -218,6 +226,7 @@ impl Default for State {
             components: BTreeMap::new(),
             sites: BTreeMap::new(),
             profiles,
+            ngrok_situs: None,
             desired_running: BTreeMap::new(),
             hosts_identitas: None,
             mkcert_ca: None,

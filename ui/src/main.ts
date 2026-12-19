@@ -263,6 +263,9 @@ type Profile = {
   php_version?: string | null;
   mysql_version?: string | null;
   postgres_version?: string | null;
+  // Dihitung backend (profiles::bawaan), bukan disalin ke UI: profil bawaan
+  // boleh diubah isinya, tetapi namanya tetap dan tidak bisa dihapus.
+  bawaan?: boolean;
 };
 
 type MenuNode = {
@@ -5731,7 +5734,10 @@ function openProfiles(): void {
           }
         })();
       });
-      if (profileRunning(profile)) {
+      if (profile.bawaan === true) {
+        hapus.disabled = true;
+        hapus.title = `${profile.name} is built in, so it cannot be deleted; change its contents instead.`;
+      } else if (profileRunning(profile)) {
         hapus.disabled = true;
         hapus.title = `Stop ${profile.name} before deleting it.`;
       }

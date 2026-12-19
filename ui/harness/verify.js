@@ -3409,9 +3409,12 @@ const openPath = async (doc, labels) => {
     .find((node) => node.textContent === "Edit") : null;
   const hapusTombol = klasikRow ? [...klasikRow.querySelectorAll(".link-btn")]
     .find((node) => node.textContent === "Delete") : null;
-  ok("Profiles: Delete mati untuk profil yang sedang berjalan",
+  // Web klasik bawaan sekaligus sedang berjalan; alasan bawaan yang dipakai,
+  // karena menghapusnya ditolak backend apa pun keadaan layanannya.
+  ok("Profiles: Delete mati untuk profil bawaan, dengan alasannya",
     !!hapusTombol && hapusTombol.disabled === true &&
-      hapusTombol.title.includes("Stop Web klasik before deleting it"),
+      hapusTombol.title.includes("is built in, so it cannot be deleted") &&
+      hapusTombol.title.includes("change its contents instead"),
     hapusTombol ? hapusTombol.title : "tidak ada tombol Delete");
   if (editTombol) {
     editTombol.click();

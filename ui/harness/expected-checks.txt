@@ -244,7 +244,7 @@ kontrol mati tidak memakai kursor tangan
 Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
 Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim
 Profiles: Switch now mengirim start_profile sekali
-Profiles: Delete mati untuk profil yang sedang berjalan
+Profiles: Delete mati untuk profil bawaan, dengan alasannya
 Profiles: editor menolak profil tanpa layanan sebelum Save
 Profiles: Save mengirim profil yang diedit ke backend
 Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya

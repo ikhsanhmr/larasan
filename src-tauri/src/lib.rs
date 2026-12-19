@@ -207,6 +207,7 @@ pub fn run() -> Result<(), String> {
             commands::install_component,
             commands::repair_component,
             commands::runtime_versions,
+            commands::ngrok_start_situs,
             commands::phpmyadmin_versions,
             commands::composer_versions,
             commands::composer_terpasang,

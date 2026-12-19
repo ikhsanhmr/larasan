@@ -385,6 +385,15 @@ pub async fn composer_versions(
     state.with(|core| core.composer_versions().map_err(error_text))
 }
 
+/// Menyalakan tunnel ngrok untuk satu situs, dengan host header situs itu.
+#[tauri::command]
+pub async fn ngrok_start_situs(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::engine::NgrokTunnel, String> {
+    state.with(|core| core.ngrok_start_situs(&name).map_err(error_text))
+}
+
 /// Daftar versi phpMyAdmin yang bisa dipasang, dari phpmyadmin.net.
 #[tauri::command]
 pub async fn phpmyadmin_versions(
@@ -410,7 +419,9 @@ pub async fn switch_version(
 }
 
 #[tauri::command]
-pub async fn profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, String> {
+pub async fn profiles(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::engine::ProfileView>, String> {
     state.with(|core| Ok(core.profiles()))
 }
 

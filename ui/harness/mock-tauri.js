@@ -166,11 +166,11 @@
   // Lima profil bawaan engine (crates/larasan-core/src/profiles.rs). UI tidak
   // mengubah definisi ini, hanya menampilkannya.
   const PROFILES = [
-    { name: "Web klasik", description: "Apache, PHP, MySQL", services: ["apache", "php", "mysql"], web_server: "apache", php_version: "8.3.14" },
-    { name: "Web modern", description: "Nginx, PHP", services: ["nginx", "php"], web_server: "nginx", php_version: "8.3.14" },
+    { bawaan: true, name: "Web klasik", description: "Apache, PHP, MySQL", services: ["apache", "php", "mysql"], web_server: "apache", php_version: "8.3.14" },
+    { bawaan: true, name: "Web modern", description: "Nginx, PHP", services: ["nginx", "php"], web_server: "nginx", php_version: "8.3.14" },
     { name: "Node", description: "Nginx sebagai proxy, Node.js", services: ["nginx", "node"], web_server: "nginx", php_version: null },
     { name: "Python", description: "Nginx sebagai proxy, Python", services: ["nginx", "python"], web_server: "nginx", php_version: null },
-    { name: "Minimal", description: "MySQL saja", services: ["mysql"], web_server: null, php_version: null }
+    { bawaan: true, name: "Minimal", description: "MySQL saja", services: ["mysql"], web_server: null, php_version: null }
   ];
 
   // Backup yang dibuat selama sesi ini, ditambahkan ke manifest seperti backend.
