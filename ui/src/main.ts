@@ -2321,6 +2321,9 @@ function openSiteDetail(name: string): void {
               label: "Folder inside the site folder",
               hint: "Leave empty to serve the site folder itself. Laravel projects usually use public.",
               placeholder: "public",
+              // Nilai yang berlaku diisi lebih dulu: kolom kosong menyembunyikan
+              // bahwa situs ini sedang disajikan dari public/.
+              value: site.document_root ?? "",
               validate: (raw) => {
                 const trimmed = raw.trim();
                 if (trimmed.split(/[\\/]/).includes("..")) {
@@ -2336,6 +2339,29 @@ function openSiteDetail(name: string): void {
           return;
         }
         const rel = nilai.root.trim();
+        // Mengosongkan nilai yang sebelumnya tidak kosong membalik situs untuk
+        // menyajikan folder proyeknya (mis. .env dan app/ pada Laravel), jadi
+        // akibatnya disebut lebih dulu dan harus diketik ulang.
+        if (rel === "" && site.document_root) {
+          const konfirmasi = await askForm(
+            "Serve the site folder instead?",
+            [
+              {
+                key: "confirm",
+                label: "Type root to serve the site folder itself",
+                hint: `Right now this site is served from ${site.document_root}/. Serving the site folder itself exposes everything in it over HTTP, including .env, app/ and storage/ on a Laravel project.`,
+                validate: (raw) =>
+                  raw.trim().toLowerCase() === "root"
+                    ? null
+                    : "Type root to confirm, or Cancel to keep the current document root.",
+              },
+            ],
+            "Serve the site folder",
+          );
+          if (!konfirmasi) {
+            return;
+          }
+        }
         try {
           await call("set_site_document_root", {
             name: site.name,
@@ -3012,6 +3038,9 @@ type DialogField = {
   label: string;
   hint?: string;
   placeholder?: string;
+  /** Nilai awal kolom. Dipakai supaya pengguna melihat nilai yang berlaku
+   * sekarang, bukan kolom kosong yang menyembunyikan keadaan sebenarnya. */
+  value?: string;
   /** Kolom rahasia: teksnya disamarkan dan tidak disimpan peramban. */
   secret?: boolean;
   validate: (raw: string) => string | null;
@@ -3055,6 +3084,9 @@ function askForm(
     input.autocomplete = field.secret ? "new-password" : "off";
     if (field.placeholder) {
       input.placeholder = field.placeholder;
+    }
+    if (field.value !== undefined) {
+      input.value = field.value;
     }
     if (index === 0) {
       input.autofocus = true;

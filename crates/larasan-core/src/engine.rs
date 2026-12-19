@@ -7899,9 +7899,13 @@ fn akar_dokumen_tersimpan(root: &Path, rel: Option<&str>) -> Option<PathBuf> {
 
 /// WordPress perlu satu kali simpan Permalinks supaya `.htaccess` dibuat.
 fn butuh_htaccess(akar: &Path) -> bool {
+    // Penanda WordPress harus benar-benar ada, dan penanda Laravel tidak boleh
+    // ada: situs Laravel tidak butuh Permalinks, dan catatan yang salah tempat
+    // membuat pengguna mengejar hal yang tidak ada.
     let wordpress = akar.join("wp-config.php").is_file()
         || akar.join("wp-includes").join("version.php").is_file();
-    wordpress && !akar.join(".htaccess").is_file()
+    let laravel = akar.join("artisan").is_file() || akar.join("composer.json").is_file();
+    wordpress && !laravel && !akar.join(".htaccess").is_file()
 }
 
 fn situs_di_luar_www(layout: &Layout, catatan: &mut Vec<String>) -> Vec<String> {
@@ -9255,6 +9259,44 @@ mod tes_a1_a2 {
         let conf = vhost::apache_vhost(&site, &Settings::default(), &layout);
         let akar = layout.config_path(&root);
         assert!(conf.contains(&format!("DocumentRoot \"{akar}\"")), "{conf}");
+    }
+
+    #[test]
+    fn a2_catatan_wordpress_hanya_untuk_situs_wordpress() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let wp = engine.layout().www().join("wordpress");
+        std::fs::create_dir_all(&wp).expect("wp");
+        std::fs::write(wp.join("index.php"), "<?php").expect("index");
+        std::fs::write(wp.join("wp-config.php"), "<?php").expect("config");
+        let laravel = engine.layout().www().join("laravel-app");
+        std::fs::create_dir_all(laravel.join("public")).expect("public");
+        std::fs::write(laravel.join("public").join("index.php"), "<?php").expect("index");
+        std::fs::write(laravel.join("artisan"), "").expect("artisan");
+        engine.sync_sites().expect("sync");
+
+        let situs = engine.sites().expect("sites");
+        let cari = |nama: &str| situs.iter().find(|item| item.name == nama).cloned();
+        assert!(
+            cari("wordpress").expect("wordpress").butuh_htaccess,
+            "WordPress tanpa .htaccess harus diberi catatan Permalinks"
+        );
+        assert!(
+            !cari("laravel-app").expect("laravel").butuh_htaccess,
+            "situs Laravel tidak boleh menampilkan catatan WordPress"
+        );
+
+        // WordPress yang sudah punya .htaccess tidak perlu catatan lagi.
+        std::fs::write(wp.join(".htaccess"), "").expect("htaccess");
+        engine.sync_sites().expect("sync ulang");
+        let situs = engine.sites().expect("sites");
+        assert!(
+            !situs
+                .iter()
+                .find(|item| item.name == "wordpress")
+                .expect("wordpress")
+                .butuh_htaccess
+        );
     }
 
     #[test]
