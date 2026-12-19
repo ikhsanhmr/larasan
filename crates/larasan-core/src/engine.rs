@@ -331,7 +331,42 @@ impl Larasan {
             engine.state.load_notes.push(pesan);
         }
         engine.rebuild_specs();
+        // P4: uninstaller versi lama menghapus entri autostart dan pengecualian
+        // /UPDATE-nya hanya berlaku saat pembaruan, jadi pemasangan manual di
+        // atas versi lama menghilangkannya diam-diam. Niat pengguna sekarang
+        // disimpan di state, dan entri yang hilang dipasang ulang saat aplikasi
+        // dibuka. State lama yang belum menyimpan niat tidak dianggap mati:
+        // keadaan sebenarnya dibaca dari registry lalu disimpan.
+        engine.rekonsiliasi_autostart();
         Ok(engine)
+    }
+
+    /// Menyesuaikan entri autostart dengan niat pengguna yang tersimpan.
+    fn rekonsiliasi_autostart(&mut self) {
+        let aktif = crate::autostart::enabled();
+        match crate::autostart::putuskan_autostart(self.state.settings.autostart_app, aktif) {
+            crate::autostart::TindakanAutostart::SimpanKeadaan(nilai) => {
+                self.state.settings.autostart_app = Some(nilai);
+                if let Err(err) = self.state.save(&self.layout.state_file()) {
+                    self.state.load_notes.push(format!(
+                        "the autostart setting could not be recorded: {err}"
+                    ));
+                }
+            }
+            crate::autostart::TindakanAutostart::PasangUlang => {
+                match crate::autostart::set(true) {
+                    Ok(true) => self.state.load_notes.push(
+                        "the autostart entry was missing (a previous uninstaller removed it), so Larasan put it back"
+                            .to_string(),
+                    ),
+                    _ => self.state.load_notes.push(
+                        "the autostart entry is missing and could not be put back; turn it on again in Preferences"
+                            .to_string(),
+                    ),
+                }
+            }
+            crate::autostart::TindakanAutostart::TidakAda => {}
+        }
     }
 
     /// Catatan untuk folder `www/.creating-*` yang tertinggal karena pembuatan
@@ -4538,6 +4573,38 @@ impl Larasan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P4: state lama yang belum menyimpan niat autostart tidak boleh dianggap
+    /// mati. Saat dibuka, keadaan sebenarnya dibaca dari sistem lalu disimpan,
+    /// dan niat pengguna yang sudah tercatat dipakai apa adanya.
+    #[test]
+    fn rekonsiliasi_autostart_mengisi_state_lama_dari_keadaan_sebenarnya() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let layout = crate::paths::Layout::new(folder.path());
+        layout.ensure().expect("layout");
+        // Berkas state versi lama: tidak memuat medan autostart_app.
+        let lama = r#"{"settings":{"tld":"test","http_port":80,"https_port":443,"mysql_port":3306,"php_fastcgi_port":9000,"web_server":"apache","hosts_path":null,"backup_keep":7,"autostart_on_launch":false}}"#;
+        std::fs::write(layout.state_file(), lama).expect("tulis state lama");
+
+        let engine = Larasan::open(layout.clone()).expect("buka engine");
+        let sebenarnya = crate::autostart::enabled();
+        assert_eq!(
+            engine.settings().autostart_app,
+            Some(sebenarnya),
+            "state lama harus diisi dari keadaan sebenarnya, bukan dianggap mati"
+        );
+        // Dan hasilnya benar-benar tersimpan, bukan hanya ada di memori.
+        let tersimpan = crate::state::State::load(&layout.state_file()).expect("baca state");
+        assert_eq!(tersimpan.settings.autostart_app, Some(sebenarnya));
+
+        // State baru dengan niat tercatat: niat pengguna yang menang.
+        let mut state = tersimpan;
+        state.settings.autostart_app = Some(false);
+        state.save(&layout.state_file()).expect("simpan state");
+        let engine = Larasan::open(layout.clone()).expect("buka ulang");
+        assert_eq!(engine.settings().autostart_app, Some(false));
+    }
+
     use crate::state::State;
 
     fn engine_di(dir: &std::path::Path) -> Larasan {
