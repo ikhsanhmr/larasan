@@ -1547,9 +1547,24 @@ mod tests {
         manager.register(spec);
 
         manager.start("cepat").expect("start");
-        std::thread::sleep(Duration::from_millis(400));
-        let stopped = manager.reap();
-        assert!(stopped.contains(&"cepat".to_string()));
+        // Prosesnya selesai sendiri; yang diuji adalah reap() melaporkannya.
+        // Menunggu sekali dengan waktu yang ditebak (400 ms) bergantung pada
+        // kecepatan mesin: di mesin yang sibuk prosesnya bisa belum selesai
+        // saat reap dipanggil, dan ujinya merah tanpa ada yang salah pada
+        // produk. Sekarang reap dipanggil berulang dalam batas waktu.
+        let batas = Instant::now() + Duration::from_secs(10);
+        let mut stopped: Vec<String> = Vec::new();
+        while Instant::now() < batas {
+            stopped = manager.reap();
+            if stopped.contains(&"cepat".to_string()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            stopped.contains(&"cepat".to_string()),
+            "reap harus melaporkan proses yang selesai sendiri: {stopped:?}"
+        );
         assert!(!manager.is_running("cepat"));
     }
 }
