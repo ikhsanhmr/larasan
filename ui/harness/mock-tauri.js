@@ -448,6 +448,26 @@
         NOTES_TEXT = String(args.text ?? "");
         return null;
       }
+      if (cmd === "manifest_cadangan") {
+        // B-20: manifest rusak, berkas cadangannya utuh.
+        if (PARAMS.get("manifestrusak") !== "1") return null;
+        return {
+          sebab: "expected value at line 1 column 2",
+          berkas: [
+            { file: "mysql-blog-1700000300.sql", path: "C:\\laragon\\data\\backups\\mysql-blog-1700000300.sql", engine: "mysql", database: "", created_at: 0, byte_size: 4096 },
+            { file: "mysql-blog-1700000200.sql", path: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql", engine: "mysql", database: "", created_at: 0, byte_size: 2048 },
+          ],
+        };
+      }
+      if (cmd === "restore_database_paksa") {
+        return {
+          database: args.database,
+          engine: "mysql",
+          dump: args.dump,
+          safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000400.sql",
+          safety_bytes: 3072,
+        };
+      }
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";
         if (NOBACKUPS) return [];

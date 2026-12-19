@@ -672,6 +672,54 @@ const openPath = async (doc, labels) => {
     emptyText.includes("There are no backups in data/backups yet") && !emptyButton, emptyText.slice(0, 160));
   emptyFrame.remove();
 
+  // B-20: manifest rusak tidak boleh berhenti di "belum ada backup". Berkasnya
+  // utuh, dan pemulihan paksa menuntut nama database tujuan SEBELUM berjalan.
+  const rusakFrame = await frame("manifestrusak=1");
+  const rusakDoc = rusakFrame.contentWindow.document;
+  await openPath(rusakDoc, ["Tools", "Database..."]);
+  await wait(500);
+  const rusakStatus = [...rusakDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((n) => n.textContent).join(" | ");
+  const paksaTombol = [...rusakDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((b) => b.textContent === "Restore anyway...");
+  const paksaBaris = [...rusakDoc.querySelectorAll("#panel-body .setup-state")]
+    .map((n) => n.textContent).join(" | ");
+  ok("Database: manifest rusak menawarkan pemulihan paksa dan menyebut berkasnya",
+    !!paksaTombol && rusakStatus.includes("cannot read the backup manifest") &&
+      rusakStatus.includes("intact") && paksaBaris.includes("mysql-blog-1700000300.sql"),
+    (paksaTombol ? "tombol ada" : "tombol tidak ada") + " / " + paksaBaris.slice(0, 90));
+  let paksaHint = "";
+  let paksaTanpaNama = -1;
+  let paksaArgs = null;
+  if (paksaTombol) {
+    paksaTombol.click();
+    await wait(350);
+    const dialog = rusakDoc.getElementById("dialog");
+    const hint = rusakDoc.querySelector("#dialog-body .panel-note");
+    paksaHint = dialog && dialog.open && hint ? hint.textContent : "";
+    // Menekan tombol dialog tanpa nama database tidak boleh menjalankan apa pun.
+    rusakDoc.getElementById("dialog-form").requestSubmit();
+    await wait(300);
+    paksaTanpaNama = rusakFrame.contentWindow.__CALLS__
+      .filter((panggilan) => panggilan.cmd === "restore_database_paksa").length;
+    const input = rusakDoc.querySelector("#dialog-body input");
+    if (input) {
+      input.value = "blog";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    rusakDoc.getElementById("dialog-form").requestSubmit();
+    await wait(600);
+    const panggilan = rusakFrame.contentWindow.__CALLS__
+      .filter((item) => item.cmd === "restore_database_paksa").pop();
+    paksaArgs = panggilan ? panggilan.args : null;
+  }
+  ok("Database: pemulihan paksa menyebut berkas dan database tujuan sebelum berjalan",
+    paksaHint.includes("mysql-blog-1700000300.sql") && paksaHint.includes("database you name here") &&
+      paksaTanpaNama === 0 && paksaArgs !== null && paksaArgs.database === "blog" &&
+      paksaArgs.confirmed === true && String(paksaArgs.dump).endsWith("mysql-blog-1700000300.sql"),
+    paksaHint.slice(0, 100) + " / tanpa nama: " + String(paksaTanpaNama) + " / " + JSON.stringify(paksaArgs));
+  rusakFrame.remove();
+
   const noneFrame = await frame("cleannone=1");
   const noneDoc = noneFrame.contentWindow.document;
   noneDoc.getElementById("btn-preferences").click();
