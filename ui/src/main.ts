@@ -5644,7 +5644,29 @@ function renderSnapshot(next: Snapshot): void {
 
   // Catatan startup hanya tampil sekali, dengan gaya info, dan tidak menimpa
   // pesan aksi yang baru saja muncul.
-  const notes = [...next.notes];
+  //
+  // Cacat 0.1.15: catatan dari penyusunan daftar layanan bisa menyebut
+  // "is not installed" untuk komponen yang panel dan panduan sebut terpasang.
+  // Satu layar tidak boleh memuat dua jawaban. Yang dipakai adalah daftar
+  // komponen (berkas programnya ada di disk); catatan yang bertentangan
+  // diganti satu kalimat yang menyebut keadaan sebenarnya dan jalan keluarnya.
+  const notes = next.notes.map((note) => {
+    const cocok = /^(apache|nginx|php|mariadb) is not installed(.*)$/i.exec(note.trim());
+    if (!cocok) {
+      return note;
+    }
+    const id = cocok[1].toLowerCase();
+    const komponen = next.components.find((item) => item.id === id);
+    const versi = komponen?.active ?? komponen?.installed?.[0] ?? "";
+    const nama = komponen?.display ?? cocok[1];
+    if (komponen && (komponen.installed.length > 0 || komponen.active)) {
+      return `${nama} ${versi} is installed, but Larasan has no service for it. Restart Larasan to rebuild the service list.`;
+    }
+    // Komponen yang tidak ada sama sekali: kalimatnya menyebut apa yang tidak
+    // ditemukan di disk dan di mana memperbaikinya, bukan "not installed" yang
+    // bisa berdampingan dengan panduan yang menyebut komponen lain terpasang.
+    return `${nama} was not found${cocok[2]}. Install it from Components.`;
+  });
   if (!next.elevated) {
     notes.push("Not running as Administrator: Windows will refuse changes to the hosts file.");
   }

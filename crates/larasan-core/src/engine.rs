@@ -7774,6 +7774,46 @@ mod tests {
         );
     }
 
+    /// Satu tombol layanan hanya menyalakan layanan itu. Dulu tidak ada uji
+    /// yang menjaganya, padahal permintaannya jelas: menekan tombol PHP tidak
+    /// boleh ikut menyalakan web server atau database.
+    #[cfg(unix)]
+    #[test]
+    fn start_service_hanya_menyalakan_layanan_yang_diminta() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for nama in ["blog", "shop"] {
+            let situs = engine.layout().www().join(nama);
+            std::fs::create_dir_all(&situs).expect("situs");
+            std::fs::write(
+                situs.join("Procfile"),
+                "web: sleep 40
+",
+            )
+            .expect("procfile");
+        }
+        engine.rebuild_specs();
+
+        let status = engine
+            .start_service("blog:web")
+            .expect("start layanan blog");
+        assert!(status.running, "detail: {}", status.detail);
+
+        let menyala: Vec<String> = engine
+            .statuses_uji()
+            .into_iter()
+            .filter(|status| status.running)
+            .map(|status| status.id)
+            .collect();
+        assert_eq!(
+            menyala,
+            vec!["blog:web".to_string()],
+            "hanya layanan yang diminta yang boleh menyala"
+        );
+
+        let _ = engine.stop_all();
+    }
+
     #[test]
     fn layanan_procfile_meneruskan_nama_situs_dan_nama_entri() {
         let dir = crate::testutil::tempdir_aman();
