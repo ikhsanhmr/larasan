@@ -846,7 +846,11 @@ impl Layout {
             // dihapus, proyeknya ikut hilang. Isi yang ditunjuk disalin lebih
             // dulu, lalu tautannya dilepas.
             if adalah_tautan(&lama) {
-                match salin_folder(&lama, &baru).and_then(|()| std::fs::remove_dir(&lama)) {
+                // Tautan dilepas dengan remove_file lebih dulu: di Unix
+                // remove_dir pada symlink gagal dengan ENOTDIR.
+                let lepas =
+                    |path: &Path| std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path));
+                match salin_folder(&lama, &baru).and_then(|()| lepas(&lama)) {
                     Ok(()) => {
                         kunci_izin(&baru, label, &mut catatan);
                         catatan.push(format!(
@@ -1089,6 +1093,40 @@ mod tests {
         );
         // Pemanggilan berikutnya tidak melakukan apa pun: tidak ada folder lama.
         assert!(layout.migrasi_sekali().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m3_folder_lama_yang_berupa_tautan_disalin_isinya_bukan_tautannya() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        // Isi situs sebenarnya ada di luar folder pemasangan, dan www hanyalah
+        // tautan ke sana.
+        let asli = dir.path().join("situs-asli");
+        std::fs::create_dir_all(asli.join("toko")).expect("situs");
+        std::fs::write(asli.join("toko/index.php"), "<?php").expect("index");
+        std::fs::create_dir_all(&root).expect("app");
+        // Folder www di folder pemasangan hanyalah tautan ke isi situs yang
+        // sebenarnya ada di luar.
+        std::os::unix::fs::symlink(&asli, root.join("www")).expect("tautan");
+
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.starts_with("copied projects") && baris.contains("link")),
+            "{catatan:?}"
+        );
+        // Isi yang ditunjuk ikut pindah, jadi tidak hilang saat folder
+        // pemasangan dihapus.
+        assert!(projects.join("toko/index.php").is_file());
+        // Tautannya sendiri sudah dilepas dari folder pemasangan.
+        assert!(!root.join("www").exists());
+        // Isi asli tetap ada: yang disalin, bukan dipindah.
+        assert!(asli.join("toko/index.php").is_file());
     }
 
     #[test]

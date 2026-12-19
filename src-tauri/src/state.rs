@@ -36,15 +36,12 @@ impl AppState {
     pub fn open() -> Self {
         match Layout::discover().and_then(Larasan::open) {
             Ok(mut core) => {
-                // Sisa proses dari sesi yang crash dibersihkan saat aplikasi
-                // dibuka, bukan dibiarkan memegang port 80/3306.
-                let mut notes: Vec<String> = core
-                    .cleanup_orphans()
-                    .into_iter()
-                    .map(|item| {
-                        format!("stopped a leftover process from a previous session: {item}")
-                    })
-                    .collect();
+                // Sisa proses dari sesi yang crash sudah dibersihkan di dalam
+                // Larasan::open, sebelum folder lama dipindah: folder yang
+                // dipegang proses sisa tidak bisa di-rename di Windows. Jadi
+                // tidak ada panggilan kedua di sini; catatannya ikut di notes
+                // engine dan sampai ke UI lewat snapshot.
+                let mut notes: Vec<String> = Vec::new();
                 // B-19: service yang menyala saat aplikasi terakhir ditutup
                 // dinyalakan lagi, dan hasilnya dilaporkan sebagai catatan.
                 notes.extend(core.resume_desired());
