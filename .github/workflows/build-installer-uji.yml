@@ -142,18 +142,37 @@ jobs:
           Set-ItemProperty -Path $run -Name "Larasan" -Value ('"' + $exe.FullName + '"')
           Write-Host "entri autostart ditulis: $((Get-ItemProperty -Path $run -Name Larasan).Larasan)"
 
-          # Jalankan sekali supaya aplikasi menulis state.json sendiri.
+          # State pengguna dibuat oleh LANGKAH UJI INI, bukan oleh aplikasi.
+          # Aplikasi tidak dijalankan di runner (tidak ada layar), jadi ia tidak
+          # pernah menulis state.json; menunggu berkas itu berarti pemeriksaan
+          # pengaturan dan daftar situs selalu dilewati. Isinya sah menurut
+          # skema data/state.json (schema_version 3) dan memuat satu situs contoh.
           $state = Join-Path $data "state.json"
-          $app = Start-Process -FilePath $exe.FullName -PassThru
-          $selesai = $app.WaitForExit(25000)
-          if (-not $selesai) { try { $app.Kill() } catch {}; Start-Sleep -Seconds 3 }
-          if (Test-Path $state) {
-            $hashSebelum = (Get-FileHash -Algorithm SHA256 $state).Hash
-            Write-Host "state.json sebelum pemasangan baru: $((Get-Item $state).Length) byte sha256 $hashSebelum"
-          } else {
-            $hashSebelum = $null
-            Write-Host "CATATAN: aplikasi tidak menulis state.json pada run ini; pemeriksaan berkas state dilewati, pemeriksaan autostart dan penanda tetap dijalankan."
+          $stateObj = [ordered]@{
+            schema_version = 3
+            php_fpm_ports = [ordered]@{}
+            settings = [ordered]@{
+              tld = 'test'; http_port = 80; https_port = 443; mysql_port = 3306
+              php_fastcgi_port = 9000; web_server = 'apache'; hosts_path = $null
+              backup_keep = 7; autostart_on_launch = $false; system_php_dir = $null
+              theme = 'dark'; auto_download_updates = $true; ui_zoom = 1.25
+              autostart_app = $true
+            }
+            components = [ordered]@{}
+            sites = [ordered]@{
+              'uji-naik-versi.test' = [ordered]@{
+                paused = $false; tls = $true; note = 'situs contoh uji naik-versi'
+                php_version = '8.3'; document_root = 'public'
+              }
+            }
+            profiles = [ordered]@{}
+            desired_running = [ordered]@{ apache = $true }
           }
+          $stateObj | ConvertTo-Json -Depth 8 | Out-File -Encoding utf8 $state
+          if (-not (Test-Path $state)) { Write-Error "langkah uji gagal membuat state.json"; exit 1 }
+          $hashSebelum = (Get-FileHash -Algorithm SHA256 $state).Hash
+          $bacaSebelum = Get-Content -Raw -Encoding utf8 $state | ConvertFrom-Json
+          Write-Host "state.json uji dibuat langkah ini: $((Get-Item $state).Length) byte sha256 $hashSebelum tld=$($bacaSebelum.settings.tld) zoom=$($bacaSebelum.settings.ui_zoom) situs=$(($bacaSebelum.sites.PSObject.Properties.Name) -join ',')"
 
           # Pasang build uji DI ATAS versi lama.
           $baru = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -172,12 +191,15 @@ jobs:
           # Data pengguna harus selamat.
           if (-not (Test-Path $penanda)) { Write-Error "penanda data pengguna hilang sesudah pemasangan di atas versi lama"; exit 1 }
           if ((Get-Content -Raw -Encoding utf8 $penanda) -notmatch "penanda data pengguna") { Write-Error "isi penanda data pengguna berubah sesudah pemasangan di atas versi lama"; exit 1 }
-          if ($hashSebelum) {
-            if (-not (Test-Path $state)) { Write-Error "state.json hilang sesudah pemasangan di atas versi lama"; exit 1 }
-            $hashSesudah = (Get-FileHash -Algorithm SHA256 $state).Hash
-            if ($hashSesudah -ne $hashSebelum) { Write-Error "state.json berubah sesudah pemasangan di atas versi lama (pengaturan atau daftar situs bisa hilang): $hashSebelum -> $hashSesudah"; exit 1 }
-            Write-Host "state.json tidak berubah: $hashSesudah"
-          }
+          if (-not (Test-Path $state)) { Write-Error "state.json hilang sesudah pemasangan di atas versi lama"; exit 1 }
+          $hashSesudah = (Get-FileHash -Algorithm SHA256 $state).Hash
+          if ($hashSesudah -ne $hashSebelum) { Write-Error "state.json berubah sesudah pemasangan di atas versi lama (pengaturan atau daftar situs bisa hilang): $hashSebelum -> $hashSesudah"; exit 1 }
+          $bacaSesudah = Get-Content -Raw -Encoding utf8 $state | ConvertFrom-Json
+          if ($bacaSesudah.schema_version -ne 3) { Write-Error "schema_version state.json berubah sesudah pemasangan di atas versi lama: $($bacaSesudah.schema_version)"; exit 1 }
+          if (-not $bacaSesudah.sites.'uji-naik-versi.test') { Write-Error "situs contoh hilang dari state.json sesudah pemasangan di atas versi lama"; exit 1 }
+          if ($bacaSesudah.settings.ui_zoom -ne 1.25) { Write-Error "pengaturan pengguna berubah sesudah pemasangan di atas versi lama: ui_zoom $($bacaSesudah.settings.ui_zoom), harus 1.25"; exit 1 }
+          if ($bacaSesudah.settings.tld -ne 'test') { Write-Error "pengaturan tld berubah sesudah pemasangan di atas versi lama: $($bacaSesudah.settings.tld)"; exit 1 }
+          Write-Host "state.json tidak berubah: $hashSesudah; situs uji-naik-versi.test masih ada; ui_zoom 1.25 dan tld test utuh"
 
           # Copot, lalu pastikan data pengguna tetap ada.
           $akar = @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall","HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall","HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")
@@ -245,7 +267,10 @@ jobs:
           $entri = @()
           foreach ($a in $akar) { if (Test-Path $a) { $entri += Get-ChildItem $a -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like "$produk*" } } }
           if (-not $entri) { Write-Error "tidak ada entri uninstaller; tidak bisa mencopot"; exit 1 }
-          $folder = (Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA $produk) -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
+          # Jalur folder dihitung langsung dari LOCALAPPDATA, bukan dari exe yang
+          # ditemukan: kalau hanya sisa berkas non-exe yang tertinggal, exe tidak
+          # ada dan pemeriksaan folder akan terlewat tanpa suara.
+          $folder = Join-Path $env:LOCALAPPDATA $produk
           # QuietUninstallString biasanya SUDAH memuat /S; menambahkan /S lagi
           # bisa menggagalkan pencopotan atau memunculkan dialog. Jadi kalau ada,
           # perintahnya dipakai apa adanya; kalau tidak, UninstallString + /S.
@@ -276,12 +301,6 @@ jobs:
           $masihDaftar = @()
           foreach ($a in $akar) { if (Test-Path $a) { $masihDaftar += Get-ChildItem $a -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like "$produk*" } } }
           if ($masihDaftar) { Write-Error "pendaftaran uninstaller masih ada sesudah copot: $($masihDaftar[0].DisplayName)"; exit 1 }
-          if ($folder -and (Test-Path $folder)) {
-            $sisa = Get-ChildItem $folder -Recurse -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty FullName
-            Write-Host "folder pemasangan masih ada: $folder"
-            Write-Host "sisa (tidak dihapus, hanya dilaporkan):"
-            $sisa | ForEach-Object { Write-Host "  $_" }
-          } else { Write-Host "folder pemasangan hilang: OK" }
           # Data pengguna: berkas penanda yang dibuat langkah pasang harus
           # selamat. Ini yang dijanjikan pencopotan, bukan sekadar foldernya ada.
           $penanda = Get-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP "penanda-data.txt")
@@ -292,6 +311,21 @@ jobs:
             if ($isi -notmatch "penanda data pengguna") { Write-Error "isi penanda data pengguna berubah sesudah copot: $f"; exit 1 }
             Write-Host "data pengguna selamat: $f"
           }
+          if (Test-Path $folder) {
+            Write-Host "folder pemasangan masih ada: $folder"
+            $sisa = @(Get-ChildItem $folder -Recurse -Force -ErrorAction SilentlyContinue)
+            $berkas = @($sisa | Where-Object { -not $_.PSIsContainer })
+            $jumlahByte = ($berkas | Measure-Object -Property Length -Sum).Sum
+            if (-not $jumlahByte) { $jumlahByte = 0 }
+            Write-Host "isi folder yang tersisa (jalur relatif, ukuran byte):"
+            foreach ($f in $sisa) {
+              $rel = $f.FullName.Substring($folder.Length).TrimStart('\')
+              if ($f.PSIsContainer) { Write-Host "  [dir ] $rel" } else { Write-Host ("  [file] {0}  {1} byte" -f $rel, $f.Length) }
+            }
+            Write-Host ("sisa: {0} entri, {1} berkas, {2} byte" -f $sisa.Count, $berkas.Count, $jumlahByte)
+            Write-Error "P1: folder pemasangan masih ada sesudah copot: $folder ($($berkas.Count) berkas, $jumlahByte byte tersisa). Pencopotan harus menghapus folder pemasangan."
+            exit 1
+          } else { Write-Host "folder pemasangan hilang: OK" }
           "COPOT OK: $produk hilang, uninstaller tidak terdaftar lagi" | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
 
 
