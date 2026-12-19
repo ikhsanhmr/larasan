@@ -1111,6 +1111,12 @@ impl Larasan {
                             .arg("-p")
                             .arg(self.layout.root().to_string_lossy().to_string())
                             .port(settings.http_port)
+                            // Situs TLS menambah server block yang
+                            // mendengarkan port HTTPS, jadi port itu juga
+                            // diikat dan harus diperiksa bebas. Tanpa ini
+                            // nginx mati karena 443 bentrok, tetapi pesannya
+                            // menunjuk port 80.
+                            .port(settings.https_port)
                             .ready_port(settings.http_port, 15)
                     } else {
                         ServiceSpec::new("apache", "Apache", exe, self.layout.root())
@@ -1526,47 +1532,66 @@ impl Larasan {
     /// port baru ke pengaturan dan ke konfigurasi service, lalu melaporkannya.
     /// Service yang sedang menyala tidak pernah diubah portnya: portnya memang
     /// sedang dipakai prosesnya sendiri.
-    fn pindahkan_port_bebas(&mut self, id: &str) -> Option<String> {
+    ///
+    /// Web server memakai dua port (HTTP dan HTTPS), jadi keduanya diperiksa
+    /// dan dipindah sendiri-sendiri. Dulu hanya HTTP yang ditangani: mesin yang
+    /// 443-nya dipegang IIS atau VMware tidak bisa menjalankan Apache sama
+    /// sekali, dan tombol ini menjawab "semua port sudah bebas".
+    fn pindahkan_port_bebas(&mut self, id: &str) -> Vec<String> {
+        let mut catatan = Vec::new();
         if self
             .manager
             .status(id)
             .map(|status| status.running)
             .unwrap_or(false)
         {
-            return None;
+            return catatan;
         }
-        let (label, port) = match id {
-            "apache" | "nginx" => ("HTTP", self.state.settings.http_port),
-            "mysql" => ("MySQL", self.state.settings.mysql_port),
-            _ => return None,
+        let sasaran: Vec<(&'static str, u16)> = match id {
+            "apache" | "nginx" => vec![
+                ("HTTP", self.state.settings.http_port),
+                ("HTTPS", self.state.settings.https_port),
+            ],
+            "mysql" => vec![("MySQL", self.state.settings.mysql_port)],
+            _ => return catatan,
         };
-        if crate::ports::is_free(port) {
-            return None;
+        for (label, port) in sasaran {
+            // Hanya port yang benar-benar dipegang program lain yang dipindah.
+            // Port yang cuma butuh hak Administrator tidak dipindah: alamat
+            // situs pengguna akan berubah tanpa menyelesaikan sebabnya.
+            if crate::ports::state(port) != crate::ports::PortState::InUse {
+                continue;
+            }
+            let hindari = [
+                self.state.settings.http_port,
+                self.state.settings.https_port,
+                self.state.settings.mysql_port,
+                self.state.settings.php_fastcgi_port,
+            ];
+            let Some(baru) = Self::cari_port_bebas(port.saturating_add(1), &hindari) else {
+                continue;
+            };
+            match label {
+                "HTTP" => self.state.settings.http_port = baru,
+                "HTTPS" => self.state.settings.https_port = baru,
+                _ => self.state.settings.mysql_port = baru,
+            }
+            let pemilik = crate::ports::port_owner(port)
+                .map(|pid| format!(" (PID {pid})"))
+                .unwrap_or_default();
+            catatan.push(format!(
+                "{label} port {port} was in use{pemilik}, so Larasan switched to {baru}"
+            ));
         }
-        let settings = &self.state.settings;
-        let hindari = [
-            settings.http_port,
-            settings.https_port,
-            settings.mysql_port,
-            settings.php_fastcgi_port,
-        ];
-        let baru = Self::cari_port_bebas(port.saturating_add(1), &hindari)?;
-        if id == "mysql" {
-            self.state.settings.mysql_port = baru;
-        } else {
-            self.state.settings.http_port = baru;
+        if catatan.is_empty() {
+            return catatan;
         }
         // Konfigurasi ikut port baru, dan state menyimpannya supaya sesi
         // berikutnya memakai port yang sama.
         let _ = self.rewrite_configs();
         let _ = self.save();
         self.rebuild_specs();
-        let pemilik = crate::ports::port_owner(port)
-            .map(|pid| format!(" (PID {pid})"))
-            .unwrap_or_default();
-        Some(format!(
-            "{label} port {port} was in use{pemilik}, so Larasan switched to {baru}"
-        ))
+        catatan
     }
 
     /// Memastikan port web server atau database tidak dipegang program lain.
@@ -1585,30 +1610,30 @@ impl Larasan {
         {
             return Ok(());
         }
-        let (label, port) = match id {
-            "apache" | "nginx" => ("HTTP", self.state.settings.http_port),
-            "mysql" => ("MySQL", self.state.settings.mysql_port),
+        let sasaran: Vec<(&'static str, u16)> = match id {
+            // Apache selalu menulis Listen di port HTTPS (httpd.conf), dan
+            // nginx mendengarkannya begitu ada situs TLS. Keduanya harus
+            // diperiksa, dan yang gagal disebut dengan namanya sendiri.
+            "apache" | "nginx" => vec![
+                ("HTTP", self.state.settings.http_port),
+                ("HTTPS", self.state.settings.https_port),
+            ],
+            "mysql" => vec![("MySQL", self.state.settings.mysql_port)],
             _ => return Ok(()),
         };
-        if crate::ports::is_free(port) {
-            return Ok(());
+        for (label, port) in sasaran {
+            let keadaan = crate::ports::state(port);
+            if keadaan == crate::ports::PortState::Free {
+                continue;
+            }
+            let pemilik = crate::ports::port_owner(port);
+            let nama = pemilik.and_then(crate::platform::process_name);
+            let pesan = pesan_port_tidak_bisa_dipakai(keadaan, label, port, pemilik, nama);
+            return Err(Error::config(format!(
+                "{id} cannot start: {pesan}. To move it instead, use Choose other ports in Preferences."
+            )));
         }
-        let pemilik = crate::ports::port_owner(port);
-        let nama = pemilik
-            .and_then(crate::platform::process_name)
-            .map(|nama| format!(" by {nama}"))
-            .unwrap_or_default();
-        let pid = pemilik
-            .map(|pid| format!(" (PID {pid})"))
-            .unwrap_or_default();
-        let setting = if id == "mysql" {
-            "MySQL port"
-        } else {
-            "HTTP port"
-        };
-        Err(Error::config(format!(
-            "{id} cannot start: its {label} port {port} is in use{nama}{pid}. Choose another {setting} in Preferences, or stop that program."
-        )))
+        Ok(())
     }
 
     /// Memilih ulang port untuk web server dan database sekarang juga.
@@ -1618,9 +1643,7 @@ impl Larasan {
     pub fn choose_free_ports(&mut self) -> Result<Vec<String>> {
         let mut catatan = Vec::new();
         for id in ["apache", "nginx", "mysql"] {
-            if let Some(note) = self.pindahkan_port_bebas(id) {
-                catatan.push(note);
-            }
+            catatan.extend(self.pindahkan_port_bebas(id));
         }
         Ok(catatan)
     }
@@ -10246,6 +10269,38 @@ fn conf_needs_rewrite(path: &std::path::Path, marker: &str) -> bool {
     }
 }
 
+/// Kalimat untuk port yang tidak bisa dipakai, dibedakan menurut sebabnya.
+///
+/// Port yang bind-nya ditolak karena hak akses bukan port yang "dipakai
+/// program lain": menyuruh pengguna mencari program yang tidak ada membuat
+/// mereka memeriksa tempat yang keliru, padahal jalan keluarnya menjalankan
+/// Larasan sebagai Administrator.
+fn pesan_port_tidak_bisa_dipakai(
+    keadaan: crate::ports::PortState,
+    label: &str,
+    port: u16,
+    pemilik: Option<u32>,
+    nama: Option<String>,
+) -> String {
+    match keadaan {
+        crate::ports::PortState::Free => format!("its {label} port {port} is free"),
+        crate::ports::PortState::NeedsPrivilege => format!(
+            "its {label} port {port} needs Administrator rights to be used. Start Larasan as Administrator, or choose another {label} port in Preferences"
+        ),
+        crate::ports::PortState::InUse => {
+            let nama = nama
+                .map(|nama| format!(" by {nama}"))
+                .unwrap_or_default();
+            let pid = pemilik
+                .map(|pid| format!(" (PID {pid})"))
+                .unwrap_or_default();
+            format!(
+                "its {label} port {port} is in use{nama}{pid}. Choose another {label} port in Preferences, or stop that program"
+            )
+        }
+    }
+}
+
 /// Apakah perubahan pengaturan menuntut service dihentikan dan dimulai lagi.
 /// Tema, TLD, hosts_path, dan autostart tidak mengubah konfigurasi service.
 fn settings_need_restart(before: &Settings, after: &Settings) -> bool {
@@ -10273,6 +10328,109 @@ mod tests_baru {
         state.settings.hosts_path = Some(dir.join("hosts-uji"));
         state.save(&layout.state_file()).expect("simpan state");
         Larasan::open(layout).expect("buka engine")
+    }
+
+    /// Tombol "Choose other ports" harus ikut memindahkan port HTTPS.
+    ///
+    /// README menjanjikan port 80, 443, dan 3306 dipindahkan sendiri. Tanpa
+    /// ini, mesin yang 443-nya dipakai program lain tidak bisa menjalankan
+    /// Apache sama sekali (httpd.conf selalu Listen 443), dan tombolnya
+    /// menjawab "semua port sudah bebas" padahal Start all tepat gagal.
+    #[test]
+    fn port_https_yang_dipakai_ikut_dipindah() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let http_bebas = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("http");
+        let http_port = http_bebas.local_addr().expect("alamat").port();
+        drop(http_bebas);
+        let https_dipakai = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("https");
+        let https_port = https_dipakai.local_addr().expect("alamat").port();
+        engine.state_mut().settings.http_port = http_port;
+        engine.state_mut().settings.https_port = https_port;
+
+        let catatan = engine.choose_free_ports().expect("pilih port");
+
+        assert_ne!(
+            engine.state().settings.https_port,
+            https_port,
+            "port HTTPS harus dipindah: {catatan:?}"
+        );
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("HTTPS") && baris.contains(&https_port.to_string())),
+            "catatan harus menyebut port HTTPS yang dipindah: {catatan:?}"
+        );
+        assert_eq!(
+            engine.state().settings.http_port,
+            http_port,
+            "port yang kosong tidak diubah"
+        );
+        drop(https_dipakai);
+    }
+
+    /// Port HTTPS yang bentrok harus dilaporkan sebagai HTTPS, bukan sebagai
+    /// port HTTP: pesan yang menunjuk port yang salah membuat pengguna
+    /// memeriksa tempat yang keliru.
+    #[test]
+    fn port_https_yang_bentrok_disebut_sebagai_https() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let pemegang = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("https");
+        let https_port = pemegang.local_addr().expect("alamat").port();
+        let http_bebas = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("http");
+        let http_port = http_bebas.local_addr().expect("alamat").port();
+        drop(http_bebas);
+        engine.state_mut().settings.http_port = http_port;
+        engine.state_mut().settings.https_port = https_port;
+
+        let galat = engine
+            .pastikan_port_bebas("apache")
+            .expect_err("port HTTPS yang dipakai harus menolak start")
+            .to_string();
+
+        assert!(
+            galat.contains("HTTPS"),
+            "galat harus menyebut HTTPS: {galat}"
+        );
+        assert!(
+            galat.contains(&https_port.to_string()),
+            "galat harus menyebut nomor port yang bentrok: {galat}"
+        );
+        assert!(
+            !galat.contains(&format!("port {http_port}")),
+            "galat tidak boleh menunjuk port HTTP yang kosong: {galat}"
+        );
+        drop(pemegang);
+    }
+
+    /// Port yang hanya butuh hak Administrator tidak boleh disebut "dipakai
+    /// program lain": pengguna akan mencari program yang tidak ada, padahal
+    /// jalan keluarnya menjalankan Larasan sebagai Administrator.
+    #[test]
+    fn port_yang_butuh_administrator_tidak_disebut_dipakai_program_lain() {
+        let pesan = pesan_port_tidak_bisa_dipakai(
+            crate::ports::PortState::NeedsPrivilege,
+            "HTTP",
+            80,
+            None,
+            None,
+        );
+        assert!(pesan.contains("Administrator"), "{pesan}");
+        assert!(!pesan.contains("in use"), "{pesan}");
+
+        let pesan = pesan_port_tidak_bisa_dipakai(
+            crate::ports::PortState::InUse,
+            "HTTPS",
+            443,
+            Some(4242),
+            Some("httpd.exe".to_string()),
+        );
+        assert!(pesan.contains("HTTPS") && pesan.contains("443"), "{pesan}");
+        assert!(
+            pesan.contains("4242") && pesan.contains("httpd.exe"),
+            "{pesan}"
+        );
     }
 
     #[test]
