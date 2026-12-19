@@ -201,6 +201,42 @@ pub fn strip_block_id(text: &str, id: &str) -> String {
     joined
 }
 
+/// Nomor baris penanda pembuka blok Larasan yang penanda penutupnya hilang.
+///
+/// B-23: blok seperti ini tidak boleh dibersihkan diam-diam. Membersihkannya
+/// berarti menghapus baris pengguna yang kebetulan berada di dalamnya, dan
+/// membiarkannya berarti entri Larasan berubah status jadi baris pengguna dan
+/// tidak pernah dibersihkan lagi. Jadi keadaan ini DITOLAK dan dilaporkan.
+pub fn blok_tanpa_penutup(text: &str, id: &str) -> Option<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(penanda) = penanda_awal(line) else {
+            continue;
+        };
+        if !milik(id, &penanda) {
+            continue;
+        }
+        let mut ada_penutup = false;
+        for baris in lines.iter().skip(index + 1) {
+            if let Some(penutup) = penanda_akhir(baris) {
+                if milik(id, &penutup) {
+                    ada_penutup = true;
+                    break;
+                }
+            }
+            if let Some(awal) = penanda_awal(baris) {
+                if milik(id, &awal) {
+                    break;
+                }
+            }
+        }
+        if !ada_penutup {
+            return Some(index + 1);
+        }
+    }
+    None
+}
+
 /// Baris milik pengguna yang menunjuk hostname yang sama dengan entri Larasan.
 ///
 /// Baris di luar blok terkelola tidak pernah diubah Larasan. Tetapi kalau
@@ -457,6 +493,17 @@ pub fn sync_file_terperinci(
         }
         Err(err) => return Err(Error::io(path, err)),
     };
+
+    // B-23: blok Larasan yang penanda penutupnya hilang tidak diperbaiki
+    // diam-diam. Berkasnya tidak disentuh sama sekali, dan pesannya menyebut
+    // barisnya serta cara memulihkannya.
+    if let Some(baris) = blok_tanpa_penutup(&String::from_utf8_lossy(&original), id) {
+        return Err(Error::config(format!(
+            "the Larasan block in {} is damaged: its closing marker is missing (the block starts at line {baris}). The hosts file was NOT changed. Fix or remove that block, or restore the copy at {} and try again",
+            path.display(),
+            backup_path(path).display()
+        )));
+    }
 
     let tak_terbaca = baris_tak_terbaca(&original);
     let updated = apply_block_bytes(&original, entries, id);
@@ -834,6 +881,51 @@ mod tests {
         assert!(sync_file(&path, &entries()).expect("sync pertama"));
         assert!(backup_path(&path).exists());
         assert!(!sync_file(&path, &entries()).expect("sync kedua"));
+    }
+
+    /// B-23: berkas hosts dengan blok Larasan yang penutupnya hilang ditolak,
+    /// tidak diubah satu byte pun, dan pesannya menyebut barisnya serta bahwa
+    /// berkasnya tidak diubah.
+    #[test]
+    fn blok_tanpa_penutup_ditolak_dan_berkas_tidak_diubah() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("hosts");
+        let isi = format!(
+            "127.0.0.1 localhost\n{}\n127.0.0.1 blog.test\n10.0.0.5 nas.local\n",
+            begin_penanda("data-a")
+        );
+        std::fs::write(&path, &isi).expect("hosts");
+        let hasil =
+            sync_file_terperinci(&path, &[("127.0.0.1".into(), "toko.test".into())], "data-a");
+        let pesan = hasil.expect_err("blok rusak harus ditolak").to_string();
+        assert!(pesan.contains("closing marker is missing"), "{pesan}");
+        assert!(
+            pesan.contains("NOT changed"),
+            "pesan harus menyebut berkas tidak diubah: {pesan}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("baca"),
+            isi,
+            "berkas hosts tidak boleh berubah sama sekali"
+        );
+
+        // Blok yang utuh tetap bekerja seperti biasa.
+        let utuh = format!(
+            "127.0.0.1 localhost\n{}\n127.0.0.1 blog.test\n{}\n",
+            begin_penanda("data-a"),
+            end_penanda("data-a")
+        );
+        std::fs::write(&path, &utuh).expect("hosts utuh");
+        let (berubah, _) =
+            sync_file_terperinci(&path, &[("127.0.0.1".into(), "toko.test".into())], "data-a")
+                .expect("blok utuh harus bisa disinkronkan");
+        assert!(berubah);
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("baca")
+                .contains("toko.test"),
+            "entri baru harus tertulis"
+        );
     }
 
     #[test]
