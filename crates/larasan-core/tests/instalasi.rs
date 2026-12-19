@@ -93,6 +93,39 @@ fn copot_membersihkan_kunci_registry_dan_berkas_program() {
     );
 }
 
+/// Baris NSIS tidak boleh berakhir dengan `$` diikuti akhir baris.
+///
+/// NSIS membaca `$` sebagai awal escape, jadi `$` yang menempel di akhir baris
+/// membuat string dianggap tidak ditutup dan makensis gagal: "unterminated
+/// string parsing line". Pemisah baris di dalam string harus ditulis sebagai
+/// $\r$\n di baris yang sama, bukan baris baru sungguhan.
+#[test]
+fn hook_nsis_tidak_memakai_baris_baru_di_dalam_string() {
+    let hooks = baca("src-tauri/installer-hooks.nsh");
+    assert!(
+        !hooks.contains('\r'),
+        "hook tidak boleh memuat karakter CR sungguhan"
+    );
+    for (nomor, baris) in hooks.lines().enumerate() {
+        let tanpa_spasi = baris.trim_end();
+        assert!(
+            !tanpa_spasi.ends_with('$'),
+            "baris {} berakhir dengan '$', dan itu membuat string tidak ditutup: {tanpa_spasi}",
+            nomor + 1
+        );
+        let isi = baris.trim_start();
+        if isi.starts_with(';') || isi.is_empty() {
+            continue;
+        }
+        let kutip = baris.matches('"').count();
+        assert!(
+            kutip % 2 == 0,
+            "baris {} membuka string tanpa menutupnya di baris yang sama: {baris}",
+            nomor + 1
+        );
+    }
+}
+
 /// Berkas hook tidak boleh menghapus apa pun di folder pengguna, dan template
 /// hanya boleh menghapus folder appdata di dalam blok kotak "Delete app data".
 #[test]
@@ -111,20 +144,34 @@ fn copot_tidak_menyentuh_folder_pengguna() {
             "hook tidak boleh menghapus di folder pengguna: {baris}"
         );
     }
+    // Daftar IZIN, bukan daftar larangan. Perbandingan jalur persis dulu
+    // meloloskan apa pun yang lebih dalam dari folder pengguna
+    // (Documents\Larasan, Desktop, OneDrive\Dokumen), jadi syaratnya sekarang
+    // dua-duanya wajib: folder pemasangan berada di bawah folder aplikasi
+    // pengguna atau Program Files, DAN nama folder terakhirnya sama dengan
+    // nama produk.
+    for awalan in ["$LOCALAPPDATA", "$PROGRAMFILES", "$PROGRAMFILES64"] {
+        assert!(
+            hooks.contains(&format!("$R5 == \"{awalan}\\")),
+            "hook harus menuntut folder pemasangan berada di bawah {awalan}"
+        );
+    }
     assert!(
-        hooks.contains("$INSTDIR == \"$APPDATA\"") && hooks.contains("$INSTDIR == \"$PROFILE\""),
-        "hook harus menolak menghapus kalau folder pemasangan menunjuk folder pengguna"
+        hooks.contains("StrCpy $R5 $INSTDIR $R2"),
+        "hook harus membandingkan awalan jalur, bukan jalur persis"
     );
-    // Dua syarat murah tambahan: nama produk tidak kosong, dan jalur punya
-    // sekurangnya tiga pemisah, jadi akar drive dan folder tingkat satu tidak
-    // pernah dihapus.
     assert!(
-        hooks.contains("\"${PRODUCTNAME}\" == \"\""),
+        hooks.contains("StrCpy $R7 $INSTDIR \"\" $R1")
+            && hooks.contains("$R7 == \"${PRODUCTNAME}\""),
+        "hook harus menuntut nama folder terakhir sama dengan nama produk"
+    );
+    assert!(
+        hooks.contains("\"${PRODUCTNAME}\" != \"\""),
         "hook harus menolak menghapus kalau nama produk kosong"
     );
     assert!(
-        hooks.contains("StrLen $R2 $INSTDIR") && hooks.contains("$R0 < 3"),
-        "hook harus menghitung pemisah jalur dan menolak jalur dengan kurang dari tiga"
+        !hooks.contains("$INSTDIR == \"$APPDATA\"") && !hooks.contains("$INSTDIR == \"$PROFILE\""),
+        "daftar larangan jalur persis tidak boleh kembali"
     );
 
     let template = baca("src-tauri/nsis/installer.nsi");
