@@ -165,6 +165,22 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Tes gerbang memakai Apache sungguhan (apache_conf_windows), sama seperti
+      # job CI utama. Tanpa ini, merahnya bukan karena produk.
+      - name: Siapkan paket Apache (Windows)
+        shell: pwsh
+        run: |
+          $url = "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.72-261209-Win64-VS18.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "httpd.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "apache"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          curl.exe -fsSL --retry 2 -o $zip $url
+          if (-not (Test-Path $zip)) { throw "unduhan paket Apache gagal: $url" }
+          tar.exe -xf $zip -C $dir
+          $root = Join-Path $dir "Apache24"
+          if (-not (Test-Path (Join-Path $root "bin\httpd.exe"))) { throw "paket Apache tidak berisi bin\httpd.exe di $root" }
+          "LARASAN_APACHE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Periksa sha256 paket gerbang lalu ekstrak
         shell: pwsh
         run: |
@@ -217,9 +233,15 @@ jobs:
           $baru = @()
           $cacatHijau = @()
           $belumDinilai = @()
-          Get-ChildItem "crates/larasan-core/tests/*.rs" | Sort-Object Name | ForEach-Object {
+          # Uji gerbang menulis path "/tmp/..." yang di Windows menjadi
+          # <drive saat ini>:\tmp\... . Fixtures disalin ke C:\tmp, jadi uji
+          # dijalankan dengan direktori kerja di C: supaya path itu menunjuk ke
+          # sana, bukan ke D:\tmp.
+          $manifest = Join-Path $env:GITHUB_WORKSPACE "Cargo.toml"
+          Push-Location C:\
+          Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE "crates/larasan-core/tests/*.rs") | Sort-Object Name | ForEach-Object {
             $nama = $_.BaseName
-            $keluar = (& cargo test -q -p larasan-core --test $nama 2>&1 | Out-String)
+            $keluar = (& cargo test -q -p larasan-core --test $nama --manifest-path $manifest 2>&1 | Out-String)
             $ringkas = ([regex]::Matches($keluar, "test result: [a-zA-Z]+\. \d+ passed; \d+ failed") | Select-Object -Last 1)
             if ($ringkas) {
               $teks = $ringkas.Value
@@ -231,6 +253,10 @@ jobs:
                 if ($cacat -contains $nama) { $cacatHijau += $nama }
               }
               $baris += [pscustomobject]@{ target = $nama; hasil = $teks; status = $status }
+              if ($gagal) {
+                Write-Host "---- detail $nama ----"
+                ($keluar -split "`n") | Where-Object { $_ -match "^test .* FAILED|panicked at|assertion|left:|right:" } | Select-Object -First 12 | ForEach-Object { Write-Host $_.Trim() }
+              }
             } else {
               $galat = (($keluar -split "`n") | Where-Object { $_ -match "^error" } | Select-Object -First 1)
               if ($fitur -contains $nama) {
@@ -251,4 +277,5 @@ jobs:
           Write-Host "MERAH BARU: $(if ($baru.Count) { $baru -join ', ' } else { 'tidak ada' })"
           Write-Host "BELUM DINILAI (fitur belum ada): $(if ($belumDinilai.Count) { $belumDinilai -join ', ' } else { 'tidak ada' })"
           Write-Host "CACAT SUDAH HIJAU (keluarkan dari daftar cacat): $(if ($cacatHijau.Count) { $cacatHijau -join ', ' } else { 'tidak ada' })"
+          Pop-Location
           if ($baru.Count) { throw "ada $($baru.Count) target merah di luar cacat yang sudah diketahui: $($baru -join ', ')" }
