@@ -58,7 +58,7 @@ Rincian sumber versi, sumber checksum, dan batasannya ada di `docs/SETUP.md`.
 
 Larasan bisa memeriksa dan memasang versi baru sendiri. Tombolnya ikon kecil di pojok kanan atas jendela, di deretan `[default]`, `h`, `?`, dan gear. Klik, dan popover kecil muncul di bawahnya: aplikasi menanyakan versi terbaru ke GitHub, menampilkan nomor versi baru, mengunduh dengan progres, memasang, lalu meminta restart. Kalau sudah versi terbaru, muncul satu baris singkat.
 
-Ada satu syarat penting: **updater tidak bisa membaca rilis dari repo privat**. GitHub hanya mengizinkan unduhan aset rilis privat dengan kredensial, jadi aplikasi akan menerima 404. Selama repo ini privat, tombol Update akan melaporkan galat dan tidak memasang apa pun. Pilihannya: jadikan repo publik (lisensinya MIT, tidak ada rahasia di dalamnya), atau pakai repo rilis terpisah yang publik. Rincian dan langkahnya ada di `docs/UPDATE.md`.
+Repo ini publik dan rilisnya diterbitkan di halaman rilis, jadi tombol Update bisa membaca `latest.json` dan aset rilisnya. Syarat itu tetap berlaku kalau repo dijadikan privat lagi: GitHub hanya mengizinkan unduhan aset rilis privat dengan kredensial, sehingga aplikasi akan menerima 404 dan tombol Update melaporkan galat tanpa memasang apa pun. Rincian dan langkahnya ada di `docs/UPDATE.md`.
 
 Kunci penandatangan updater sudah dibuat untuk repo ini dengan generator resmi Tauri, tanpa kata sandi. Yang ada di repo hanya public key di `tauri.conf.json`; kunci privatnya disimpan sebagai secret GitHub `TAURI_SIGNING_PRIVATE_KEY`, tidak pernah di repo. Rinciannya di `docs/UPDATE.md`.
 
@@ -180,7 +180,7 @@ python3 scripts/check-no-unwrap.py  # memastikan tidak ada unwrap/expect di kode
 npm --prefix ui run verify          # harness UI di peramban tiruan
 ```
 
-Harness UI menjalankan setiap nama yang terdaftar di `ui/harness/expected-checks.txt`, dan menolak lulus kalau ada nama terdaftar yang tidak dijalankan atau ada pemeriksaan yang jalan tanpa terdaftar. Yang perlu diperiksa saat angka bergerak bukan apakah jumlah di dokumen ini cocok, melainkan apakah harness masih menolak kedua keadaan itu. Jumlah nama saat ini 203.
+Harness UI menjalankan setiap nama yang terdaftar di `ui/harness/expected-checks.txt`, dan menolak lulus kalau ada nama terdaftar yang tidak dijalankan atau ada pemeriksaan yang jalan tanpa terdaftar. Yang perlu diperiksa saat angka bergerak bukan apakah jumlah di dokumen ini cocok, melainkan apakah harness masih menolak kedua keadaan itu. Jumlah nama saat ini 272.
 
 ## Lisensi
 

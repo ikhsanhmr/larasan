@@ -18,7 +18,7 @@ penukaran yang terputus).
 
 _Diperbarui 18 Desember 2026._
 
-Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **259 tes lulus**.
+Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p larasan-core`: **560 tes lulus**.
 
 | Bagian | Yang diuji |
 | --- | --- |
@@ -73,7 +73,7 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 
 Workflow `.github/workflows/build-windows.yml` membangun `Larasan_<versi>_x64-setup.exe` (NSIS, target `x86_64-pc-windows-msvc`) di runner Windows milik GitHub, menghitung SHA256, menyimpannya sebagai artifact, dan melampirkannya ke rilis saat ada tag `v*`.
 
-Kejujuran soal status: workflow ini **belum pernah dijalankan**. Repo GitHub masih kosong dan tidak ada satu pun run CI, jadi tidak ada installer yang bisa diunduh sekarang. Yang sudah diperiksa di mesin Linux: YAML-nya valid, perintah `cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis` sesuai CLI Tauri 2, dan path hasil build cocok dengan `src-tauri/target/<triple>/release/bundle/nsis`. Angka ukuran installer dan RAM idle tetap harus diukur setelah build pertama berhasil.
+Status: workflow ini sudah dijalankan. Repo GitHub berisi kode, ada run CI, dan rilis `v0.1.14` sampai `v0.1.16` sudah diterbitkan, jadi installer bisa diunduh dari halaman rilis. Dua PR audit masih terbuka: #30 (putaran 1) dan #31 (putaran 2). Angka ukuran installer dan RAM idle belum diukur, jadi tetap harus diukur sebelum disebut di dokumentasi.
 
 ## Penyiapan komponen, tema, dan pembaruan
 
