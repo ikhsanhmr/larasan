@@ -92,6 +92,9 @@ type Snapshot = {
   peringatan_lokasi?: string | null;
   migrasi_gagal?: string | null;
   peringatan_onedrive?: string | null;
+  hosts_hanya_baca?: boolean;
+  folder_data_lama?: string | null;
+  folder_data_baru?: string | null;
 };
 
 // Keterangan sambungan database awal yang dibuat engine setelah service
@@ -1394,51 +1397,89 @@ function openSettings(): void {
       box.append(teks, aksi);
       body.appendChild(box);
     }
-    // Berkas hosts: menulis ulang (try again setelah salinan Larasan lain
-    // memegangnya) dan membersihkan atribut hanya-baca. Yang kedua adalah
-    // perubahan pada berkas sistem, jadi hanya berjalan saat tombolnya ditekan.
+    // Keadaan 3 katalog: berkas hosts hanya-baca. Tidak menghalangi; situs dan
+    // basis data tetap jalan, hanya nama domain lokal yang belum tertulis.
+    // Dua langkah: Clear read-only dulu, lalu Write hosts now.
     if (snapshot?.hosts_path) {
       const box = document.createElement("div");
-      box.className = "settings-path";
-      const label = document.createElement("span");
-      label.textContent = `Hosts file: ${snapshot.hosts_path}`;
+      box.className = "hosts-keadaan";
+      const judul = document.createElement("h3");
+      judul.textContent = snapshot.hosts_hanya_baca
+        ? "The hosts file is read-only."
+        : "Hosts file";
+      const jaminan = document.createElement("p");
+      jaminan.className = "hosts-jaminan";
+      jaminan.textContent = snapshot.hosts_hanya_baca
+        ? "Your sites and databases are fine. Only the local domain names are missing, so the sites will not open by name until the hosts file is written."
+        : "Larasan writes the local domain names here. Writing again is safe: the block is replaced, and lines outside it are never touched.";
+      const pathLabel = document.createElement("p");
+      pathLabel.className = "hosts-path";
+      pathLabel.textContent = snapshot.hosts_path;
+
+      let atributBersih = !snapshot.hosts_hanya_baca;
+      const actions = document.createElement("div");
+      actions.className = "hosts-actions";
+
+      const clear = document.createElement("button");
+      clear.className = "primary";
+      clear.textContent = "Clear read-only";
       const tulis = document.createElement("button");
-      tulis.className = "link-btn panel-btn";
       tulis.textContent = "Write hosts now";
-      tulis.title = "Write the Larasan block into the hosts file again";
-      tulis.addEventListener("click", () => {
-        tulis.disabled = true;
-        void (async () => {
-          try {
-            await call("tulis_hosts_ulang");
-            banner("The hosts file was written.", "success");
-            await refresh();
-          } catch (failure) {
-            banner(`The hosts file could not be written: ${String(failure)}`, "error");
-          } finally {
-            tulis.disabled = false;
-          }
-        })();
-      });
-      const atribut = document.createElement("button");
-      atribut.className = "link-btn panel-btn";
-      atribut.textContent = "Clear read-only and write";
-      atribut.title = "Remove the read-only attribute from the hosts file, then write the Larasan block";
-      atribut.addEventListener("click", () => {
-        atribut.disabled = true;
+
+      const aturTombol = (): void => {
+        clear.hidden = atributBersih;
+        // Write hosts now nonaktif selama atribut belum hilang.
+        tulis.disabled = !atributBersih;
+        tulis.title = atributBersih ? "" : "Clear the read-only attribute first";
+        tulis.className = atributBersih ? "primary" : "";
+      };
+
+      const keterangan = document.createElement("p");
+      keterangan.className = "hosts-keterangan";
+      keterangan.textContent =
+        "Clear read-only removes the read-only attribute, then Larasan writes the file. If Windows still refuses, run Larasan as administrator once.";
+      const galat = document.createElement("p");
+      galat.className = "hosts-galat";
+      galat.hidden = true;
+
+      clear.addEventListener("click", () => {
+        clear.disabled = true;
+        galat.hidden = true;
         void (async () => {
           try {
             const pesan = await call<string>("bersihkan_hanya_baca_hosts");
+            atributBersih = true;
+            aturTombol();
             banner(pesan, "success");
             await refresh();
           } catch (failure) {
-            banner(`The read-only attribute was not cleared: ${String(failure)}`, "error");
+            galat.hidden = false;
+            galat.textContent = `Windows did not allow it. Run Larasan as administrator once, then press Clear read-only again. (${String(failure)})`;
           } finally {
-            atribut.disabled = false;
+            clear.disabled = false;
           }
         })();
       });
-      box.append(label, tulis, atribut);
+      tulis.addEventListener("click", () => {
+        tulis.disabled = true;
+        galat.hidden = true;
+        void (async () => {
+          try {
+            await call("tulis_hosts_ulang");
+            banner("Hosts file updated.", "success");
+            await refresh();
+          } catch (failure) {
+            galat.hidden = false;
+            galat.textContent = `The hosts file could not be written: ${String(failure)}`;
+          } finally {
+            aturTombol();
+          }
+        })();
+      });
+
+      actions.append(clear, tulis);
+      aturTombol();
+      box.append(judul, jaminan, pathLabel, actions, keterangan, galat);
       body.appendChild(box);
     }
     if (snapshot?.www_path) {
@@ -2174,160 +2215,112 @@ function renderFirstRun(container: HTMLElement): void {
   container.appendChild(box);
 }
 
-// Layar kegagalan migrasi: lokasi data lama, sebabnya, dan tiga jalan keluar.
-// Tidak bisa ditutup tanpa keputusan, dan memakai pengaturan bawaan adalah
-// pilihan sadar yang menyebut akibatnya.
-function renderMigrasiGagal(target: HTMLElement, pesan: string): void {
-  target.innerHTML = "";
-  const box = document.createElement("div");
-  box.className = "migrasi-panel";
-  box.setAttribute("role", "alertdialog");
-  box.setAttribute("aria-label", "Old settings could not be moved");
-  const title = document.createElement("h2");
-  title.className = "migrasi-title";
-  title.textContent = "Your old settings could not be moved";
-  const body = document.createElement("p");
-  body.className = "migrasi-body";
-  body.textContent = pesan;
-  const actions = document.createElement("div");
-  actions.className = "migrasi-actions";
+// Keadaan 1 katalog: pemindahan folder data gagal saat pertama dijalankan.
+// Kartu penuh menggantikan dashboard (bentuk .dash-error), bukan banner dan
+// bukan dialog. Urutannya: judul, jaminan, apa yang dicoba, dua path, tombol,
+// lalu Details tertutup. Tidak ada tombol yang berarti meninggalkan data.
+function renderMigrasiGagal(): void {
+  const pesan = snapshot?.migrasi_gagal ?? "";
+  snapshot = snapshot;
+  stopLogTimer();
+  el("service-list").innerHTML = "";
+  el("site-list").innerHTML = "";
+  const box = el<HTMLDivElement>("dashboard-error");
+  box.innerHTML = "";
+  box.classList.remove("hidden");
 
+  const title = document.createElement("h2");
+  title.className = "keadaan-judul";
+  title.textContent = "Larasan could not move your data folder.";
+
+  const jaminan = document.createElement("p");
+  jaminan.className = "keadaan-jaminan";
+  jaminan.textContent =
+    "Nothing was deleted. Your sites, databases, and backups are still in the old folder.";
+
+  const dicoba = document.createElement("p");
+  dicoba.className = "keadaan-ket";
+  dicoba.textContent =
+    "Larasan tried to move them to the new folder and stopped before changing anything.";
+
+  const paths = document.createElement("dl");
+  paths.className = "keadaan-paths";
+  const tambahPath = (label: string, nilai: string | null | undefined): void => {
+    if (!nilai) {
+      return;
+    }
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = nilai;
+    paths.append(dt, dd);
+  };
+  tambahPath("Old folder", snapshot?.folder_data_lama);
+  tambahPath("New folder", snapshot?.folder_data_baru);
+
+  const actions = document.createElement("div");
+  actions.className = "dash-error-actions keadaan-actions";
   const coba = document.createElement("button");
-  coba.className = "link-btn panel-btn";
+  coba.className = "primary";
   coba.textContent = "Try again";
   coba.addEventListener("click", () => {
     coba.disabled = true;
+    coba.textContent = "Trying...";
     void (async () => {
       try {
-        const catatan = await call<string[]>("migrasi_ulang");
-        banner(catatan.join(" ") || "Migration ran again.", "info");
+        await call<string[]>("migrasi_ulang");
         await refresh();
       } catch (failure) {
         banner(`Migration could not run: ${String(failure)}`, "error");
       } finally {
         coba.disabled = false;
+        coba.textContent = "Try again";
       }
     })();
   });
-
-  const log = document.createElement("button");
-  log.className = "link-btn panel-btn";
-  log.textContent = "Open log";
-  log.addEventListener("click", () => {
-    void call("open_path", { kind: "logs" }).catch(() => undefined);
+  const bukaLama = document.createElement("button");
+  bukaLama.textContent = "Open the old folder";
+  bukaLama.addEventListener("click", () => {
+    void call("open_path", { kind: "data-lama" }).catch(() => undefined);
   });
+  actions.append(coba, bukaLama);
 
-  // Pilih folder lain: tujuan dan besar data disebut LEBIH DULU, dan
-  // pemindahan baru terjadi saat aplikasi dibuka lagi.
-  const pilih = document.createElement("button");
-  pilih.className = "link-btn panel-btn";
-  pilih.textContent = "Choose another folder...";
-  pilih.addEventListener("click", () => {
-    pilih.disabled = true;
-    void (async () => {
-      const isian = await askForm(
-        "Choose a folder for your data",
-        [
-          {
-            key: "folder",
-            label: "Absolute folder path",
-            hint: "Larasan will move your data there the next time it starts. Nothing is copied now.",
-            placeholder: "D:\\Larasan\\data",
-            validate: (raw) => {
-              const nilai = raw.trim();
-              if (nilai === "") {
-                return "Type the folder path.";
-              }
-              if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(nilai)) {
-                return "Use an absolute path, for example D:\\Larasan\\data";
-              }
-              return null;
-            },
-          },
-        ],
-        "Continue",
-      );
-      pilih.disabled = false;
-      if (!isian) {
-        return;
-      }
-      const folder = isian.folder.trim();
-      let ukuran = "";
-      try {
-        const bytes = await call<number>("ukuran_data_lama");
-        const mb = bytes / (1024 * 1024);
-        ukuran = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-      } catch {
-        ukuran = "your data";
-      }
-      const konfirmasi = await askForm(
-        "Move your data?",
-        [
-          {
-            key: "confirm",
-            label: `Type move to send ${ukuran} to ${folder}`,
-            hint: `Larasan will move ${ukuran} from the old data folder to ${folder} the next time it starts. Nothing is copied now, and the old folder is left empty only if the move succeeds.`,
-            validate: (raw) =>
-              raw.trim().toLowerCase() === "move"
-                ? null
-                : "Type move to confirm, or Cancel to keep looking.",
-          },
-        ],
-        "Save this folder",
-      );
-      if (!konfirmasi) {
-        return;
-      }
-      try {
-        const pesan = await call<string>("pilih_folder_data", { folder });
-        banner(pesan, "info");
-        await refresh();
-      } catch (failure) {
-        banner(`That folder was not saved: ${String(failure)}`, "error");
-      }
-    })();
+  // Percobaan kedua yang juga gagal: sebut apa yang bisa dilakukan pengguna.
+  const saran = document.createElement("p");
+  saran.className = "keadaan-saran";
+  saran.hidden = true;
+  saran.textContent =
+    "Larasan cannot move the folder because Windows does not allow it. Move the folder yourself, then press Try again.";
+
+  const details = document.createElement("details");
+  details.className = "keadaan-details";
+  const summary = document.createElement("summary");
+  summary.textContent = "Details";
+  const rincian = document.createElement("p");
+  rincian.className = "keadaan-rincian";
+  rincian.textContent = pesan;
+  const salin = document.createElement("button");
+  salin.className = "keadaan-salin";
+  salin.textContent = "Copy details";
+  salin.addEventListener("click", () => {
+    void navigator.clipboard.writeText(pesan).then(
+      () => banner("Details copied.", "success"),
+      () => banner("Details could not be copied.", "error"),
+    );
   });
+  details.append(summary, rincian, salin);
 
-  const bawaan = document.createElement("button");
-  bawaan.className = "link-btn panel-btn";
-  bawaan.textContent = "Use default settings instead";
-  bawaan.title = "Your old data stays where it is and will not be used";
-  bawaan.addEventListener("click", () => {
-    bawaan.disabled = true;
-    void (async () => {
-      const konfirmasi = await askForm(
-        "Use default settings?",
-        [
-          {
-            key: "confirm",
-            label: "Type default to continue with default settings",
-            hint: "Your old data stays in the folder named above. Larasan will not use it, and your sites and databases stay as they are there. You can still move it yourself and start again.",
-            validate: (raw) =>
-              raw.trim().toLowerCase() === "default"
-                ? null
-                : "Type default to confirm, or Cancel to keep trying.",
-          },
-        ],
-        "Use default settings",
-      );
-      if (!konfirmasi) {
-        bawaan.disabled = false;
-        return;
-      }
-      try {
-        await call("setujui_pengaturan_bawaan");
-        banner("Larasan now runs with default settings. Your old data is untouched.", "info");
-        await refresh();
-      } catch (failure) {
-        banner(`Could not save that choice: ${String(failure)}`, "error");
-        bawaan.disabled = false;
-      }
-    })();
+  box.append(title, jaminan, dicoba, paths, actions, saran, details);
+
+  // Berapa kali tombol Try again ditekan di sesi ini: percobaan kedua yang
+  // gagal memunculkan kalimat saran.
+  let percobaan = 0;
+  coba.addEventListener("click", () => {
+    percobaan += 1;
+    if (percobaan >= 2) {
+      saran.hidden = false;
+    }
   });
-
-  actions.append(coba, log, pilih, bawaan);
-  box.append(title, body, actions);
-  target.appendChild(box);
 }
 
 function renderSites(sites: SiteView[]): void {
@@ -2343,11 +2336,12 @@ function renderSites(sites: SiteView[]): void {
   if (snapshot?.migrasi_gagal) {
     list.classList.add("hidden");
     head.classList.add("hidden");
-    empty.classList.remove("hidden");
-    renderMigrasiGagal(empty, snapshot.migrasi_gagal);
+    empty.classList.add("hidden");
+    renderMigrasiGagal();
     updateSummary();
     return;
   }
+  el("dashboard-error").classList.add("hidden");
 
   if (sites.length === 0) {
     list.classList.add("hidden");

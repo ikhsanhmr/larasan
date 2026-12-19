@@ -128,6 +128,15 @@ pub struct Snapshot {
     /// sudah disetujui pengguna.
     #[serde(default)]
     pub peringatan_onedrive: Option<String>,
+    /// Berkas hosts membawa atribut hanya-baca. Situs tetap jalan; hanya nama
+    /// domain lokal yang belum tertulis.
+    #[serde(default)]
+    pub hosts_hanya_baca: bool,
+    /// Folder data lama dan baru untuk layar kegagalan migrasi.
+    #[serde(default)]
+    pub folder_data_lama: Option<PathBuf>,
+    #[serde(default)]
+    pub folder_data_baru: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -4168,6 +4177,9 @@ impl Larasan {
             peringatan_lokasi: self.peringatan_lokasi(),
             migrasi_gagal: self.migrasi_gagal.clone(),
             peringatan_onedrive: self.peringatan_onedrive(),
+            hosts_hanya_baca: crate::hosts::hanya_baca(&self.hosts_path),
+            folder_data_lama: Some(self.layout.root().join("data")),
+            folder_data_baru: self.layout.home().map(|home| home.join("data")),
         }
     }
 

@@ -783,6 +783,7 @@ pub async fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), S
             "www" => core.layout().www(),
             "logs" => core.layout().logs(),
             "data" => core.layout().data(),
+            "data-lama" => core.layout().root().join("data"),
             "etc" => core.layout().etc(),
             "bin" => core.layout().bin(),
             "apache-bin" => core
