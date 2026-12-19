@@ -774,11 +774,24 @@ pub async fn window_action(app: AppHandle, action: String) -> Result<(), String>
         .get_webview_window("main")
         .ok_or_else(|| "the main window is gone".to_string())?;
     match action.as_str() {
-        "minimize" => window.minimize().map_err(|err| err.to_string()),
+        // Minimize harus bekerja pada keadaan apa pun: normal, maximize, dan
+        // sesudah keluar dari maximize. Pada jendela tanpa bingkai, satu
+        // panggilan kadang diabaikan kalau jendela baru saja berpindah keadaan,
+        // jadi hasilnya diperiksa dan dicoba sekali lagi sebelum menyerah.
+        "minimize" => {
+            window.minimize().map_err(|err| err.to_string())?;
+            if !window.is_minimized().unwrap_or(true) {
+                window.minimize().map_err(|err| err.to_string())?;
+            }
+            Ok(())
+        }
         "maximize" => {
-            let maximized = window.is_maximized().unwrap_or(false);
-            if maximized {
-                window.unminimize().map_err(|err| err.to_string())
+            // Tombol ini mengubah keadaan, bukan hanya memaksimalkan: jendela
+            // yang sudah maximize harus kembali ke ukuran normal. Dulu cabang
+            // ini memanggil unminimize(), sehingga tombolnya tidak pernah
+            // mengembalikan jendela maximize ke keadaan normal.
+            if window.is_maximized().unwrap_or(false) {
+                window.unmaximize().map_err(|err| err.to_string())
             } else {
                 window.maximize().map_err(|err| err.to_string())
             }

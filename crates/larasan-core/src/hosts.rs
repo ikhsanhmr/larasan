@@ -1171,3 +1171,53 @@ mod tes_d2 {
         drop(pegangan);
     }
 }
+
+/// Tes khusus Windows untuk fungsi di balik kedua tombol hosts. Hanya berjalan
+/// di runner Windows; di Linux seluruh modul dilewati dengan nama yang jelas.
+/// Tidak pernah menyentuh berkas hosts sungguhan: semuanya di folder sementara.
+#[cfg(windows)]
+#[cfg(test)]
+mod tes_windows_hosts {
+    use super::*;
+
+    #[test]
+    fn windows_atribut_hanya_baca_dibersihkan_dan_blok_ditulis() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("hosts");
+        std::fs::write(&path, "127.0.0.1\tlocalhost\r\n").expect("hosts uji");
+
+        // Atribut sebelum: hanya-baca.
+        let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).expect("set readonly");
+        assert!(
+            hanya_baca(&path),
+            "prasyarat: berkas harus ber-atribut hanya-baca"
+        );
+
+        // Fungsi di balik tombol Clear read-only.
+        bersihkan_hanya_baca(&path).expect("bersihkan atribut");
+        assert!(
+            !hanya_baca(&path),
+            "atribut hanya-baca harus hilang sesudah dibersihkan"
+        );
+
+        // Fungsi di balik tombol Write hosts now.
+        let id = identitas(&dir.path().join("data"));
+        let (berubah, tak_terbaca) =
+            sync_file_terperinci(&path, &[("127.0.0.1".into(), "situs.test".into())], &id)
+                .expect("tulis blok");
+        assert!(berubah, "blok harus tertulis");
+        assert!(tak_terbaca.is_empty(), "berkas uji seluruhnya ASCII");
+
+        let isi = std::fs::read_to_string(&path).expect("baca hasil");
+        assert!(isi.contains(&begin_penanda(&id)), "{isi}");
+        assert!(isi.contains("127.0.0.1\tsitus.test"), "{isi}");
+        assert!(
+            isi.contains("localhost"),
+            "baris pengguna tidak boleh hilang: {isi}"
+        );
+        // CRLF berkas asli dipertahankan.
+        assert!(isi.contains("\r\n"), "akhir baris CRLF harus dipertahankan");
+    }
+}

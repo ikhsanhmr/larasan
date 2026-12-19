@@ -259,6 +259,13 @@ pub fn run() -> Result<(), String> {
 /// tidak bisa lagi menggeser atau memperkecilnya. Area kerja dipakai (bukan
 /// ukuran monitor) supaya taskbar tidak tertutup.
 fn jepit_ukuran_jendela(window: &tauri::WebviewWindow) {
+    // Jendela yang maximize atau minimize tidak boleh diubah ukurannya:
+    // set_size/set_position pada keadaan itu meninggalkan jendela di keadaan
+    // yang tidak sinkron, dan gejalanya tombol minimize sesudah maximize
+    // berhenti bekerja.
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
     let Ok(Some(monitor)) = window.current_monitor() else {
         return;
     };
