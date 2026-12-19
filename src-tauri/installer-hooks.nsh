@@ -9,3 +9,29 @@
   ; datang, dan pencopotan senyap menggantung.
   MessageBox MB_OK "Larasan keeps your work:$\r$\n$\r$\nProjects: $PROFILE\Documents\Larasan\www$\r$\nSettings, data and certificates: $APPDATA\Larasan$\r$\n$\r$\nThe uninstaller removes the Larasan program files and leaves those two folders behind, without the app that used them. That is why they live outside the program folder. Delete them yourself if you no longer need them." /SD IDOK
 !macroend
+
+; Hook sesudah pencopotan: kunci registry dan sisa berkas program.
+;
+; P2: kunci HKCU\Software\<penerbit>\<produk> berisi InstallLocation, dan
+; nilai "Installer Language" hanya dihapus kalau kotak "Delete app data"
+; dicentang, padahal kotak itu bawaan tidak tercentang. Akibatnya pencopotan
+; biasa meninggalkan kunci yang menunjuk folder yang sudah tidak ada. Keduanya
+; dihapus di sini, di luar kotak centang, dan tidak saat pembaruan.
+;
+; P1: folder pemasangan tertinggal berisi bin/ (Apache, PHP, MariaDB) dan
+; etc/ (vhost dan konfigurasi server yang dibuat Larasan). Keduanya berkas
+; program, bukan data pengguna: proyek ada di Documents\Larasan\www dan
+; pengaturan ada di %APPDATA%\Larasan, dan keduanya tidak disentuh di sini.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+
+    RMDir /r "$INSTDIR\bin"
+    RMDir /r "$INSTDIR\etc"
+    RMDir "$INSTDIR"
+  ${EndIf}
+!macroend
