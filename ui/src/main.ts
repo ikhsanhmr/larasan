@@ -37,6 +37,14 @@ type ServiceStatus = {
 
 type PortInfo = { port: number; free: boolean; state: string };
 
+// Satu versi Node.js/Python yang bisa dipasang, dari indeks resmi vendor.
+type RuntimeVersion = {
+  versi: string;
+  url: string;
+  checksum_url: string | null;
+  catatan: string | null;
+};
+
 // Satu situs di daftar situs. `php_masalah` berisi satu kalimat siap tampil
 // kalau PHP versi situs ini gagal dinyalakan; null atau tidak ada berarti
 // situs ini sehat. Field-nya opsional supaya UI tetap jalan dengan backend
@@ -7027,6 +7035,58 @@ function openComponents(): void {
         });
         controls.append(versionInput, checksumInput, install, repair);
 
+        // Node dan Python: versi yang bisa dipasang dibaca dari indeks resmi
+        // vendor, supaya pengguna tidak perlu mengetik nomor versi dari
+        // ingatan. Memilih satu versi hanya mengisi kolom; pemasangannya tetap
+        // lewat tombol Install yang sama.
+        let runtimeList: HTMLDivElement | null = null;
+        if (template.id === "node" || template.id === "python") {
+          const daftar = document.createElement("button");
+          daftar.className = "link-btn";
+          daftar.textContent = "Available versions";
+          daftar.title =
+            template.id === "node"
+              ? "Read the version list from nodejs.org"
+              : "Read the version list from python.org";
+          const list = document.createElement("div");
+          list.className = "runtime-versions";
+          list.hidden = true;
+          runtimeList = list;
+          daftar.addEventListener("click", () => {
+            void (async () => {
+              daftar.disabled = true;
+              try {
+                const versi = await call<RuntimeVersion[]>("runtime_versions", { id: template.id });
+                list.innerHTML = "";
+                for (const satu of versi.slice(0, 12)) {
+                  const pilih = document.createElement("button");
+                  pilih.className = "link-btn runtime-version";
+                  pilih.textContent = satu.versi;
+                  pilih.title = satu.catatan ?? `Use ${template.display} ${satu.versi}`;
+                  pilih.addEventListener("click", () => {
+                    versionInput.value = satu.versi;
+                    versionInput.dispatchEvent(new Event("input", { bubbles: true }));
+                    list.hidden = true;
+                    status.textContent = `${template.display} ${satu.versi} selected. ${
+                      satu.catatan ?? "Fill in the checksum, then press Install."
+                    }`;
+                  });
+                  list.appendChild(pilih);
+                }
+                list.hidden = versi.length === 0;
+                if (versi.length === 0) {
+                  status.textContent = `The vendor published no installable version for ${template.display}.`;
+                }
+              } catch {
+                status.textContent = `Could not read the version list for ${template.display}.`;
+              } finally {
+                daftar.disabled = false;
+              }
+            })();
+          });
+          controls.append(daftar);
+        }
+
         if (versions.length > 1) {
           const active = document.createElement("select");
           active.setAttribute("aria-label", `Active version of ${template.display}`);
@@ -7053,6 +7113,9 @@ function openComponents(): void {
 
         head.append(name, controls);
         row.append(head, hint);
+        if (runtimeList !== null) {
+          row.appendChild(runtimeList);
+        }
         list.appendChild(row);
       }
     };

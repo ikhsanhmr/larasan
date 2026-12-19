@@ -362,6 +362,15 @@ pub async fn install_component(
     })
 }
 
+/// Daftar versi Node.js atau Python yang bisa dipasang, dari indeks vendor.
+#[tauri::command]
+pub async fn runtime_versions(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::runtime::VersiRuntime>, String> {
+    state.with(|core| core.runtime_versions(&id).map_err(error_text))
+}
+
 #[tauri::command]
 pub async fn switch_version(
     id: String,

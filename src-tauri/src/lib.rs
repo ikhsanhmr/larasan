@@ -206,6 +206,7 @@ pub fn run() -> Result<(), String> {
             commands::catalog_templates,
             commands::install_component,
             commands::repair_component,
+            commands::runtime_versions,
             commands::switch_version,
             commands::profiles,
             commands::start_profile,

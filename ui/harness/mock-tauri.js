@@ -378,8 +378,24 @@
       if (cmd === "read_php_ini") return "; php.ini for Larasan\nmemory_limit = 512M\n";
       if (cmd === "catalog_templates") return [
         { id: "apache", display: "Apache", homepage: "https://www.apachelounge.com", url_template: "https://x/{v}.zip", checksum_url_template: null, notes: "" },
-        { id: "php", display: "PHP", homepage: "https://windows.php.net", url_template: "https://x/{v}.zip", checksum_url_template: "https://x/{v}.sha256", notes: "" }
+        { id: "php", display: "PHP", homepage: "https://windows.php.net", url_template: "https://x/{v}.zip", checksum_url_template: "https://x/{v}.sha256", notes: "" },
+        { id: "node", display: "Node.js", homepage: "https://nodejs.org", url_template: "https://nodejs.org/dist/v{v}/node-v{v}-win-x64.zip", checksum_url_template: "https://nodejs.org/dist/v{v}/SHASUMS256.txt", notes: "" },
+        { id: "python", display: "Python (embeddable)", homepage: "https://www.python.org", url_template: "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip", checksum_url_template: null, notes: "" }
       ];
+      if (cmd === "runtime_versions") {
+        if (args.id === "node") {
+          return [
+            { versi: "22.11.0", url: "https://nodejs.org/dist/v22.11.0/node-v22.11.0-win-x64.zip", checksum_url: "https://nodejs.org/dist/v22.11.0/SHASUMS256.txt", catatan: null },
+            { versi: "20.18.1", url: "https://nodejs.org/dist/v20.18.1/node-v20.18.1-win-x64.zip", checksum_url: "https://nodejs.org/dist/v20.18.1/SHASUMS256.txt", catatan: null }
+          ];
+        }
+        if (args.id === "python") {
+          return [
+            { versi: "3.13.1", url: "https://www.python.org/ftp/python/3.13.1/python-3.13.1-embed-amd64.zip", checksum_url: null, catatan: "python.org publishes no checksum file for the embeddable package, so paste its SHA256 before installing. The package has no pip." }
+          ];
+        }
+        return [];
+      }
       if (cmd === "setup_plan") return {
         missing: ["apache", "mariadb"],
         items: [

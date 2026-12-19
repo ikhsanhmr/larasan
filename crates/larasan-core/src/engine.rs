@@ -797,6 +797,13 @@ impl Larasan {
         }
     }
 
+    /// Daftar versi Node.js atau Python yang bisa dipasang, dari indeks resmi
+    /// vendor. Daftarnya tidak disimpan: indeks vendor bergerak, dan daftar
+    /// yang disimpan akan menua tanpa ada yang tahu.
+    pub fn runtime_versions(&self, id: &str) -> Result<Vec<crate::runtime::VersiRuntime>> {
+        crate::runtime::daftar_versi(id, &crate::download::CurlFetcher::system())
+    }
+
     /// PATH untuk proses yang dijalankan Larasan: folder bin komponen aktif di
     /// depan, PATH mesin di belakang.
     ///

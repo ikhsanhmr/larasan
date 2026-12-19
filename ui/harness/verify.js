@@ -1136,6 +1136,37 @@ const openPath = async (doc, labels) => {
   tlsFrame.remove();
 
   // Chip port membuka keadaan port.
+  // Node dan Python: daftar versi dari indeks vendor mengisi kolom versi,
+  // supaya pengguna tidak mengetik nomor versi dari ingatan.
+  await openPath(document, ["Tools", "Components..."]);
+  await wait(400);
+  const nodeCompRow = [...document.querySelectorAll("#panel-body .setup-name")]
+    .find((name) => name.textContent.includes("Node.js"))
+    ?.closest(".setup-row") ?? null;
+  const daftarTombol = nodeCompRow
+    ? [...nodeCompRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Available versions")
+    : null;
+  if (daftarTombol) {
+    daftarTombol.click();
+    await wait(400);
+  }
+  const versiTombol = [...document.querySelectorAll("#panel-body .runtime-version")];
+  ok("komponen: daftar versi Node.js dibaca dari indeks vendor",
+    !!daftarTombol && versiTombol.length === 2 &&
+      versiTombol.map((b) => b.textContent).join(",") === "22.11.0,20.18.1",
+    versiTombol.map((b) => b.textContent).join(",") || "tidak ada daftar");
+  if (versiTombol[0]) {
+    versiTombol[0].click();
+    await wait(200);
+  }
+  const nodeVersionInput = nodeCompRow ? nodeCompRow.querySelector("input") : null;
+  ok("komponen: memilih versi mengisi kolom versi, bukan langsung memasang",
+    !!nodeVersionInput && nodeVersionInput.value === "22.11.0" &&
+      !window.__CALLS__.some((call) => call.cmd === "install_component" && call.args.id === "node"),
+    nodeVersionInput ? nodeVersionInput.value : "tidak ada kolom");
+  document.getElementById("panel-close").click();
+  await wait(150);
+
   // Panel Database: PostgreSQL punya baris sendiri, tombol SQLsan, dan tombol
   // membuat database contoh selama database itu belum ada.
   click("btn-preferences");
