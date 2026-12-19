@@ -279,9 +279,12 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     out.push_str("        Require all granted\n");
     out.push_str("    </Directory>\n");
     out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
-    if tls {
-        out.push_str("    Header always set Strict-Transport-Security \"max-age=31536000\"\n");
-    }
+    // Sengaja tanpa Strict-Transport-Security di mana pun. Keputusan pemilik
+    // 2026-12-20: HSTS setahun pada domain .test bisa mengunci pengguna dari
+    // http:// setelah sertifikat situs dihapus, dan itu kerusakan yang tidak
+    // bisa ia batalkan sendiri. Header yang dulu ditulis di blok HTTP juga
+    // diabaikan peramban (HSTS hanya berlaku dari HTTPS), jadi menulisnya di
+    // sana hanya membuat kode seolah-olah Larasan memasang HSTS.
     if site.php {
         out.push_str(&apache_php_block(php_port_situs(site, settings), "    "));
         out.push_str("    DirectoryIndex index.php index.html\n");
@@ -386,7 +389,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
     out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
     out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
     if site.php {
-        out.push_str("    location ~ \\.php$ {\n");
+        out.push_str("    location ~ \\.php(/|$) {\n");
         out.push_str(&format!(
             "        fastcgi_pass 127.0.0.1:{};\n",
             php_port_situs(site, settings)
@@ -395,8 +398,13 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         // B-08: fastcgi_params disalin ke etc/nginx oleh engine, dan include
         // relatif diselesaikan terhadap folder nginx.conf.
         out.push_str("        include fastcgi_params;\n");
-        out.push_str("        try_files $fastcgi_script_name =404;\n");
+        // Penjaga berkas skrip, BUKAN try_files. try_files di dalam location
+        // php menulis ulang $uri menjadi nama skrip dan mengosongkan
+        // $fastcgi_path_info, sehingga /index.php/artikel/1 sampai ke PHP
+        // dengan PATH_INFO kosong (diukur di nginx 1.18: try_files membuat
+        // PATH_INFO kosong, if (!-f ...) tidak).
         out.push_str("        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n");
+        out.push_str("        if (!-f $document_root$fastcgi_script_name) { return 404; }\n");
         out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
         out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n");
         out.push_str("    }\n");
@@ -411,8 +419,12 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             "    listen 127.0.0.1:{} ssl;\n",
             settings.https_port
         ));
+        // Alias www harus ada di blok HTTPS juga: tanpa itu
+        // https://www.<situs> dilayani server block lain yang kebetulan lebih
+        // dulu, sehingga pengguna melihat situs yang salah di alamat www.
         out.push_str(&format!(
-            "    server_name {};\n",
+            "    server_name {} www.{};\n",
+            site.hostname(&settings.tld),
             site.hostname(&settings.tld)
         ));
         out.push_str(&format!("    root \"{root}\";\n"));
@@ -437,7 +449,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
         out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
         if site.php {
-            out.push_str("    location ~ \\.php$ {\n");
+            out.push_str("    location ~ \\.php(/|$) {\n");
             out.push_str(&format!(
                 "        fastcgi_pass 127.0.0.1:{};\n",
                 php_port_situs(site, settings)
@@ -446,11 +458,13 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             // conf, sehingga nginx menolak start. Pakai path absolut.
             out.push_str("        fastcgi_index index.php;\n");
             out.push_str("        include fastcgi_params;\n");
-            out.push_str("        try_files $fastcgi_script_name =404;\n");
             // Path info dipisah seperti di blok HTTP: tanpa ini URL yang
             // memuat path setelah .php (/index.php/artikel/1) diperlakukan
             // berbeda oleh blok HTTPS dan blok HTTP untuk situs yang sama.
+            // Penjaganya if (!-f ...), bukan try_files, karena try_files
+            // mengosongkan $fastcgi_path_info.
             out.push_str("        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n");
+            out.push_str("        if (!-f $document_root$fastcgi_script_name) { return 404; }\n");
             out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
             out.push_str(
                 "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
@@ -1123,6 +1137,31 @@ mod tests {
         .expect("key");
     }
 
+    /// Tidak ada blok yang boleh memasang HSTS.
+    ///
+    /// Keputusan pemilik 2026-12-20: HSTS setahun pada domain .test bisa
+    /// mengunci pengguna dari http:// setelah sertifikat situs dihapus, dan
+    /// HSTS yang dikirim lewat HTTP memang diabaikan peramban. Jadi header itu
+    /// tidak ditulis di blok mana pun, termasuk blok HTTPS.
+    #[test]
+    fn tidak_ada_blok_yang_memasang_hsts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        for (nama, teks) in [
+            ("apache", apache_vhost(&site, &settings, &layout)),
+            ("nginx", nginx_server(&site, &settings, &layout)),
+        ] {
+            assert!(
+                !teks.contains("Strict-Transport-Security"),
+                "{nama} tidak boleh memasang HSTS: {teks}"
+            );
+        }
+    }
+
     /// Blok HTTPS nginx harus membawa header keamanan dan log situs yang sama
     /// dengan blok HTTP. Tanpa itu situs yang dibuka lewat HTTPS tidak punya
     /// nosniff, dan permintaan HTTPS-nya tidak tercatat di log situs.
@@ -1150,6 +1189,11 @@ mod tests {
             teks.matches("-error.log").count(),
             2,
             "error_log situs harus ada di kedua blok: {teks}"
+        );
+        assert_eq!(
+            teks.matches("server_name blog.test www.blog.test;").count(),
+            2,
+            "alias www harus ada di blok HTTP dan HTTPS: {teks}"
         );
     }
 
@@ -1601,16 +1645,34 @@ mod tests {
         assert!(conf.contains("X-Content-Type-Options"));
     }
 
+    /// Penjaga skrip php harus if (!-f ...), bukan try_files.
+    ///
+    /// Diukur di nginx 1.18: try_files di dalam location php menulis ulang
+    /// $uri menjadi nama skrip dan mengosongkan $fastcgi_path_info, sehingga
+    /// /index.php/artikel/1 sampai ke PHP dengan PATH_INFO kosong. Dengan
+    /// if (!-f ...) PATH_INFO berisi /artikel/1 dan berkas .php yang tidak ada
+    /// tetap dijawab 404 oleh nginx.
     #[test]
-    fn nginx_php_memakai_try_files_dan_path_info() {
+    fn nginx_php_memakai_path_info_dan_penjaga_berkas() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = layout_for(dir.path());
         let settings = Settings::default();
         let site = Site::new("blog", dir.path().join("www").join("blog"));
         let conf = nginx_server(&site, &settings, &layout);
-        assert!(conf.contains("try_files $fastcgi_script_name =404;"));
+        assert!(
+            conf.contains("location ~ \\.php(/|$) {"),
+            "location php harus cocok juga untuk /index.php/jalur: {conf}"
+        );
+        assert!(
+            conf.contains("if (!-f $document_root$fastcgi_script_name) { return 404; }"),
+            "penjaga berkas skrip harus ada: {conf}"
+        );
+        assert!(
+            !conf.contains("try_files $fastcgi_script_name"),
+            "try_files di location php mengosongkan PATH_INFO: {conf}"
+        );
         assert!(conf.contains("fastcgi_split_path_info"));
-        assert!(conf.contains("PATH_INFO"));
+        assert!(conf.contains("fastcgi_param PATH_INFO $fastcgi_path_info;"));
     }
 
     #[test]
@@ -2024,11 +2086,13 @@ mod tests {
             "blok HTTP dan HTTPS sama-sama harus punya try_files di location /: {conf}"
         );
         assert!(
-            blok_https.contains("try_files $fastcgi_script_name =404;"),
-            "location php di blok HTTPS harus punya try_files: {blok_https}"
+            blok_https.contains("if (!-f $document_root$fastcgi_script_name) { return 404; }"),
+            "location php di blok HTTPS harus punya penjaga berkas: {blok_https}"
         );
         assert!(
-            conf.matches("try_files $fastcgi_script_name =404;").count() == 2,
+            conf.matches("if (!-f $document_root$fastcgi_script_name) { return 404; }")
+                .count()
+                == 2,
             "location php di kedua blok harus sama: {conf}"
         );
 
@@ -2040,7 +2104,7 @@ mod tests {
             let mut hasil: Vec<String> = Vec::new();
             let mut di_dalam = false;
             for baris in teks.lines() {
-                if baris.trim() == "location ~ \\.php$ {" {
+                if baris.trim() == "location ~ \\.php(/|$) {" {
                     di_dalam = true;
                 }
                 if di_dalam {
