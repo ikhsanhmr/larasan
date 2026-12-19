@@ -387,9 +387,7 @@ pub async fn composer_versions(
 
 /// Menjalankan backup otomatis kalau jadwalnya sudah tiba.
 #[tauri::command]
-pub async fn backup_otomatis(
-    state: State<'_, AppState>,
-) -> Result<Option<String>, String> {
+pub async fn backup_otomatis(state: State<'_, AppState>) -> Result<Option<String>, String> {
     state
         .with(|core| core.backup_otomatis().map_err(error_text))
         .map(|hasil| hasil.map(|path| path.to_string_lossy().to_string()))
