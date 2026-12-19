@@ -45,7 +45,9 @@ fn hapus_data() -> i32 {
     let layout = match larasan_core::Layout::discover() {
         Ok(layout) => layout,
         Err(err) => {
-            eprintln!("Larasan: the data folder could not be found, so app data was not deleted: {err}");
+            eprintln!(
+                "Larasan: the data folder could not be found, so app data was not deleted: {err}"
+            );
             return GAGAL;
         }
     };
@@ -72,7 +74,9 @@ fn copot_hosts() -> i32 {
     let layout = match larasan_core::Layout::discover() {
         Ok(layout) => layout,
         Err(err) => {
-            eprintln!("Larasan: the data folder could not be found, so the hosts file was not touched: {err}");
+            eprintln!(
+                "Larasan: the data folder could not be found, so the hosts file was not touched: {err}"
+            );
             return GAGAL;
         }
     };
@@ -109,7 +113,9 @@ fn cabut_ca() -> i32 {
             // Tanpa folder data tidak ada penanda, dan tanpa penanda Larasan
             // tidak punya hak mencabut CA apa pun. Gagal di sini berarti
             // uninstaller menampilkan kalimat cara mencabut sendiri.
-            eprintln!("Larasan: the data folder could not be found, so the local certificate authority was not revoked: {err}");
+            eprintln!(
+                "Larasan: the data folder could not be found, so the local certificate authority was not revoked: {err}"
+            );
             return GAGAL;
         }
     };
