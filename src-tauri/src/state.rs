@@ -86,7 +86,7 @@ pub enum Kegiatan {
     Restore,
     Composer,
     Komponen,
-    Pindai,
+    Pembersihan,
 }
 
 impl Kegiatan {
@@ -97,7 +97,7 @@ impl Kegiatan {
             Kegiatan::Restore => "a database restore is still running",
             Kegiatan::Composer => "Composer is still running",
             Kegiatan::Komponen => "a component is still being installed",
-            Kegiatan::Pindai => "a scan is still running",
+            Kegiatan::Pembersihan => "a cleanup is still running",
         }
     }
 
@@ -107,7 +107,7 @@ impl Kegiatan {
             Kegiatan::Restore => "restore",
             Kegiatan::Composer => "composer",
             Kegiatan::Komponen => "component",
-            Kegiatan::Pindai => "scan",
+            Kegiatan::Pembersihan => "cleanup",
         }
     }
 }
@@ -120,7 +120,7 @@ pub struct Activity {
     restore: AtomicUsize,
     composer: AtomicUsize,
     komponen: AtomicUsize,
-    pindai: AtomicUsize,
+    pembersihan: AtomicUsize,
 }
 
 impl Activity {
@@ -130,7 +130,7 @@ impl Activity {
             Kegiatan::Restore => &self.restore,
             Kegiatan::Composer => &self.composer,
             Kegiatan::Komponen => &self.komponen,
-            Kegiatan::Pindai => &self.pindai,
+            Kegiatan::Pembersihan => &self.pembersihan,
         }
     }
 
@@ -153,7 +153,7 @@ impl Activity {
             Kegiatan::Backup,
             Kegiatan::Komponen,
             Kegiatan::Composer,
-            Kegiatan::Pindai,
+            Kegiatan::Pembersihan,
         ] {
             if self.counter(kegiatan).load(Ordering::SeqCst) > 0 {
                 return Some(kegiatan);
@@ -395,21 +395,26 @@ impl AppState {
     ///
     /// Pekerjaan panjang diperiksa lebih dulu, tanpa menyentuh kunci `core`:
     /// perintah panjang memegang kunci itu selama bekerja.
-    pub fn alasan_menahan_pemasangan(&self) -> Option<String> {
+    ///
+    /// `termasuk_service` dimatikan pada pemasangan saat aplikasi ditutup:
+    /// service sudah dihentikan sebelum titik itu, dan memeriksanya lagi hanya
+    /// menahan pemasangan tanpa alasan.
+    pub fn alasan_menahan_pemasangan(&self, termasuk_service: bool) -> Option<String> {
         if let Some(kegiatan) = self.sibuk.yang_berjalan() {
             return Some(kegiatan.alasan().to_string());
         }
         if self.ada_isian_belum_simpan() {
             return Some("there is unsaved input in the window".to_string());
         }
-        if let Ok(layout) = self.layout() {
-            // Penanda restore yang tertinggal dari sesi sebelumnya juga berarti
-            // database mungkin belum utuh; jangan timpa dengan versi baru.
-            if larasan_core::backup::pending_restore(&layout).is_some() {
-                return Some("a database restore was left unfinished".to_string());
-            }
+        // Penanda restore yang tertinggal dari sesi sebelumnya juga berarti
+        // database mungkin belum utuh; jangan timpa dengan versi baru.
+        let restore_tertunda = self
+            .layout()
+            .is_ok_and(|layout| larasan_core::backup::pending_restore(&layout).is_some());
+        if restore_tertunda {
+            return Some("a database restore was left unfinished".to_string());
         }
-        if self.any_service_running() {
+        if termasuk_service && self.any_service_running() {
             return Some("services are still running".to_string());
         }
         None
@@ -421,5 +426,49 @@ impl AppState {
                 let _ = core.stop_all();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Penanda pekerjaan harus lepas walau pekerjaannya gagal di tengah. Ini
+    /// yang membuat pemasangan pembaruan tidak tertahan selamanya gara-gara
+    /// satu backup yang galat.
+    #[test]
+    fn penanda_lepas_walau_pekerjaan_gagal() {
+        let activity = Arc::new(Activity::default());
+        let hasil: Result<(), String> = (|| {
+            let _penjaga = PenjagaKegiatan {
+                activity: activity.clone(),
+                kegiatan: Kegiatan::Restore,
+            };
+            Err("restore failed halfway".to_string())
+        })();
+        assert!(hasil.is_err());
+        assert!(
+            activity.yang_berjalan().is_none(),
+            "penanda harus lepas setelah pekerjaan gagal"
+        );
+    }
+
+    /// Dua pekerjaan berbeda bisa berjalan bersamaan; penanda hanya lepas saat
+    /// yang terakhir selesai.
+    #[test]
+    fn penanda_lepas_saat_yang_terakhir_selesai() {
+        let activity = Arc::new(Activity::default());
+        let satu = PenjagaKegiatan {
+            activity: activity.clone(),
+            kegiatan: Kegiatan::Backup,
+        };
+        let dua = PenjagaKegiatan {
+            activity: activity.clone(),
+            kegiatan: Kegiatan::Composer,
+        };
+        drop(satu);
+        assert_eq!(activity.yang_berjalan(), Some(Kegiatan::Composer));
+        drop(dua);
+        assert!(activity.yang_berjalan().is_none());
     }
 }

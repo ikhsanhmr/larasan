@@ -6013,6 +6013,8 @@ type UpdateStatus = {
   total: number | null;
   error: string | null;
   ready: boolean;
+  /** Apa yang menahan pemasangan sekarang, kalau ada. */
+  hold: string | null;
 };
 
 // Pemeriksaan berjalan tiap beberapa jam di latar belakang, jadi jendela hanya
@@ -6025,12 +6027,12 @@ function wireUpdates(): void {
   const status = el<HTMLParagraphElement>("update-status");
   const bar = el<HTMLProgressElement>("update-bar");
   const checkButton = el<HTMLButtonElement>("update-check");
-  const installButton = el<HTMLButtonElement>("update-install");
+  const downloadButton = el<HTMLButtonElement>("update-download");
   const restartButton = el<HTMLButtonElement>("update-restart");
   let timer = 0;
   // Versi yang pemberitahuannya sudah tampil, supaya banner tidak berulang.
   let announced: string | null = null;
-  let action: "download" | "install" | null = null;
+  let action: "download" | null = null;
 
   const stopPolling = (): void => {
     if (timer !== 0) {
@@ -6039,16 +6041,13 @@ function wireUpdates(): void {
     }
   };
 
-  const setAction = (next: "download" | "install" | null): void => {
+  // Tidak ada tombol pasang: pemasangan berjalan sendiri. Yang tersisa hanya
+  // tombol unduh untuk memulai lebih awal.
+  const setAction = (next: "download" | null): void => {
     action = next;
-    installButton.hidden = next === null;
-    installButton.textContent = next === "install" ? "Install now" : "Download now";
-    // Installer menutup jendela Larasan (proses diakhiri), jadi pengguna harus
-    // tahu itu sebelum menekan tombolnya.
-    installButton.title =
-      next === "install"
-        ? "Install the downloaded update. Larasan closes while the installer runs, so save any work first."
-        : "Download the update in the background. Nothing is installed yet.";
+    downloadButton.hidden = next === null;
+    downloadButton.textContent = "Download now";
+    downloadButton.title = "Download the update now instead of waiting for the background check.";
   };
 
   const close = (): void => {
@@ -6070,8 +6069,15 @@ function wireUpdates(): void {
   };
 
   const describe = (next: UpdateStatus): string => {
+    if (next.stage === "blocked") {
+      return next.hold ?? "The last update could not be installed. The next release installs automatically.";
+    }
+    if (next.stage === "installing") {
+      return `Installing ${next.version ?? "the update"}. Larasan closes while the installer runs and opens again when it finishes.`;
+    }
     if (next.ready) {
-      return `Version ${next.version ?? "?"} is downloaded and ready to install.`;
+      const siap = `Version ${next.version ?? "?"} is downloaded.`;
+      return next.hold === null ? `${siap} It installs automatically.` : `${siap} ${next.hold}`;
     }
     switch (next.stage) {
       case "checking":
@@ -6111,10 +6117,12 @@ function wireUpdates(): void {
         : 0;
     restartButton.hidden = next.stage !== "installed";
     if (next.ready) {
-      setAction("install");
-      if (next.version !== null) {
-        button.title = `Update ${next.version} is ready to install`;
-      }
+      setAction(null);
+      const versi = next.version ?? "";
+      button.title =
+        next.hold === null
+          ? `Update ${versi} installs automatically`.trim()
+          : `Update ${versi} waits: ${next.hold}`;
     } else if (next.stage === "failed") {
       // Unduhan sebelumnya dibuang, jadi satu-satunya jalan adalah mengunduh
       // ulang.
@@ -6153,9 +6161,11 @@ function wireUpdates(): void {
       return;
     }
     announced = next.version;
-    button.title = `Update ${next.version} is ready to install`;
+    button.title = `Update ${next.version} installs automatically`;
     banner(
-      `Larasan ${next.version} is downloaded and ready to install. Open the update button in the top right corner to install it.`,
+      next.hold === null
+        ? `Larasan ${next.version} is downloaded and installs automatically.`
+        : `Larasan ${next.version} is downloaded and installs as soon as ${next.hold.replace(/^The update installs as soon as /, "")}`,
       "success",
     );
   }
@@ -6235,46 +6245,29 @@ function wireUpdates(): void {
     })();
   });
 
-  installButton.addEventListener("click", () => {
+  downloadButton.addEventListener("click", () => {
     void (async () => {
-      const mode = action;
-      if (mode === null) {
+      if (action === null) {
         return;
       }
-      installButton.hidden = true;
+      downloadButton.hidden = true;
       restartButton.hidden = true;
-      if (mode === "download") {
-        bar.hidden = false;
-        bar.value = 0;
-        status.textContent = "Downloading the update...";
+      bar.hidden = false;
+      bar.value = 0;
+      status.textContent = "Downloading the update...";
+      stopPolling();
+      timer = window.setInterval(() => void refresh(), 500);
+      try {
+        await invoke("download_update");
+      } catch (error) {
         stopPolling();
-        timer = window.setInterval(() => void refresh(), 500);
-        try {
-          await invoke("download_update");
-        } catch (error) {
-          stopPolling();
-          bar.hidden = true;
-          status.textContent = `Could not download the update: ${String(error)}`;
-          setAction("download");
-          return;
-        }
-        stopPolling();
-        await refresh();
+        bar.hidden = true;
+        status.textContent = `Could not download the update: ${String(error)}`;
+        setAction("download");
         return;
       }
-      penolakan = null;
-      status.textContent = "Installing the update...";
-      try {
-        await invoke("install_update");
-        status.textContent = "Update installed. Restart Larasan to finish.";
-        restartButton.hidden = false;
-      } catch (error) {
-        penolakan = `Update was not installed. ${String(error)}`;
-        status.textContent = penolakan;
-        // refresh tetap dipanggil supaya keadaan lain (versi, tombol) benar,
-        // tetapi kalimat penolakan dipertahankan oleh render.
-        await refresh();
-      }
+      stopPolling();
+      await refresh();
     })();
   });
 
@@ -6288,6 +6281,36 @@ function wireUpdates(): void {
       }
     })();
   });
+
+  // Pemasangan pembaruan menutup proses, jadi isian yang belum dikirim harus
+  // diketahui Rust sebelum pemasangan dijalankan. Isian Larasan hidup di
+  // dialog: dialog yang terbuka dan berisi teks dianggap belum disimpan.
+  const adaIsianBelumSimpan = (): boolean => {
+    const dialog = document.getElementById("dialog");
+    if (!(dialog instanceof HTMLDialogElement) || !dialog.open) {
+      return false;
+    }
+    for (const field of dialog.querySelectorAll("input, textarea, select")) {
+      if (
+        field instanceof HTMLInputElement &&
+        (field.type === "checkbox" || field.type === "radio" || field.type === "button")
+      ) {
+        continue;
+      }
+      if ((field as HTMLInputElement).value.trim() !== "") {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const laporkanIsian = (): void => {
+    void invoke("set_unsaved_input", { ada: adaIsianBelumSimpan() }).catch(() => {
+      // Backend tanpa perintah ini bukan alasan untuk mengganggu pengguna.
+    });
+  };
+  window.setInterval(laporkanIsian, 2000);
+  laporkanIsian();
 
   window.setInterval(() => void announce(), UPDATE_NOTICE_POLL_MS);
   window.setTimeout(() => void announce(), 12000);

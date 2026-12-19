@@ -7,12 +7,16 @@
 //! 2. **Unduh** — `download_update`, juga dijalankan otomatis di latar
 //!    belakang. Hasilnya disimpan di memori dan UI memberi tahu pengguna
 //!    bahwa unduhan sudah siap.
-//! 3. **Pasang** — `install_update`, hanya saat pengguna menekan tombol.
+//! 3. **Pasang** — otomatis, tanpa tombol. Pemasangan berjalan pada
+//!    kesempatan pertama yang aman: tidak ada service, backup, restore,
+//!    Composer, pemasangan komponen, pembersihan, atau isian yang belum
+//!    dikirim. Predikatnya satu tempat (`AppState::alasan_menahan_pemasangan`)
+//!    dan dipakai juga oleh pemasangan saat aplikasi ditutup.
 //!
-//! Pemasangan tidak pernah otomatis. Pengguna belum memutuskan apakah
-//! pemasangan boleh terjadi sendiri, jadi `INSTALL_ON_EXIT_ENABLED` masih
-//! `false`; tahap unduh dan pasang dipisah supaya keputusan itu cukup
-//! mengubah satu tempat.
+//! MSI meminta izin Windows (per mesin), jadi pemasangannya menunggu aplikasi
+//! ditutup; NSIS dipasang saat aplikasi dipakai. Satu kegagalan memasang
+//! menghentikan percobaan untuk versi itu, supaya tidak ada lingkaran pasang,
+//! gagal, pasang lagi.
 //!
 //! Tanda tangan tidak pernah dilewati. `Update::download` memverifikasi
 //! unduhan dengan kunci publik di `tauri.conf.json`, dan `Update::install`
@@ -39,10 +43,13 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Jeda percobaan ulang setelah pemeriksaan atau unduhan gagal. Lebih pendek
 /// dari `CHECK_INTERVAL`: koneksi yang terputus biasanya pulih sebentar.
 const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
-/// Pemasangan saat aplikasi ditutup. Belum diputuskan pengguna, jadi belum
-/// diaktifkan; mengubah nilai ini menjadi `true` sudah cukup untuk
-/// menyalakannya (lihat `install_on_exit`).
-const INSTALL_ON_EXIT_ENABLED: bool = false;
+/// Jarak percobaan pemasangan otomatis selama aplikasi berjalan. Unduhan yang
+/// siap bisa tertahan pekerjaan pengguna, dan pekerjaan itu selesai kapan saja.
+const INSTALL_RETRY: Duration = Duration::from_secs(60);
+/// Lama pemberitahuan terlihat sebelum jendela hilang karena pemasangan.
+const NOTICE_DELAY: Duration = Duration::from_secs(4);
+/// Catatan percobaan pemasangan yang gagal, per versi, di folder data.
+const ATTEMPT_FILE: &str = "update-attempt.json";
 
 const LOCK_ERROR: &str = "the update state is locked";
 
@@ -54,6 +61,9 @@ struct Progress {
     downloaded: u64,
     total: Option<u64>,
     error: Option<String>,
+    /// Apa yang menahan pemasangan sekarang, kalau ada. Ditampilkan popover
+    /// supaya pengguna tahu mengapa pembaruan belum dipasang.
+    hold: Option<String>,
 }
 
 /// Unduhan yang sudah selesai dan menunggu perintah pasang.
@@ -90,6 +100,9 @@ pub struct UpdateStatusView {
     error: Option<String>,
     /// Unduhan sudah di memori dan tinggal dipasang.
     ready: bool,
+    /// Apa yang menahan pemasangan sekarang (pekerjaan berjalan, isian belum
+    /// disimpan, atau izin Windows yang menunggu aplikasi ditutup).
+    hold: Option<String>,
 }
 
 fn lock(state: &UpdateState) -> Result<std::sync::MutexGuard<'_, Inner>, String> {
@@ -130,6 +143,7 @@ pub async fn update_status(state: State<'_, UpdateState>) -> Result<UpdateStatus
         total: inner.progress.total,
         error: inner.progress.error.clone(),
         ready: inner.pending.is_some(),
+        hold: inner.progress.hold.clone(),
     })
 }
 
@@ -140,68 +154,173 @@ pub async fn download_update(app: AppHandle) -> Result<(), String> {
     download_latest(&app).await
 }
 
-/// Memasang unduhan yang sudah siap. Hanya dipanggil dari tombol pengguna.
-#[tauri::command]
-pub async fn install_update(
-    app: AppHandle,
-    state: State<'_, UpdateState>,
-    app_state: State<'_, AppState>,
-) -> Result<(), String> {
-    // B-31: berkas komponen (Apache, PHP, MariaDB) dipegang proses yang
-    // sedang menyala. Pemasangan ditahan selama ada service berjalan, bukan
-    // mematikannya diam-diam di tengah pekerjaan pengguna.
-    if app_state.any_service_running() {
-        return Err(
-            "Stop the services before installing the update. The running Apache, PHP or database processes hold the files the installer replaces.".to_string(),
-        );
+/// Apakah ada unduhan yang siap dipasang. Dipakai `lib.rs` untuk memutuskan
+/// apakah penutupan aplikasi perlu mencoba memasang lebih dulu.
+pub fn has_pending_install(app: &AppHandle) -> bool {
+    let state = app.state::<UpdateState>();
+    match state.0.lock() {
+        Ok(inner) => inner.pending.is_some(),
+        Err(_) => false,
     }
+}
 
-    let pending = {
-        let mut inner = lock(&state)?;
-        match inner.pending.take() {
-            Some(pending) => pending,
-            None => return Err("No update has been downloaded yet.".to_string()),
+/// UI melaporkan apakah ada isian formulir yang belum dikirim. Pemasangan
+/// menutup proses, jadi isian seperti itu menahan pemasangan sampai pengguna
+/// menyimpannya.
+#[tauri::command]
+pub fn set_unsaved_input(ada: bool, app_state: State<'_, AppState>) -> Result<(), String> {
+    app_state.set_isian_belum_simpan(ada);
+    Ok(())
+}
+
+/// Jenis pemasangan aplikasi ini, dibaca dari penanda di biner. MSI bersifat
+/// per mesin sehingga Windows menampilkan jendela izin; NSIS menulis ke folder
+/// pengguna dan tidak.
+fn installer_kind() -> &'static str {
+    match tauri::utils::platform::bundle_type() {
+        Some(tauri::utils::config::BundleType::Nsis) => "nsis",
+        Some(tauri::utils::config::BundleType::Msi) => "msi",
+        _ => "unknown",
+    }
+}
+
+fn attempt_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let layout = app.state::<AppState>().layout().ok()?;
+    Some(layout.data().join(ATTEMPT_FILE))
+}
+
+/// Versi yang pemasangannya sudah gagal, kalau ada.
+///
+/// Berkas catatan ini hanya **petunjuk**, bukan syarat: berkas yang rusak,
+/// tidak terbaca, atau tidak bisa ditulis berarti "tidak ada catatan", dan
+/// aplikasi berjalan seperti biasa. Membuat aplikasi gagal jalan karena berkas
+/// catatan jauh lebih buruk daripada mencoba memasang satu versi dua kali.
+fn read_attempt(app: &AppHandle) -> Option<String> {
+    let path = attempt_path(app)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value["version"].as_str().map(|v| v.to_string())
+}
+
+fn write_attempt(app: &AppHandle, version: &str, reason: &str) {
+    let Some(path) = attempt_path(app) else {
+        return;
+    };
+    let value = serde_json::json!({
+        "version": version,
+        "at": larasan_core::state::timestamp_utc_iso(),
+        "reason": reason,
+    });
+    // Gagal menulis tidak dilaporkan sebagai galat pemasangan: penyebab
+    // aslinya sudah dicatat di log.
+    if let Ok(text) = serde_json::to_string_pretty(&value) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn attempt_blocked(app: &AppHandle, version: &str) -> bool {
+    read_attempt(app).as_deref() == Some(version)
+}
+
+/// Ubah tahap yang dibaca UI. `hold` selalu ikut diatur supaya popover tidak
+/// menampilkan alasan yang sudah tidak berlaku.
+fn set_stage(app: &AppHandle, stage: &str, hold: Option<String>) {
+    let state = app.state::<UpdateState>();
+    if let Ok(mut inner) = state.0.lock() {
+        inner.progress.stage = stage.to_string();
+        inner.progress.hold = hold;
+    }
+}
+
+fn take_pending(app: &AppHandle) -> Option<Pending> {
+    let state = app.state::<UpdateState>();
+    let mut inner = state.0.lock().ok()?;
+    inner.pending.take()
+}
+
+/// Satu percobaan pemasangan otomatis. Diam kalau tidak ada yang bisa
+/// dipasang; alasan penahanan hanya ditulis ke status, bukan dialog.
+fn try_auto_install(app: &AppHandle) {
+    let versi = {
+        let state = app.state::<UpdateState>();
+        let inner = match state.0.lock() {
+            Ok(inner) => inner,
+            Err(_) => return,
+        };
+        match &inner.pending {
+            Some(pending) => pending.update.version.clone(),
+            None => return,
         }
     };
 
-    {
-        let mut inner = lock(&state)?;
-        inner.progress.stage = "installing".to_string();
-        inner.progress.error = None;
+    // Versi yang sudah gagal dipasang tidak dicoba lagi; versi berikutnya
+    // tetap jalan seperti biasa.
+    if attempt_blocked(app, &versi) {
+        let _ = take_pending(app);
+        set_stage(
+            app,
+            "blocked",
+            Some(format!(
+                "Version {versi} could not be installed. Larasan will not try it again; the next release installs automatically."
+            )),
+        );
+        log_line(app, &format!("update {versi} is not retried after a failed install"));
+        return;
     }
 
-    // `install` memverifikasi tanda tangan bytes dengan kunci publik di
-    // `tauri.conf.json` sebelum memasang, lalu di Windows menutup aplikasi
-    // setelah installer dijalankan.
-    // Versi disimpan sebelum `install` memakai `pending`, supaya berkas
-    // unduhan yang sudah terpasang bisa dihapus.
-    let versi = pending.update.version.clone();
-    let outcome = pending.update.install(&pending.bytes);
+    // MSI meminta izin Windows, dan jendela izin itu tidak bisa dijawab tanpa
+    // orang di depan layar: pemasangannya menunggu aplikasi ditutup.
+    if installer_kind() == "msi" {
+        set_stage(
+            app,
+            "ready",
+            Some(
+                "Windows asks for permission to install this update, so Larasan installs it when you close the app."
+                    .to_string(),
+            ),
+        );
+        return;
+    }
 
-    match outcome {
+    let app_state = app.state::<AppState>();
+    if let Some(alasan) = app_state.alasan_menahan_pemasangan(true) {
+        set_stage(app, "ready", Some(format!("The update installs as soon as {alasan} finishes.")));
+        return;
+    }
+
+    // Pemberitahuan singkat: jendela hilang beberapa detik setelah ini, dan
+    // pengguna berhak tahu mengapa.
+    set_stage(app, "installing", None);
+    std::thread::sleep(NOTICE_DELAY);
+
+    // Keadaan bisa berubah selama pemberitahuan tampil; periksa sekali lagi
+    // alih-alih memotong pekerjaan yang baru dimulai.
+    if let Some(alasan) = app_state.alasan_menahan_pemasangan(true) {
+        set_stage(app, "ready", Some(format!("The update installs as soon as {alasan} finishes.")));
+        return;
+    }
+
+    let Some(pending) = take_pending(app) else {
+        return;
+    };
+    let versi = pending.update.version.clone();
+    // Jalur ini berjalan saat aplikasi dipakai, jadi aplikasi dibuka lagi
+    // sesudah pemasangan.
+    let update = pending.update.restart_after_install(true);
+    match update.install(&pending.bytes) {
         Ok(()) => {
-            // Berkas unduhan yang sudah terpasang tidak dibiarkan menumpuk.
-            if let Ok(layout) = app.state::<AppState>().layout() {
-                let data = layout.data();
-                let path = folder_unduhan(&data).join(nama_unduhan(&versi));
-                let _ = std::fs::remove_file(path);
-            }
-            let mut inner = lock(&state)?;
-            inner.progress.stage = "installed".to_string();
-            Ok(())
+            set_stage(app, "installed", None);
         }
         Err(err) => {
-            let message = err.to_string();
-            {
-                let mut inner = lock(&state)?;
+            let pesan = err.to_string();
+            write_attempt(app, &versi, &pesan);
+            let state = app.state::<UpdateState>();
+            if let Ok(mut inner) = state.0.lock() {
                 inner.progress.stage = "failed".to_string();
-                inner.progress.error = Some(message.clone());
+                inner.progress.error = Some(pesan.clone());
+                inner.progress.hold = None;
             }
-            // B-21: unduhan yang gagal dipasang TETAP disimpan di folder data,
-            // jadi percobaan berikutnya memakai berkas yang sama alih-alih
-            // mengunduh ulang dari nol.
-            log_line(&app, &format!("update install failed: {message}"));
-            Err(message)
+            log_line(app, &format!("automatic update install failed: {pesan}"));
         }
     }
 }
@@ -220,12 +339,21 @@ pub fn restart_app(app: AppHandle, app_state: State<'_, AppState>) -> Result<(),
 pub fn spawn_background(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(STARTUP_DELAY);
+        // Satu putaran tiap menit: pemasangan otomatis dicoba setiap putaran,
+        // pemeriksaan/unduhan hanya saat jadwalnya tiba. Unduhan yang siap bisa
+        // tertahan pekerjaan pengguna, dan pekerjaan itu selesai kapan saja.
+        let mut berikutnya_pemeriksaan = Duration::ZERO;
         loop {
-            if automatic_cycle(&app) {
-                std::thread::sleep(CHECK_INTERVAL);
-            } else {
-                std::thread::sleep(RETRY_INTERVAL);
+            try_auto_install(&app);
+            if berikutnya_pemeriksaan.is_zero() {
+                berikutnya_pemeriksaan = if automatic_cycle(&app) {
+                    CHECK_INTERVAL
+                } else {
+                    RETRY_INTERVAL
+                };
             }
+            std::thread::sleep(INSTALL_RETRY);
+            berikutnya_pemeriksaan = berikutnya_pemeriksaan.saturating_sub(INSTALL_RETRY);
         }
     });
 }
@@ -369,34 +497,39 @@ async fn fetch_and_download(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Penanda pemasangan saat keluar, dibaca `lib.rs` sebelum memanggil
-/// `install_on_exit`.
-pub fn install_on_exit_enabled() -> bool {
-    INSTALL_ON_EXIT_ENABLED
-}
-
-/// Memasang unduhan yang sudah siap ketika aplikasi ditutup. Belum
-/// diaktifkan: pengguna belum memutuskan apakah pemasangan boleh berjalan
-/// tanpa menekan tombol.
+/// Memasang unduhan yang sudah siap ketika aplikasi ditutup.
+///
+/// Dipakai untuk MSI (izin Windows hanya bisa dijawab kalau ada orang di depan
+/// layar, dan saat aplikasi ditutup pengguna memang ada di sana) dan sebagai
+/// kesempatan terakhir untuk NSIS yang tertahan pekerjaan sampai aplikasi
+/// ditutup. Pemasangan di sini **tidak** membuka aplikasi lagi: pengguna baru
+/// saja menutupnya.
 pub fn install_on_exit(app: &AppHandle) {
-    if !install_on_exit_enabled() {
+    if !has_pending_install(app) {
         return;
     }
-    if app.state::<AppState>().any_service_running() {
-        log_line(app, "install on exit skipped: services are still running");
+    // Service sudah dihentikan sebelum titik ini (`RunEvent::ExitRequested`),
+    // jadi syarat service tidak diperiksa lagi.
+    let app_state = app.state::<AppState>();
+    if let Some(alasan) = app_state.alasan_menahan_pemasangan(false) {
+        log_line(app, &format!("install on exit skipped: {alasan}"));
         return;
     }
-    let pending = {
-        let state = app.state::<UpdateState>();
-        let taken = match state.0.lock() {
-            Ok(mut inner) => inner.pending.take(),
-            Err(_) => None,
-        };
-        taken
+    let Some(pending) = take_pending(app) else {
+        return;
     };
-    if let Some(pending) = pending {
-        if let Err(err) = pending.update.install(&pending.bytes) {
-            log_line(app, &format!("install on exit failed: {err}"));
+    let versi = pending.update.version.clone();
+    if attempt_blocked(app, &versi) {
+        log_line(app, &format!("install on exit skipped: {versi} already failed once"));
+        return;
+    }
+    let update = pending.update.restart_after_install(false);
+    match update.install(&pending.bytes) {
+        Ok(()) => log_line(app, &format!("installed {versi} while closing")),
+        Err(err) => {
+            let pesan = err.to_string();
+            write_attempt(app, &versi, &pesan);
+            log_line(app, &format!("install on exit failed: {pesan}"));
         }
     }
 }
