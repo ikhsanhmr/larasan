@@ -379,6 +379,25 @@ fn perintah_init_mariadb(
     Ok(cmd)
 }
 
+/// Penjalan perintah dump cadangan pengaman.
+///
+/// Dipisah dari `backup::run` supaya uji bisa menyuntikkan penjalan tiruan.
+/// Uji yang menulis program tiruan ke disk lalu menjalankannya balapan
+/// dengan fork uji lain (Text file busy), dan retry hanya menyembunyikan
+/// balapan itu, bukan menghilangkannya.
+pub trait PenjalanDump {
+    fn jalankan(&self, command: &backup::BackupCommand) -> Result<std::path::PathBuf>;
+}
+
+/// Penjalan sungguhan: menjalankan mysqldump di mesin ini.
+pub struct DumpSungguhan;
+
+impl PenjalanDump for DumpSungguhan {
+    fn jalankan(&self, command: &backup::BackupCommand) -> Result<std::path::PathBuf> {
+        backup::run(command)
+    }
+}
+
 impl Larasan {
     pub fn open(layout: Layout) -> Result<Self> {
         // U-1: pemasangan lama menyimpan proyek dan data di dalam folder
@@ -4964,7 +4983,7 @@ impl Larasan {
     ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore_paksa(&self.layout, database, dump, confirmed)?;
         self.mulai_sibuk("restore")?;
-        let hasil = self.restore_dengan_rencana(plan);
+        let hasil = self.restore_dengan_rencana(plan, &DumpSungguhan);
         self.selesai_sibuk();
         hasil
     }
@@ -4976,9 +4995,23 @@ impl Larasan {
         dump: &Path,
         confirmed: bool,
     ) -> Result<backup::RestoreReport> {
+        self.restore_backup_dengan(engine, database, dump, confirmed, &DumpSungguhan)
+    }
+
+    /// Jalur `restore_backup` dengan penjalan dump yang bisa diganti.
+    ///
+    /// Hanya dipakai uji: jalur produksi selalu memakai `DumpSungguhan`.
+    pub(crate) fn restore_backup_dengan(
+        &mut self,
+        engine: &str,
+        database: &str,
+        dump: &Path,
+        confirmed: bool,
+        penjalan: &dyn PenjalanDump,
+    ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore(&self.layout, engine, database, dump, confirmed)?;
         self.mulai_sibuk("restore")?;
-        let hasil = self.restore_dengan_rencana(plan);
+        let hasil = self.restore_dengan_rencana(plan, penjalan);
         self.selesai_sibuk();
         hasil
     }
@@ -4988,6 +5021,7 @@ impl Larasan {
     fn restore_dengan_rencana(
         &mut self,
         plan: backup::RestorePlan,
+        penjalan: &dyn PenjalanDump,
     ) -> Result<backup::RestoreReport> {
         let engine = plan.engine.clone();
         let database = plan.database.clone();
@@ -5002,7 +5036,7 @@ impl Larasan {
         // menimpa isi database yang belum terselamatkan tidak bisa dibatalkan.
         let safety = self
             .dump_command(&engine, &database)
-            .and_then(|command| backup::run(&command))
+            .and_then(|command| penjalan.jalankan(&command))
             .map_err(|err| {
                 Error::process(format!(
                     "the restore was not started because the current contents of {database} could not be saved first: {err}"
@@ -11496,67 +11530,221 @@ mod tests {
         );
     }
 
-    // Klaim "isinya sudah disimpan" harus dibuktikan dengan berkas yang benar
-    // benar ada, bukan dengan niat menulisnya. Tes ini menjalankan restore
-    // sungguhan dengan mysqldump dan mysql tiruan, lalu memeriksa berkas
-    // cadangan pengaman yang dilaporkan.
+    /// Penjalan dump tiruan untuk uji: menulis berkas cadangan pengaman
+    /// sendiri, tanpa menjalankan program apa pun.
+    ///
+    /// Uji yang menulis program tiruan ke disk lalu menjalankannya balapan
+    /// dengan fork uji lain (Text file busy). Dengan penjalan ini tidak ada
+    /// berkas program yang perlu ditulis.
+    #[cfg(unix)]
+    struct DumpTiruan {
+        isi: Option<&'static str>,
+    }
+
+    #[cfg(unix)]
+    impl PenjalanDump for DumpTiruan {
+        fn jalankan(&self, command: &backup::BackupCommand) -> Result<std::path::PathBuf> {
+            let Some(isi) = self.isi else {
+                // Sama seperti penjalan sungguhan: proses yang keluar 0 tanpa
+                // menulis berkas hasil adalah kegagalan, bukan keberhasilan.
+                return Err(Error::process(
+                    "the dump program finished without writing the backup file".to_string(),
+                ));
+            };
+            if let Some(induk) = command.dest.parent() {
+                std::fs::create_dir_all(induk).map_err(|err| Error::io(induk, err))?;
+            }
+            std::fs::write(&command.dest, isi).map_err(|err| Error::io(&command.dest, err))?;
+            Ok(command.dest.clone())
+        }
+    }
+
+    /// Perintah dump dan restore menyebut berkas hasil, pemisah opsi, dan
+    /// stdin. Murni: tidak ada proses yang dijalankan.
+    #[test]
+    fn perintah_dump_dan_restore_menyebut_berkas_dan_stdin() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        let settings = Settings::default();
+        let root = dir.path().join("mariadb");
+
+        let dump = backup::mysql_dump(&layout, &settings, &root, "blog");
+        assert!(
+            nama_berkas_sama(&dump.program, "mysqldump"),
+            "program dump harus mysqldump: {}",
+            dump.program.display()
+        );
+        assert!(
+            dump.args
+                .iter()
+                .any(|arg| arg.starts_with("--result-file=")),
+            "dump harus menulis ke berkas hasil: {:?}",
+            dump.args
+        );
+        assert!(dump.args.iter().any(|arg| arg == "--single-transaction"));
+        let pemisah = dump.args.iter().position(|arg| arg == "--");
+        let nama_db = dump.args.iter().position(|arg| arg == "blog");
+        assert!(
+            pemisah.is_some() && nama_db.is_some() && pemisah < nama_db,
+            "nama database harus sesudah pemisah opsi: {:?}",
+            dump.args
+        );
+
+        let plan = backup::RestorePlan {
+            database: "blog".to_string(),
+            engine: "mysql".to_string(),
+            dump: dump.dest.clone(),
+        };
+        let restore = backup::mysql_restore(&layout, &root, &settings, &plan);
+        assert!(
+            nama_berkas_sama(&restore.program, "mysql"),
+            "program restore harus mysql: {}",
+            restore.program.display()
+        );
+        assert!(
+            !restore
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("--result-file=")),
+            "restore membaca dump dari stdin, bukan dari berkas hasil: {:?}",
+            restore.args
+        );
+        assert_eq!(
+            restore.dump, dump.dest,
+            "restore harus membaca dump yang diminta"
+        );
+    }
+
+    /// Apakah nama berkas program ini adalah nama komponen yang dimaksud.
+    ///
+    /// Ekstensinya mengikuti aturan platform (`platform::exe_name`), bukan
+    /// potongan teks: di Windows berkasnya `mysqldump.exe`, dan perbandingan
+    /// "berakhir dengan mysqldump" selalu salah di sana.
+    fn nama_berkas_sama(program: &std::path::Path, nama: &str) -> bool {
+        let harapan = crate::platform::exe_name(nama);
+        let ekstensi = harapan.strip_prefix(nama).unwrap_or("").to_string();
+        nama_berkas_sama_dengan_ekstensi(program, nama, &ekstensi)
+    }
+
+    /// Sama seperti di atas, dengan ekstensi yang disebut langsung.
+    ///
+    /// Dipisah supaya kedua bentuk nama (tanpa ekstensi dan dengan `.exe`)
+    /// bisa diuji di sistem mana pun, bukan hanya di sistem yang memakai
+    /// bentuk itu.
+    fn nama_berkas_sama_dengan_ekstensi(
+        program: &std::path::Path,
+        nama: &str,
+        ekstensi: &str,
+    ) -> bool {
+        let Some(berkas) = program
+            .file_name()
+            .map(|berkas| berkas.to_string_lossy().to_string())
+        else {
+            return false;
+        };
+        let harapan = format!("{nama}{ekstensi}");
+        // Di Windows nama berkas tidak membedakan huruf besar-kecil.
+        let sama = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        let stem = program
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_default();
+        sama(&berkas, &harapan) && sama(&stem, nama)
+    }
+
+    /// Pembanding nama program harus benar untuk kedua bentuk nama: tanpa
+    /// ekstensi (Linux) dan dengan ekstensi (Windows).
+    ///
+    /// Jalur Windows-nya sendiri diverifikasi CI; di sini yang dibuktikan
+    /// adalah pembandingnya, dengan kedua bentuk nama dimasukkan langsung.
+    #[test]
+    fn pembanding_nama_program_menerima_kedua_bentuk_nama() {
+        use std::path::Path;
+        // Bentuk tanpa ekstensi (Linux), dengan ekstensi disebut eksplisit:
+        // memakai nama_berkas_sama di sini akan menghitung ekstensi dari
+        // platform yang menjalankan uji, dan di Windows nama tanpa .exe tidak
+        // pernah cocok.
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysqldump"),
+            "mysqldump",
+            ""
+        ));
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysql"),
+            "mysql",
+            ""
+        ));
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysqldump"),
+            "mysql",
+            ""
+        ));
+        // Bentuk Windows, diuji di sistem mana pun lewat ekstensi eksplisit.
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/mysqldump.exe"),
+            "mysqldump",
+            ".exe"
+        ));
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/mysql.exe"),
+            "mysql",
+            ".exe"
+        ));
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/mysql.exe"),
+            "mysqldump",
+            ".exe"
+        ));
+        // Kenapa bentuk eksplisit dipakai di atas: nama tanpa ekstensi tidak
+        // cocok dengan harapan yang ber-ekstensi. Inilah yang membuat uji ini
+        // merah di Windows waktu memakai nama_berkas_sama.
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysqldump"),
+            "mysqldump",
+            ".exe"
+        ));
+        // Nama yang hanya berakhiran sama tidak boleh lolos. Ekstensinya
+        // disebut eksplisit: dengan nama_berkas_sama, di Windows assertion ini
+        // lulus bukan karena menolak akhiran yang mirip, tetapi karena
+        // harapannya ber-ekstensi .exe sedangkan path-nya tidak.
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/notmysqldump"),
+            "mysqldump",
+            ""
+        ));
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/notmysqldump.exe"),
+            "mysqldump",
+            ".exe"
+        ));
+    }
+
+    /// Laporan restore hanya boleh menyebut berkas cadangan pengaman yang
+    /// benar-benar ada dan berisi.
     #[cfg(unix)]
     #[test]
     fn restore_melaporkan_berkas_cadangan_yang_benar_benar_ada() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
-        let backups = engine.layout().backups();
-        std::fs::create_dir_all(&backups).expect("mkdir");
-        let dump = backups.join("mysql-blog-1700000000.sql");
-        std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
-        crate::backup::record_backup(&dump, "blog").expect("manifest");
+        let dump = siapkan_restore(&mut engine, "mysql-blog-1700000000.sql");
 
-        let vdir = engine.layout().component_version_dir("mariadb", "11.4.2");
-        std::fs::create_dir_all(vdir.join("bin")).expect("bin");
-        // mysqldump tiruan: menulis dump yang utuh ke --result-file.
-        let mysqldump = vdir.join("bin").join("mysqldump");
-        std::fs::write(
-            &mysqldump,
-            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) f=\"${a#--result-file=}\" ;; esac; done\nprintf 'CREATE TABLE a();\\n' > \"$f\"\nexit 0\n",
-        )
-        .expect("dump");
-        std::fs::set_permissions(&mysqldump, std::fs::Permissions::from_mode(0o755)).expect("izin");
-        let mysql = vdir.join("bin").join("mysql");
-        std::fs::write(&mysql, "#!/bin/sh\ncat > /dev/null\nexit 0\n").expect("mysql");
-        std::fs::set_permissions(&mysql, std::fs::Permissions::from_mode(0o755)).expect("izin");
-        {
-            let component = engine
-                .state_mut()
-                .components
-                .entry("mariadb".to_string())
-                .or_default();
-            component.versions = vec!["11.4.2".to_string()];
-            component.active = Some("11.4.2".to_string());
-        }
-
-        // ETXTBSY di Linux: berkas yang baru ditulis lalu langsung dieksekusi
-        // bisa gagal kalau proses lain sedang memegang handle tulis untuk
-        // berkas itu (utas uji lain menulis dan menjalankan biner tiruan pada
-        // saat yang sama). Bukan cacat produk: percobaan berikutnya berhasil
-        // sesudah handle itu ditutup. Diulang dengan batas, bukan diabaikan,
-        // supaya kegagalan yang sebenarnya tetap terlihat.
-        let mut percobaan = 0;
-        let report = loop {
-            match engine.restore_backup("mysql", "blog", &dump, true) {
-                Ok(report) => break report,
-                Err(err) => {
-                    let teks = err.to_string();
-                    let sibuk = teks.contains("Text file busy") || teks.contains("os error 26");
-                    percobaan += 1;
-                    if !sibuk || percobaan >= 40 {
-                        panic!("restore harus berhasil: {teks}");
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-            }
-        };
+        let report = engine
+            .restore_backup_dengan(
+                "mysql",
+                "blog",
+                &dump,
+                true,
+                &DumpTiruan {
+                    isi: Some("CREATE TABLE a();\n"),
+                },
+            )
+            .expect("restore harus berhasil");
         let jalur = report
             .safety_backup
             .clone()
@@ -11579,25 +11767,43 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn restore_dibatalkan_kalau_cadangan_pengaman_kosong() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
+        let dump = siapkan_restore(&mut engine, "mysql-blog-1700000001.sql");
+
+        let pesan = engine
+            .restore_backup_dengan("mysql", "blog", &dump, true, &DumpTiruan { isi: None })
+            .expect_err("restore harus dibatalkan kalau cadangan pengaman tidak tertulis")
+            .to_string();
+        assert!(
+            pesan.contains("could not be saved first"),
+            "pesan harus menyebut cadangan pengaman: {pesan}"
+        );
+        assert!(
+            !pesan.contains("The previous contents were saved to"),
+            "pesan tidak boleh menunjuk berkas yang tidak ada: {pesan}"
+        );
+    }
+
+    /// Menyiapkan engine, dump, dan komponen MariaDB untuk uji restore.
+    ///
+    /// Program restore (`mysql`) adalah simpul ke /bin/true, dan dump dibuat
+    /// oleh penjalan tiruan, jadi tidak ada program yang ditulis di dalam uji.
+    #[cfg(unix)]
+    fn siapkan_restore(engine: &mut Larasan, nama_dump: &str) -> std::path::PathBuf {
         let backups = engine.layout().backups();
         std::fs::create_dir_all(&backups).expect("mkdir");
-        let dump = backups.join("mysql-blog-1700000001.sql");
+        let dump = backups.join(nama_dump);
         std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
         crate::backup::record_backup(&dump, "blog").expect("manifest");
 
         let vdir = engine.layout().component_version_dir("mariadb", "11.4.2");
         std::fs::create_dir_all(vdir.join("bin")).expect("bin");
-        // mysqldump tiruan: keluar 0 tetapi tidak menulis apa pun.
-        let mysqldump = vdir.join("bin").join("mysqldump");
-        std::fs::write(&mysqldump, "#!/bin/sh\nexit 0\n").expect("dump");
-        std::fs::set_permissions(&mysqldump, std::fs::Permissions::from_mode(0o755)).expect("izin");
-        let mysql = vdir.join("bin").join("mysql");
-        std::fs::write(&mysql, "#!/bin/sh\ncat > /dev/null\nexit 0\n").expect("mysql");
-        std::fs::set_permissions(&mysql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        // /bin/true mengabaikan argumen apa pun dan keluar 0, sama seperti
+        // klien MariaDB yang menerima dump. Simpul tidak pernah dibuka untuk
+        // ditulis, jadi tidak ada balapan dengan fork uji lain.
+        std::os::unix::fs::symlink("/bin/true", vdir.join("bin").join("mysql"))
+            .expect("simpul mysql");
         {
             let component = engine
                 .state_mut()
@@ -11607,19 +11813,7 @@ mod tests {
             component.versions = vec!["11.4.2".to_string()];
             component.active = Some("11.4.2".to_string());
         }
-
-        let pesan = engine
-            .restore_backup("mysql", "blog", &dump, true)
-            .expect_err("restore harus dibatalkan")
-            .to_string();
-        assert!(
-            pesan.contains("could not be saved first"),
-            "pesan harus menyebut cadangan pengaman gagal: {pesan}"
-        );
-        assert!(
-            !pesan.contains("saved to"),
-            "pesan tidak boleh menjanjikan berkas yang tidak ada: {pesan}"
-        );
+        dump
     }
 
     #[test]

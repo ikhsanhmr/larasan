@@ -820,12 +820,31 @@ mod tests {
     fn prune_menyisakan_yang_terbaru() {
         let dir = tempfile::tempdir().expect("tempdir");
         for index in 0..5 {
-            let path = dir.path().join(format!("mysql-db-17000000{index:02}.sql"));
-            std::fs::write(&path, "isi").expect("tulis");
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            berkas_backup(
+                dir.path(),
+                &format!("mysql-db-17000000{index:02}.sql"),
+                index as u64,
+            );
         }
         let removed = prune(dir.path(), 2).expect("prune");
         assert_eq!(removed.len(), 3);
+        // Yang tersisa harus yang paling baru, bukan sekadar dua berkas apa pun:
+        // urutannya yang diuji, jadi namanya yang diperiksa.
+        let mut tersisa: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("baca")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|nama| nama.ends_with(".sql"))
+            .collect();
+        tersisa.sort();
+        assert_eq!(
+            tersisa,
+            vec![
+                "mysql-db-1700000003.sql".to_string(),
+                "mysql-db-1700000004.sql".to_string()
+            ],
+            "dua berkas terbaru harus tersisa"
+        );
         let left = std::fs::read_dir(dir.path())
             .expect("baca")
             .filter(|entry| {
@@ -1089,9 +1108,22 @@ mod tests {
         assert!(nama.ends_with(".sql"));
     }
 
-    fn berkas_backup(dir: &Path, nama: &str) {
-        std::fs::write(dir.join(nama), "isi").expect("tulis");
-        std::thread::sleep(std::time::Duration::from_millis(15));
+    /// Membuat berkas cadangan dengan waktu modifikasi yang ditentukan.
+    ///
+    /// Waktu diatur eksplisit, bukan dengan tidur di antara penulisan: prune
+    /// menentukan "terbaru" dari waktu modifikasi, dan jeda tidur bergantung
+    /// pada granularitas timestamp sistem berkas. Di sistem berkas dengan
+    /// granularitas satu detik, jeda 15 ms bisa jatuh di detik yang sama dan
+    /// urutannya jadi tidak pasti.
+    fn berkas_backup(dir: &Path, nama: &str, detik: u64) {
+        let path = dir.join(nama);
+        std::fs::write(&path, "isi").expect("tulis");
+        let waktu = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + detik);
+        let berkas = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("buka");
+        berkas.set_modified(waktu).expect("atur waktu modifikasi");
     }
 
     #[test]
@@ -1101,7 +1133,11 @@ mod tests {
             std::fs::write(dir.path().join(nama), "milik pengguna").expect("tulis");
         }
         for detik in 0..4 {
-            berkas_backup(dir.path(), &format!("mysql-blog-17000000{detik:02}.sql"));
+            berkas_backup(
+                dir.path(),
+                &format!("mysql-blog-17000000{detik:02}.sql"),
+                detik as u64,
+            );
         }
 
         let removed = prune(dir.path(), 1).expect("prune");
@@ -1122,7 +1158,11 @@ mod tests {
     fn prune_selalu_menyisakan_yang_terbaru() {
         let dir = tempfile::tempdir().expect("tempdir");
         for detik in 0..3 {
-            berkas_backup(dir.path(), &format!("mysql-toko-17000000{detik:02}.sql"));
+            berkas_backup(
+                dir.path(),
+                &format!("mysql-toko-17000000{detik:02}.sql"),
+                detik as u64,
+            );
         }
         let terbaru = dir.path().join("mysql-toko-1700000002.sql");
 
