@@ -41,6 +41,39 @@
     ; Selain itu tidak ada satu berkas pun yang dihapus, dan pesannya menyebut
     ; jalur yang ditolak. Jalur seperti D:\Apps\Larasan ikut ditolak: itu
     ; benar dan aman, dan pengguna melihat sebabnya.
+    ; Jalur yang memuat ".." ditolak lebih dulu. Perbandingan teks saja tidak
+    ; cukup: C:\Users\bob\AppData\Local\..\Roaming\Larasan lolos kedua syarat
+    ; karena awalnya cocok dengan $LOCALAPPDATA, padahal Windows menormalkannya
+    ; jadi %APPDATA%\Larasan - folder data pengguna, bukan folder program.
+    ; Setelah itu jalurnya dinormalkan dengan GetFullPathName, dan syarat izin
+    ; diperiksa pada jalur yang sudah dinormalkan.
+    StrCpy $R8 0
+    StrLen $R2 $INSTDIR
+    larasan_cari_titik_titik:
+      ${If} $R8 >= $R2
+        Goto larasan_titik_selesai
+      ${EndIf}
+      StrCpy $R3 $INSTDIR 2 $R8
+      ${If} $R3 == ".."
+        StrCpy $R9 -1
+        Goto larasan_titik_selesai
+      ${EndIf}
+      IntOp $R8 $R8 + 1
+      Goto larasan_cari_titik_titik
+    larasan_titik_selesai:
+
+    ${If} $R9 == -1
+      DetailPrint "Larasan: $INSTDIR contains a parent folder reference (..), so no files were removed."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Larasan did not remove the install folder: $\r$\n$INSTDIR$\r$\n$\r$\nThe path contains a parent folder reference (..). Larasan never removes a folder whose path was not written out in full. Remove this folder yourself if you are sure it is the Larasan program folder." /SD IDOK
+      Goto larasan_selesai_hapus
+    ${EndIf}
+
+    ; Jalur dinormalkan sebelum diperiksa: Windows mengartikan pemisah ganda,
+    ; titik, dan ".." dengan caranya sendiri, dan pemeriksaan harus memakai
+    ; arti yang sama dengan yang dipakai Windows saat menghapus folder.
+    ${GetFullPathName} $INSTDIR $R4
+    StrCpy $INSTDIR $R4
+
     StrCpy $R9 0
 
     StrLen $R2 "$LOCALAPPDATA\"
@@ -90,6 +123,7 @@
       DetailPrint "Larasan: $INSTDIR is not inside $LOCALAPPDATA or $PROGRAMFILES with the folder name ${PRODUCTNAME}, so no files were removed."
       MessageBox MB_OK|MB_ICONEXCLAMATION "Larasan did not remove the install folder: $\r$\n$INSTDIR$\r$\n$\r$\nLarasan only removes a folder that sits inside your local application data folder or Program Files and is named ${PRODUCTNAME}. Remove this folder yourself if you are sure it is the Larasan program folder." /SD IDOK
     ${EndIf}
+    larasan_selesai_hapus:
   ${EndIf}
 !macroend
 
