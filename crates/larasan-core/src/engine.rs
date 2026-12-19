@@ -4011,7 +4011,10 @@ impl Larasan {
             // utuh dan Apache masih bisa menyala.
             if conf_needs_rewrite(
                 &apache_target,
-                &format!("Listen 127.0.0.1:{}", settings.http_port),
+                &[
+                    format!("Listen 127.0.0.1:{}", settings.http_port),
+                    format!("Listen 127.0.0.1:{}", settings.https_port),
+                ],
             ) {
                 match self.apache_conf_contents() {
                     Ok(text) => {
@@ -4034,6 +4037,15 @@ impl Larasan {
                         settings.http_port
                     ));
                 }
+                // Port HTTPS diperiksa juga: tanpa Listen untuk port itu, blok
+                // <VirtualHost *:https> tidak pernah dilayani dan situs HTTPS
+                // mati diam-diam.
+                if !text.contains(&format!("Listen 127.0.0.1:{}", settings.https_port)) {
+                    problems.push(format!(
+                        "httpd.conf still does not listen on port {}",
+                        settings.https_port
+                    ));
+                }
             }
         }
 
@@ -4042,7 +4054,7 @@ impl Larasan {
         if nginx_installed {
             if conf_needs_rewrite(
                 &nginx_target,
-                &format!("listen 127.0.0.1:{};", settings.http_port),
+                &[format!("listen 127.0.0.1:{};", settings.http_port)],
             ) {
                 match self.nginx_conf_contents() {
                     Ok(text) => {
@@ -6108,6 +6120,61 @@ mod tests {
         assert_eq!(
             saved.settings.http_port, 8080,
             "state harus menyimpan port baru"
+        );
+    }
+
+    /// Port HTTPS yang berubah sendirian harus sampai ke httpd.conf.
+    ///
+    /// Dulu berkas hanya ditulis ulang kalau penanda port HTTP hilang, jadi
+    /// mengganti port HTTPS saja meninggalkan `Listen 127.0.0.1:443` di
+    /// httpd.conf sementara vhost situs sudah menunjuk port baru. Blok
+    /// `<VirtualHost *:8443>` lalu tidak pernah dilayani: semua situs HTTPS
+    /// mati diam-diam sesudah pengguna mengganti port HTTPS di Preferences.
+    #[test]
+    fn ganti_port_https_saja_menulis_ulang_httpd_conf() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let version_dir = engine.layout().component_version_dir("apache", "2.4.72");
+        std::fs::create_dir_all(version_dir.join("bin")).expect("bin");
+        std::fs::create_dir_all(version_dir.join("conf")).expect("conf");
+        std::fs::create_dir_all(version_dir.join("modules")).expect("modules");
+        std::fs::write(version_dir.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            version_dir.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\n",
+        )
+        .expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72".to_string()];
+            component.active = Some("2.4.72".to_string());
+        }
+        // Konfigurasi dengan port bawaan, seperti sesudah pemasangan.
+        engine.ensure_apache_conf().expect("conf awal");
+
+        let mut settings = engine.settings();
+        settings.https_port = 8443;
+        engine
+            .apply_settings(settings)
+            .expect("simpan pengaturan harus berhasil");
+
+        let conf = std::fs::read_to_string(engine.layout().etc().join("apache").join("httpd.conf"))
+            .expect("httpd.conf");
+        assert!(
+            conf.contains("Listen 127.0.0.1:8443"),
+            "port HTTPS baru harus tertulis di httpd.conf, isinya: {conf}"
+        );
+        assert!(
+            !conf.contains("Listen 127.0.0.1:443"),
+            "port HTTPS lama tidak boleh tertinggal, isinya: {conf}"
+        );
+        assert!(
+            conf.contains("Listen 127.0.0.1:80"),
+            "port HTTP yang tidak berubah harus tetap, isinya: {conf}"
         );
     }
 
@@ -12705,9 +12772,14 @@ fn modul_wajib_belum_aktif(text: &str, server_root: &std::path::Path) -> bool {
     })
 }
 
-fn conf_needs_rewrite(path: &std::path::Path, marker: &str) -> bool {
+fn conf_needs_rewrite(path: &std::path::Path, markers: &[String]) -> bool {
     match std::fs::read_to_string(path) {
-        Ok(text) => !text.contains(marker),
+        // Semua penanda harus ada. Satu penanda saja tidak cukup: httpd.conf
+        // memuat port HTTP DAN port HTTPS, dan berkas yang hanya cocok pada
+        // port HTTP dulu tidak ditulis ulang saat port HTTPS berubah,
+        // sehingga Apache tetap mendengarkan port lama sementara vhost situs
+        // sudah menunjuk port baru.
+        Ok(text) => markers.iter().any(|marker| !text.contains(marker)),
         // Berkas tidak ada: tidak ada yang perlu ditulis ulang di sini.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         // Berkas ada tetapi tidak bisa dibaca (izin, terkunci antivirus).
