@@ -92,6 +92,31 @@ function luminance(hex: string): number {
   return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue);
 }
 
+// Warna tema boleh ditulis lewat perantara: --titlebar-bg: var(--surface-frame).
+// Pembaca di sini meresolusi rantai var() sampai nilainya, dan tetap gagal keras
+// kalau ada variabel yang tidak terdefinisi atau rantainya berputar.
+function resolveVars(vars: Declarations): Declarations {
+  const resolve = (value: string, seen: string[]): string => {
+    const match = /^var\(\s*(--[a-z0-9-]+)\s*\)$/.exec(value.trim());
+    if (!match) {
+      return value;
+    }
+    const name = match[1];
+    assert.ok(
+      !seen.includes(name),
+      `circular var reference: ${[...seen, name].join(" -> ")}`,
+    );
+    const next = vars[name];
+    assert.ok(next, `variable ${name} is not defined in this theme`);
+    return resolve(next, [...seen, name]);
+  };
+  const out: Declarations = {};
+  for (const [key, value] of Object.entries(vars)) {
+    out[key] = resolve(value, [key]);
+  }
+  return out;
+}
+
 function contrast(foreground: string, background: string): number {
   const first = luminance(foreground);
   const second = luminance(background);
@@ -132,9 +157,10 @@ const PAIRS: Array<[string, string, number]> = [
 for (const [theme, vars] of Object.entries(themeVars())) {
   test(`kontras tema ${theme}`, () => {
     const failures: string[] = [];
+    const resolved = resolveVars(vars);
     for (const [foreground, background, minimum] of PAIRS) {
-      const fg = vars[`--${foreground}`];
-      const bg = vars[`--${background}`];
+      const fg = resolved[`--${foreground}`];
+      const bg = resolved[`--${background}`];
       assert.ok(fg, `tema ${theme} tidak punya --${foreground}`);
       assert.ok(bg, `tema ${theme} tidak punya --${background}`);
       const ratio = contrast(fg, bg);

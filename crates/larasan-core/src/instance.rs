@@ -173,6 +173,11 @@ impl Drop for InstanceLock {
         // Hanya hapus kalau berkasnya masih milik kita; jangan sampai
         // menghapus kunci instance lain yang kebetulan sudah menggantikannya.
         forget(&self.path);
+        // B-28: handle kunci tingkat OS harus ditutup LEBIH DULU. Di Windows
+        // berkas yang masih terbuka tidak bisa dihapus, jadi urutan yang lama
+        // meninggalkan berkas kunci sesudah aplikasi ditutup dan aplikasi
+        // berikutnya melihat "already running" selamanya.
+        self._handle = None;
         if read_pid(&self.path) == Some(self.pid) {
             let _ = std::fs::remove_file(&self.path);
         }
