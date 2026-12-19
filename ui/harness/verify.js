@@ -348,6 +348,26 @@ const openPath = async (doc, labels) => {
   ok("sync: konfigurasi tidak berubah tidak mengaku restart",
     unchanged.text === "3 vhost files written, hosts unchanged. No site configuration changed, so Apache was left running.",
     unchanged.text);
+
+  // B-30: pekerjaan berat berjalan di tugas latar. Selama menunggu, banner
+  // menyebut apa yang sedang dikerjakan, lalu hilang lagi sesudah selesai.
+  const kerjaFrame = await frame("norun=1&servicelambat=1500");
+  const kerjaDoc = kerjaFrame.contentWindow.document;
+  const apacheToggle = [...kerjaDoc.querySelectorAll("#service-list .toggle")]
+    .find((b) => b.getAttribute("aria-label") === "Apache service");
+  if (apacheToggle) apacheToggle.click();
+  await wait(400);
+  const kerjaBanner = kerjaDoc.getElementById("banner");
+  const kerjaTeks = kerjaBanner.textContent;
+  const kerjaTersembunyiSaatKerja = kerjaBanner.hidden;
+  await wait(1900);
+  const sesudahKerja = kerjaDoc.getElementById("banner");
+  ok("layanan: selama menyalakan, banner menyebut pekerjaannya lalu hilang sesudah selesai",
+    !!apacheToggle && kerjaTeks === "Working... starting Apache" && kerjaTersembunyiSaatKerja === false &&
+      sesudahKerja.hidden === true,
+    (apacheToggle ? "tombol ada" : "tombol tidak ada") + " / " + kerjaTeks + " / sesudah: " +
+      (sesudahKerja.hidden ? "tersembunyi" : sesudahKerja.textContent.slice(0, 60)));
+  kerjaFrame.remove();
   const notRunning = await syncBanner("sync=notrunning");
   ok("sync: web server berhenti disebut apa adanya",
     notRunning.text === "3 vhost files written, hosts unchanged. Apache is not running, so the change applies the next time it starts.",

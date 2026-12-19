@@ -315,6 +315,21 @@ function banner(
   syncBannerSpace();
 }
 
+/// B-30: pekerjaan berat (menyalakan layanan, memasang komponen) berjalan di
+/// tugas latar. Selama menunggu, banner menyebut apa yang sedang dikerjakan,
+/// jadi jendela tidak terlihat membeku. Banner itu dibersihkan lagi sesudah
+/// selesai, kecuali ada kabar lain yang menggantikannya.
+function kabarKerja(teks: string): string {
+  banner(teks, "info");
+  return teks;
+}
+
+function selesaiKerja(teks: string): void {
+  if (el("banner-text").textContent === teks) {
+    clearBanner();
+  }
+}
+
 function clearBanner(): void {
   const node = el<HTMLDivElement>("banner");
   node.hidden = true;
@@ -756,6 +771,9 @@ function renderServices(services: ServiceStatus[]): void {
     toggle.addEventListener("click", async () => {
       toggle.disabled = true;
       const starting = !service.running;
+      const kerja = kabarKerja(
+        starting ? `Working... starting ${service.display}` : `Working... stopping ${service.display}`,
+      );
       try {
         if (service.running) {
           await call("stop_service", { id: service.id });
@@ -780,6 +798,7 @@ function renderServices(services: ServiceStatus[]): void {
         }
       } finally {
         toggle.disabled = false;
+        selesaiKerja(kerja);
       }
       await refresh();
     });
@@ -4321,8 +4340,10 @@ function serviceMenu(serviceId: string): MenuNode[] {
 // memanggil perintah lalu refresh, sehingga layanan yang gagal berhenti tidak
 // pernah diberitahukan kepada pengguna.
 async function jalankanSemuaLayanan(berhenti: boolean): Promise<void> {
+  const kerja = kabarKerja(berhenti ? "Working... stopping all services" : "Working... starting all services");
   try {
     const report = await call<ActionReport>(berhenti ? "stop_all" : "start_all");
+    selesaiKerja(kerja);
     banner(
       reportText(report, berhenti ? "stopped" : "started") ||
         (berhenti ? "All services stopped" : "All services were asked to start"),
@@ -4331,6 +4352,7 @@ async function jalankanSemuaLayanan(berhenti: boolean): Promise<void> {
   } catch {
     // call() sudah menampilkan galatnya di banner.
   }
+  selesaiKerja(kerja);
   await refresh();
 }
 
@@ -4997,8 +5019,10 @@ function profileReportText(name: string, report: ActionReport): { text: string; 
 }
 
 async function startProfile(name: string): Promise<void> {
+  const kerja = kabarKerja(`Working... starting ${name}`);
   try {
     const report = await call<ActionReport>("start_profile", { name });
+    selesaiKerja(kerja);
     const { text, kind } = profileReportText(name, report);
     banner(text, kind, report.notes.join(" | "));
   } catch {
