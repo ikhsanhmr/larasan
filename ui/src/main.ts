@@ -6093,6 +6093,39 @@ const ACTION_BUTTONS = [
   "btn-update",
 ];
 
+/// Tombol dan kolom yang hanya berguna kalau data sudah terbaca.
+///
+/// Saat kartu galat tampil, ketiganya pasti gagal: pencarian menyaring daftar
+/// yang tidak ada, Sync menyegarkan data yang gagal dibaca, dan New site butuh
+/// data folder yang sedang tidak terbaca. Tombol yang pasti gagal lebih buruk
+/// daripada tombol yang tidak ada.
+const DATA_ACTIONS = ["btn-sync", "btn-new-site"];
+const DATA_SEARCH = "site-search";
+const ALASAN_TANPA_DATA = "Larasan has no data loaded yet";
+
+function setDataActionsEnabled(enabled: boolean): void {
+  for (const id of DATA_ACTIONS) {
+    const node = document.getElementById(id);
+    if (node instanceof HTMLButtonElement) {
+      node.disabled = !enabled;
+      if (enabled) {
+        node.removeAttribute("title");
+      } else {
+        node.title = ALASAN_TANPA_DATA;
+      }
+    }
+  }
+  const cari = document.getElementById(DATA_SEARCH);
+  if (cari instanceof HTMLInputElement) {
+    cari.disabled = !enabled;
+    if (enabled) {
+      cari.removeAttribute("title");
+    } else {
+      cari.title = ALASAN_TANPA_DATA;
+    }
+  }
+}
+
 function setActionsEnabled(enabled: boolean): void {
   for (const id of ACTION_BUTTONS) {
     const node = document.getElementById(id);
@@ -6142,6 +6175,13 @@ function renderFatalError(
   box.innerHTML = "";
   box.classList.remove("hidden");
 
+  // Seluruh isi dashboard yang butuh data disembunyikan lewat kelas ini: kepala
+  // Services dengan Stop all, kepala tabel situs, dan tombol yang pasti gagal
+  // selama data belum terbaca.
+  el("dashboard").classList.add("dashboard--fatal");
+  const ringkasan = el("page-summary");
+  ringkasan.textContent = "";
+  setDataActionsEnabled(false);
   const title = document.createElement("h2");
   title.textContent = "Larasan could not read its data folder";
   const text = document.createElement("p");
@@ -6278,6 +6318,8 @@ function renderSnapshot(next: Snapshot): void {
   jalurFatal = "buka";
   karantinaFatal = null;
   el("dashboard-error").classList.add("hidden");
+  el("dashboard").classList.remove("dashboard--fatal");
+  setDataActionsEnabled(true);
   setActionsEnabled(true);
   applyTheme(next.settings.theme);
 

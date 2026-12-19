@@ -49,6 +49,11 @@
           </div>
         </div>
 
+        <!-- Kartu galat adalah saudara blok layanan, bukan isinya: saat data
+             tidak terbaca, ia menggantikan seluruh isi dashboard, bukan muncul
+             di bawah kepala "Services" yang menawarkan Stop all. -->
+        <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
+
         <section class="services-block">
           <div class="section-head">
             <h2>Services</h2>
@@ -58,7 +63,6 @@
             </span>
           </div>
           <div class="services" id="service-list"></div>
-          <div id="dashboard-error" class="dash-error hidden" role="alert"></div>
         </section>
         <section class="sites-block">
           <div id="site-head" class="site-head" aria-hidden="true">

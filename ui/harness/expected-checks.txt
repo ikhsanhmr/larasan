@@ -228,6 +228,12 @@ layar galat: izin pemulihan ditanyakan ke backend, bukan ditebak dari teks galat
 layar galat: tombol pemulihan memanggil start_with_defaults
 layar galat: backend yang menolak pemulihan tidak menampilkan tombolnya
 layar galat: galat izin tidak menawarkan pengaturan bawaan
+layar galat: kepala Services dan Stop all tidak tampil
+layar galat: kepala tabel situs tidak tampil
+layar galat: Search, Sync, dan New site tidak bisa dipakai
+layar galat: kartu galat selebar 720 px, bukan 560
+layar galat: kartu muat di 860x560 dan tombolnya terlihat tanpa menggulir
+keadaan normal: blok layanan tampil dan Search, Sync, New site aktif
 layar galat: sebab galat izin tetap terbaca di Details
 layar galat: perintah yang tidak ada di build lama tidak menampilkan tombol atau galat
 layar galat: Try again yang gagal lagi menampilkan alasannya

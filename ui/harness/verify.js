@@ -3062,6 +3062,67 @@ const openPath = async (doc, labels) => {
     ndButtons.join(","));
   noDefaultsFrame.remove();
 
+  // F4: kartu galat menggantikan isi dashboard, bukan muncul di dalamnya.
+  // Kepala "Services" dengan Stop all dan kepala tabel situs tanpa baris membuat
+  // layar terbaca "tidak ada situs", padahal situsnya tidak terbaca.
+  {
+    const f4Frame = await frame("fail=1");
+    const f4Doc = f4Frame.contentWindow.document;
+    const takTampak = (node) => !node || node.getClientRects().length === 0;
+    ok("layar galat: kepala Services dan Stop all tidak tampil",
+      takTampak(f4Doc.querySelector(".services-block")) && takTampak(f4Doc.getElementById("btn-toggle")),
+      "blok layanan tampak: " + !takTampak(f4Doc.querySelector(".services-block")));
+    ok("layar galat: kepala tabel situs tidak tampil",
+      takTampak(f4Doc.getElementById("site-head")), "site-head tampak: " + !takTampak(f4Doc.getElementById("site-head")));
+    const f4Sync = f4Doc.getElementById("btn-sync");
+    const f4Baru = f4Doc.getElementById("btn-new-site");
+    const f4Cari = f4Doc.getElementById("site-search");
+    ok("layar galat: Search, Sync, dan New site tidak bisa dipakai",
+      !!f4Sync && !!f4Baru && !!f4Cari && f4Sync.disabled && f4Baru.disabled && f4Cari.disabled &&
+        f4Sync.title === "Larasan has no data loaded yet" && f4Cari.title === "Larasan has no data loaded yet",
+      "sync " + (f4Sync ? f4Sync.disabled : "?") + ", baru " + (f4Baru ? f4Baru.disabled : "?") +
+        ", cari " + (f4Cari ? f4Cari.disabled : "?") + ", judul " + (f4Sync ? f4Sync.title : "?"));
+    const lebarKartu = Math.round(f4Doc.getElementById("dashboard-error").getBoundingClientRect().width);
+    ok("layar galat: kartu galat selebar 720 px, bukan 560",
+      lebarKartu > 560 && lebarKartu <= 720, "lebar " + lebarKartu);
+    f4Frame.remove();
+  }
+
+  // F4 di jendela minimum 860x560: kartu harus muat dan tombolnya terlihat
+  // tanpa menggulir, karena inilah layar pertama yang dilihat pengguna.
+  {
+    const f = document.createElement("iframe");
+    f.width = 860 + 4;
+    f.height = 560;
+    f.src = location.pathname + "?fail=1";
+    document.body.appendChild(f);
+    await new Promise((resolve) => { f.onload = resolve; });
+    await wait(900);
+    const d = f.contentWindow.document;
+    const tinggi = f.contentWindow.innerHeight;
+    const kartu = d.getElementById("dashboard-error").getBoundingClientRect();
+    const tombol = [...d.querySelectorAll("#dashboard-error .dash-error-actions button")];
+    const semuaTerlihat = tombol.length >= 2 && tombol.every((b) => {
+      const k = b.getBoundingClientRect();
+      return k.bottom <= tinggi + 0.5 && k.top >= 0 && k.width > 0;
+    });
+    ok("layar galat: kartu muat di 860x560 dan tombolnya terlihat tanpa menggulir",
+      semuaTerlihat && kartu.bottom <= tinggi + 0.5,
+      "tinggi " + tinggi + ", kartu bawah " + Math.round(kartu.bottom) + ", tombol " + tombol.length);
+    f.remove();
+  }
+
+  // Keadaan normal tidak boleh tersentuh: kelas fatal hanya dipasang saat kartu
+  // galat tampil, dan ketiga tombol data kembali aktif.
+  ok("keadaan normal: blok layanan tampil dan Search, Sync, New site aktif",
+    !document.getElementById("dashboard").classList.contains("dashboard--fatal") &&
+      document.querySelector(".services-block").getClientRects().length > 0 &&
+      !document.getElementById("btn-sync").disabled &&
+      !document.getElementById("btn-new-site").disabled &&
+      !document.getElementById("site-search").disabled &&
+      document.getElementById("btn-sync").title === "",
+    "kelas fatal: " + document.getElementById("dashboard").className);
+
   // L4 jalur 1: aplikasi dibuka dan pembacaan gagal. Belum ada yang ditulis,
   // jadi kalimatnya harus mengatakan itu, dan tidak boleh ada kata yang
   // mendorong pengguna menghapus berkasnya.

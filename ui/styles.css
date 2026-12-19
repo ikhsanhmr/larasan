@@ -672,7 +672,10 @@ body.tanpa-situs .sites-block { display: none; }
 /* ---------- keadaan galat dashboard ---------- */
 .dash-error {
   grid-column: 1 / -1;
-  max-width: 560px;
+  /* 720 px: sekitar 95 karakter per baris pada 12,5 px, jadi kalimat jalur A
+     muat dua baris. Selebar kolom (1180 px) memberi 150 karakter per baris,
+     terlalu panjang untuk dibaca. */
+  max-width: 720px;
   margin: 8px 0 0;
   padding: 14px 16px;
   background: var(--panel-bg);
@@ -682,6 +685,15 @@ body.tanpa-situs .sites-block { display: none; }
   border-radius: 6px;
   box-shadow: var(--shadow);
 }
+/* Saat kartu galat tampil, isi dashboard yang butuh data disembunyikan
+   seluruhnya, bukan dikosongkan: kepala "Services" dengan Stop all dan kepala
+   tabel SITE/ADDRESS/... tanpa baris membuat layar terbaca "tidak ada situs",
+   padahal situsnya tidak terbaca. */
+.dashboard--fatal .services-block,
+.dashboard--fatal .sites-block {
+  display: none;
+}
+
 .dash-error h2 { margin: 0 0 6px; font-size: 14px; }
 .dash-error p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
 .dash-error .dash-error-actions { display: flex; gap: 10px; flex-wrap: wrap; }
