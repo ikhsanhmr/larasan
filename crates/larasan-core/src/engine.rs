@@ -11666,9 +11666,25 @@ mod tests {
     #[test]
     fn pembanding_nama_program_menerima_kedua_bentuk_nama() {
         use std::path::Path;
-        assert!(nama_berkas_sama(Path::new("/x/bin/mysqldump"), "mysqldump"));
-        assert!(nama_berkas_sama(Path::new("/x/bin/mysql"), "mysql"));
-        assert!(!nama_berkas_sama(Path::new("/x/bin/mysqldump"), "mysql"));
+        // Bentuk tanpa ekstensi (Linux), dengan ekstensi disebut eksplisit:
+        // memakai nama_berkas_sama di sini akan menghitung ekstensi dari
+        // platform yang menjalankan uji, dan di Windows nama tanpa .exe tidak
+        // pernah cocok.
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysqldump"),
+            "mysqldump",
+            ""
+        ));
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysql"),
+            "mysql",
+            ""
+        ));
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysqldump"),
+            "mysql",
+            ""
+        ));
         // Bentuk Windows, diuji di sistem mana pun lewat ekstensi eksplisit.
         assert!(nama_berkas_sama_dengan_ekstensi(
             Path::new("C:/x/bin/mysqldump.exe"),
@@ -11682,6 +11698,14 @@ mod tests {
         ));
         assert!(!nama_berkas_sama_dengan_ekstensi(
             Path::new("C:/x/bin/mysql.exe"),
+            "mysqldump",
+            ".exe"
+        ));
+        // Kenapa bentuk eksplisit dipakai di atas: nama tanpa ekstensi tidak
+        // cocok dengan harapan yang ber-ekstensi. Inilah yang membuat uji ini
+        // merah di Windows waktu memakai nama_berkas_sama.
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("/x/bin/mysqldump"),
             "mysqldump",
             ".exe"
         ));
