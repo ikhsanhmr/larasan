@@ -31,7 +31,10 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     // nama, dan laporkan galat atas nama berkas sementara yang benar-benar
     // bentrok, bukan nama tujuan.
     let mut berkas = None;
-    let mut last_error = None;
+    // Galat mentah disimpan, bukan Error yang sudah membawa nama berkas
+    // sementara: pesan akhir harus menyebut berkas TUJUAN, karena itulah yang
+    // ingin ditulis pengguna.
+    let mut last_error: Option<std::io::Error> = None;
     for _ in 0..3 {
         let urut = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let mut nama = name.clone();
@@ -52,21 +55,25 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
                 // Sisa berkas sementara milik kita sendiri: buang lalu coba
                 // nama berikutnya.
                 let _ = std::fs::remove_file(&calon);
-                last_error = Some(Error::io(&calon, err));
+                last_error = Some(err);
             }
             Err(err) => {
-                last_error = Some(Error::io(&calon, err));
+                last_error = Some(err);
                 break;
             }
         }
     }
     let Some((file, temp)) = berkas else {
-        return Err(last_error.unwrap_or_else(|| {
-            Error::config(format!(
-                "could not create a temporary file next to {}",
-                path.display()
-            ))
-        }));
+        // Pesan menyebut berkas tujuan dan sebabnya. Nama berkas sementara
+        // tidak berarti apa pun bagi pengguna, dan dulu itulah yang muncul di
+        // layar.
+        let sebab = last_error
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| "no temporary file could be created".to_string());
+        return Err(Error::msg(format!(
+            "could not write {}: a temporary file could not be created in the same folder ({sebab})",
+            path.display()
+        )));
     };
 
     let hasil = (|| -> Result<()> {
@@ -2025,5 +2032,37 @@ mod tests {
         // Variabel yang tidak dikenal dibiarkan apa adanya, bukan dihapus.
         assert_eq!(perluas_env("%TIDAKADA_VAR%\\x"), "%TIDAKADA_VAR%\\x");
         let _ = dir;
+    }
+
+    /// Butir 5: kalau berkas sementara tidak bisa dibuat, pesannya harus
+    /// menyebut berkas TUJUAN dan sebabnya, bukan nama berkas sementara.
+    #[cfg(unix)]
+    #[test]
+    fn galat_tulis_atomik_menyebut_berkas_tujuan_bukan_berkas_sementara() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("terkunci");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let tujuan = folder.join("state.json");
+        // Folder dibuat hanya-baca, jadi create_new di dalamnya ditolak.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+
+        let pesan = write_atomic(&tujuan, b"{}")
+            .expect_err("menulis di folder hanya-baca harus gagal")
+            .to_string();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        assert!(
+            pesan.contains("state.json"),
+            "pesan harus menyebut berkas tujuan: {pesan}"
+        );
+        assert!(
+            !pesan.contains(".larasan-"),
+            "nama berkas sementara tidak boleh muncul di pesan: {pesan}"
+        );
+        assert!(
+            pesan.to_lowercase().contains("permission") || pesan.to_lowercase().contains("denied"),
+            "pesan harus menyebut sebabnya: {pesan}"
+        );
     }
 }
