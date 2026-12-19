@@ -293,6 +293,59 @@ fn boleh_disalin_tautan(tautan: &Path, sasaran: &Path, tujuan: &Path) -> bool {
     !(sasaran.starts_with(tujuan) || tujuan.starts_with(sasaran) || tautan.starts_with(sasaran))
 }
 
+/// Apakah folder ini berisi tautan yang menunjuk ke dalam folder tujuan, ke
+/// folder induk tujuan, atau ke dirinya sendiri.
+///
+/// Dipakai untuk memilih jalur gabung, bukan jalur pindah: memindahkan folder
+/// seperti itu apa adanya membawa tautannya ke folder situs, dan dengan
+/// `Options FollowSymLinks` situs bisa menyajikan berkas situs lain lewat
+/// `/tautan/<situs-lain>/`. Tautan rusak biasa (sasarannya sudah tidak ada)
+/// tidak dihitung: memindahkannya tidak berbahaya.
+fn ada_tautan_berbahaya(folder: &Path, tujuan: &Path) -> bool {
+    fn jalan(folder: &Path, tujuan: &Path, kedalaman: u32) -> bool {
+        if kedalaman > 32 {
+            return false;
+        }
+        let Ok(isi) = std::fs::read_dir(folder) else {
+            return false;
+        };
+        for item in isi.flatten() {
+            let path = item.path();
+            if adalah_tautan(&path) {
+                match std::fs::canonicalize(&path) {
+                    Ok(sasaran) => {
+                        if !boleh_disalin_tautan(&path, &sasaran, tujuan) {
+                            return true;
+                        }
+                    }
+                    // Sasarannya tidak bisa diikuti. Kalau tautannya menunjuk
+                    // ke dirinya sendiri, itu berbahaya; kalau sasarannya
+                    // hilang, itu tautan rusak biasa.
+                    Err(_) => {
+                        if let Ok(mentah) = std::fs::read_link(&path) {
+                            let mut dasar = mentah;
+                            if dasar.is_relative() {
+                                if let Some(induk) = path.parent() {
+                                    dasar = induk.join(dasar);
+                                }
+                            }
+                            if dasar == path {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if path.is_dir() && jalan(&path, tujuan, kedalaman + 1) {
+                return true;
+            }
+        }
+        false
+    }
+    jalan(folder, tujuan, 0)
+}
+
 /// Menggabungkan isi folder lama ke folder tujuan yang sudah berisi, per berkas,
 /// tanpa menimpa apa pun. Nama yang sudah ada di tujuan dilaporkan dan berkas
 /// lamanya dibiarkan di tempatnya, supaya tidak ada berkas pengguna yang hilang
@@ -1075,6 +1128,10 @@ impl Layout {
             // digabung per berkas tanpa menimpa, dan nama yang bertabrakan
             // dilaporkan. Dulu keadaan ini permanen: proyek tidak akan pernah
             // pindah dan hilang saat Larasan dicopot.
+            // B-18: folder yang berisi tautan ke dalam atau ke atas tujuan
+            // tidak boleh dipindah utuh. Jalur gabung menyalin isinya dan
+            // melewati tautan itu, lalu melaporkannya.
+            let tujuan_terisi = tujuan_terisi || ada_tautan_berbahaya(&lama, &baru);
             if tujuan_terisi {
                 {
                     let mut hasil = HasilGabung::default();
