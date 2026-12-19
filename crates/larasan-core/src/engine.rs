@@ -4890,6 +4890,77 @@ mod tests {
         );
     }
 
+    /// Fetcher yang selalu gagal dan menghitung panggilannya, untuk membuktikan
+    /// pemulihan cadangan tidak butuh jaringan.
+    #[derive(Default)]
+    struct FetcherGagal {
+        dipanggil: std::cell::Cell<usize>,
+    }
+
+    impl crate::download::Fetcher for FetcherGagal {
+        fn fetch(&self, url: &str, dest: &std::path::Path) -> crate::error::Result<()> {
+            self.dipanggil.set(self.dipanggil.get() + 1);
+            Err(crate::error::Error::io(
+                dest,
+                std::io::Error::other(format!("offline: {url}")),
+            ))
+        }
+        fn fetch_text(&self, url: &str) -> crate::error::Result<String> {
+            self.dipanggil.set(self.dipanggil.get() + 1);
+            Err(crate::error::Error::msg(format!("offline: {url}")))
+        }
+    }
+
+    /// Pengguna yang offline: cadangan sisa penukaran dipulihkan tanpa satu pun
+    /// permintaan jaringan, dan Apache kembali sehat tanpa mengunduh apa pun.
+    #[test]
+    fn cadangan_dipulihkan_tanpa_jaringan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi_nama = "2.4.72-261209";
+        let versi = engine.layout().component_version_dir("apache", versi_nama);
+        let induk = versi.parent().expect("induk").to_path_buf();
+        let cadangan = induk.join(format!(".lama-apache-{versi_nama}"));
+        std::fs::create_dir_all(cadangan.join("bin")).expect("bin");
+        std::fs::create_dir_all(cadangan.join("conf")).expect("conf");
+        std::fs::create_dir_all(cadangan.join("modules")).expect("modules");
+        std::fs::write(cadangan.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            cadangan.join("conf").join("httpd.conf"),
+            conf_apache_lengkap(),
+        )
+        .expect("conf");
+        for (_, berkas) in MODUL_WAJIB {
+            std::fs::write(cadangan.join("modules").join(berkas), "stub").expect("so");
+        }
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec![versi_nama.to_string()];
+            component.active = Some(versi_nama.to_string());
+        }
+        let fetcher = FetcherGagal::default();
+        let catatan = engine
+            .siapkan_apache(&fetcher)
+            .expect("pemulihan lokal tidak boleh menuntut jaringan");
+        assert_eq!(
+            fetcher.dipanggil.get(),
+            0,
+            "tidak boleh ada satu pun permintaan jaringan"
+        );
+        let catatan = catatan.expect("harus ada catatan pemulihan");
+        assert!(
+            catatan.contains("restored from the backup"),
+            "catatan harus menyebut pemulihan cadangan, isinya: {catatan}"
+        );
+        assert!(versi.join("bin").join("httpd.exe").is_file());
+        assert!(!cadangan.exists(), "cadangan tidak boleh tertinggal");
+        assert!(matches!(engine.periksa_apache(), ApacheSiap::Siap));
+    }
+
     /// Include ke berkas di luar folder aplikasi ditolak dan dilaporkan, bukan
     /// ditulis ulang (dan bukan diganti ACL-nya).
     #[test]
