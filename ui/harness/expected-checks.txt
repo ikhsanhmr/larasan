@@ -242,6 +242,8 @@ Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas
 Sites: ikon situs yang dijeda terlihat mati di ketiga tema
 kontrol mati tidak memakai kursor tangan
 Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
+Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim
+Profiles: Switch now mengirim start_profile sekali
 Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya
 Database: sebelum backup, database dan tujuannya disebut
 Database: hasil backup menyebut nama berkas dan ukurannya

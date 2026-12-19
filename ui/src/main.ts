@@ -149,7 +149,15 @@ type DatabaseAccess = {
   ready: boolean;
 };
 
-type ActionReport = { started: string[]; failed: string[]; skipped: string[]; notes: string[] };
+type ActionReport = {
+  started: string[];
+  failed: string[];
+  skipped: string[];
+  // Service yang dihentikan karena tidak ada di profil yang dinyalakan.
+  // Backend lama belum mengirimnya; field yang tidak ada dianggap kosong.
+  stopped?: string[];
+  notes: string[];
+};
 
 // Hasil perintah clean_postgres_remnants: apa yang dihapus, berapa banyak, dan
 // catatan apa pun yang membuat sebagian pembersihan tidak dikerjakan.
@@ -5435,6 +5443,9 @@ function activeProfile(list: Profile[]): Profile | null {
 
 function profileReportText(name: string, report: ActionReport): { text: string; kind: BannerKind } {
   const parts: string[] = [];
+  if (report.stopped && report.stopped.length) {
+    parts.push(`stopped ${report.stopped.join(", ")}`);
+  }
   if (report.started.length) {
     parts.push(`started ${report.started.join(", ")}`);
   }
@@ -5545,17 +5556,44 @@ function openProfiles(): void {
       state.textContent = bits.join(" · ");
       const actions = document.createElement("span");
       actions.className = "setup-actions";
-      const start = actionButton("Start", () => {
+      // Berpindah, bukan menumpuk: service yang menyala dan tidak ada di
+      // profil ini akan dihentikan backend. Daftarnya ditampilkan lebih dulu,
+      // sekali, supaya pengguna tahu apa yang berhenti sebelum menekan tombol.
+      const menyalaSekarang = (snapshot?.services ?? [])
+        .filter((service) => service.running)
+        .map((service) => service.id);
+      const akanBerhenti = menyalaSekarang.filter((id) => !profile.services.includes(id));
+      const akanMenyala = profile.services.filter((id) => !menyalaSekarang.includes(id));
+      const konfirmasi = document.createElement("div");
+      konfirmasi.className = "profile-switch-confirm hidden";
+      konfirmasi.setAttribute("role", "note");
+      const ringkas = document.createElement("p");
+      ringkas.className = "panel-note";
+      ringkas.textContent =
+        `Switch to ${profile.name}: ` +
+        `stops ${akanBerhenti.length ? akanBerhenti.join(", ") : "nothing"}; ` +
+        `starts ${akanMenyala.length ? akanMenyala.join(", ") : "nothing"}.`;
+      const lanjut = actionButton("Switch now", () => {
+        lanjut.disabled = true;
+        batal.disabled = true;
+        void startProfile(profile.name);
+      });
+      const batal = actionButton("Cancel", () => {
+        konfirmasi.classList.add("hidden");
+        start.disabled = false;
+      });
+      konfirmasi.append(ringkas, lanjut, batal);
+
+      const start = actionButton("Switch to this profile", () => {
         start.disabled = true;
-        void startProfile(profile.name).finally(() => {
-          start.disabled = false;
-        });
+        konfirmasi.classList.remove("hidden");
       });
       if (takDidukung.length > 0) {
         start.disabled = true;
         start.title = `Larasan cannot start ${takDidukung.join(", ")}, so this profile cannot run`;
       }
       actions.appendChild(start);
+      row.appendChild(konfirmasi);
       // Profil yang layanannya menyala mendapat tombol Stop di baris yang
       // sama; cara profil dinyalakan tidak berubah.
       if (profileRunning(profile)) {

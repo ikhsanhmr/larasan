@@ -3360,7 +3360,7 @@ const openPath = async (doc, labels) => {
   const nodeRow = [...profDoc.querySelectorAll("#panel-body .setup-row")]
     .find((row) => row.querySelector(".setup-name")?.textContent === "Node");
   const nodeStart = nodeRow ? [...nodeRow.querySelectorAll(".link-btn")]
-    .find((node) => node.textContent === "Start") : null;
+    .find((node) => node.textContent === "Switch to this profile") : null;
   ok("Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati",
     !!nodeRow &&
       nodeRow.querySelector(".setup-state").textContent.includes("not supported: node") &&
@@ -3370,6 +3370,37 @@ const openPath = async (doc, labels) => {
       ? nodeRow.querySelector(".setup-state").textContent.slice(0, 120) +
         " / Start mati: " + (nodeStart ? nodeStart.disabled : "tidak ada tombol")
       : "baris Node tidak ada");
+  // Berpindah profil: tombolnya bernama Switch, dan daftar apa yang berhenti
+  // serta apa yang menyala muncul sebelum apa pun dikirim ke backend.
+  const klasikRow = [...profDoc.querySelectorAll("#panel-body .setup-row")]
+    .find((row) => row.querySelector(".setup-name")?.textContent === "Web klasik");
+  const klasikSwitch = klasikRow ? [...klasikRow.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Switch to this profile") : null;
+  const sebelumKlik = profDoc.querySelectorAll("#panel-body .profile-switch-confirm:not(.hidden)").length;
+  const panggilanSebelum = window.__CALLS__.filter((call) => call.cmd === "start_profile").length;
+  if (klasikSwitch) {
+    klasikSwitch.click();
+    await wait(200);
+  }
+  const konfirmasi = klasikRow ? klasikRow.querySelector(".profile-switch-confirm") : null;
+  const teksKonfirmasi = konfirmasi ? konfirmasi.textContent ?? "" : "";
+  ok("Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim",
+    !!klasikSwitch && sebelumKlik === 0 && !!konfirmasi &&
+      !konfirmasi.classList.contains("hidden") &&
+      teksKonfirmasi.includes("Switch to Web klasik") &&
+      teksKonfirmasi.includes("stops") && teksKonfirmasi.includes("starts") &&
+      window.__CALLS__.filter((call) => call.cmd === "start_profile").length === panggilanSebelum,
+    teksKonfirmasi.slice(0, 140) || "tidak ada konfirmasi");
+  const switchNow = konfirmasi ? [...konfirmasi.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Switch now") : null;
+  if (switchNow) {
+    switchNow.click();
+    await wait(400);
+  }
+  const switchCall = window.__CALLS__.filter((call) => call.cmd === "start_profile").pop();
+  ok("Profiles: Switch now mengirim start_profile sekali",
+    !!switchNow && !!switchCall && switchCall.args.name === "Web klasik",
+    switchCall ? switchCall.args.name : "tidak ada panggilan");
   ok("Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya",
     pfNotes.includes("Node.js and Python profiles are not provided") &&
       pfNotes.includes("Larasan cannot start Node.js or Python services") &&

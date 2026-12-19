@@ -508,7 +508,13 @@
       if (cmd === "start_profile") {
         if (PROFILEFAIL) return { started: [], failed: ["node: the service is not installed"], skipped: [], notes: ["ngrok is not installed"] };
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
-        return { started: profile.services, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
+        // Berpindah: service yang menyala dan tidak ada di profil ini
+        // dilaporkan berhenti, sama seperti backend.
+        const menyala = (SNAPSHOT.services || [])
+          .filter((service) => service.running || (MYSQL && service.id === "mysql"))
+          .map((service) => service.id);
+        const stopped = menyala.filter((id) => !profile.services.includes(id));
+        return { started: profile.services, stopped, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
       }
       if (cmd === "start_service") {
         // servicelambat=<ms>: menyalakan layanan ditahan selama itu, seperti
