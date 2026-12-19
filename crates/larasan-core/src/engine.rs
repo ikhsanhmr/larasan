@@ -2071,30 +2071,12 @@ impl Larasan {
             }
         }
 
-        // B-19: situs yang meminta HTTPS tetapi sertifikatnya sudah tidak ada
-        // turun ke HTTP biasa (lihat apache_vhost/nginx_server), dan keadaannya
-        // disebut di catatan supaya pengguna tahu kenapa HTTPS-nya hilang.
-        for site in &sites {
-            if !site.tls {
-                continue;
-            }
-            let hostname = site.hostname(&self.state.settings.tld);
-            if !crate::ssl::has_cert(&self.layout, &site.name) {
-                catatan_phpmyadmin.push(format!(
-                    "the certificate for {hostname} is gone, so the site is served over http until you create a new certificate"
-                ));
-                continue;
-            }
-            // Sertifikat kedaluwarsa tidak dipakai untuk HTTPS, dan pengguna
-            // diberi tahu tanggalnya serta dua jalan keluar.
-            if crate::ssl::cert_kedaluwarsa(&self.layout, &site.name) {
-                let tanggal = crate::ssl::cert_expiry_date(&self.layout, &site.name)
-                    .unwrap_or_else(|| "an unknown date".to_string());
-                catatan_phpmyadmin.push(format!(
-                    "the certificate for {hostname} expired on {tanggal}, so the site is served over http until you renew it. Create a new certificate for this site, or turn HTTPS off for it in the site panel"
-                ));
-            }
-        }
+        // Situs yang sertifikatnya hilang atau kedaluwarsa sudah turun ke HTTP
+        // sebelum titik ini (site.tls dihitung dari cert_aktif), jadi loop yang
+        // memeriksa "site.tls tetapi sertifikat hilang/kedaluwarsa" tidak
+        // pernah berisi satu situs pun. Pesan untuk pengguna datang dari
+        // `tls_masalah_situs` di setiap baris situs, dan itu satu-satunya
+        // sumbernya sekarang.
         let (written, vhosts_changed, cadangan_vhost) =
             vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
         // Suntingan pengguna pada vhost buatan Larasan disalin lebih dulu, dan
