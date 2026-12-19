@@ -4210,13 +4210,23 @@ impl Larasan {
         if self.layout.www() == lama {
             return None;
         }
+        // P1-2: hanya berkas atau folder yang benar-benar berisi yang dihitung.
+        // Folder kosong sisa penggabungan tidak boleh memicu layar kegagalan.
         let berisi = std::fs::read_dir(&lama)
-            .map(|isi| isi.flatten().next().is_some())
+            .map(|isi| {
+                isi.flatten()
+                    .any(|item| !crate::paths::folder_kosong(&item.path()))
+            })
             .unwrap_or(false);
         if !berisi {
             return None;
         }
-        if lama.join("dipakai-sementara").is_file() {
+        // Jalan keluar "Keep using the old folder for now" menulis penanda di
+        // folder DATA lama, sedangkan layar ini soal folder SITUS. Keduanya
+        // diperiksa supaya pilihan pengguna benar-benar mematikan layarnya.
+        if lama.join("dipakai-sementara").is_file()
+            || self.layout.data().join("dipakai-sementara").is_file()
+        {
             return None;
         }
         let sebab = catatan
@@ -9685,8 +9695,11 @@ mod tes_migrasi_layar {
         // Situs masih di folder pemasangan, sedangkan folder tujuan sudah berisi
         // berkas lain sehingga migrasi menolak memindahkannya.
         std::fs::create_dir_all(root.join("www/toko")).expect("www lama");
-        std::fs::write(root.join("www/toko/index.php"), "<?php").expect("index");
-        std::fs::create_dir_all(&projects).expect("tujuan");
+        std::fs::write(root.join("www/toko/index.php"), "lama").expect("index");
+        std::fs::create_dir_all(projects.join("toko")).expect("tujuan");
+        // Berkas dengan nama sama sudah ada di tujuan: penggabungan tidak
+        // menimpa, jadi berkas lama tetap tertinggal dan layar harus muncul.
+        std::fs::write(projects.join("toko/index.php"), "baru").expect("index baru");
         std::fs::write(projects.join("milik-pengguna.txt"), "jangan disentuh").expect("isi");
 
         crate::testutil::loloskan_penjaga();

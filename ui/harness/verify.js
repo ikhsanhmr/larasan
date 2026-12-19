@@ -1217,8 +1217,11 @@ const openPath = async (doc, labels) => {
     const w = f.contentWindow;
     const d = w.document;
     const kartu = d.getElementById("dashboard-error");
+    const kotakKartu = kartu.getBoundingClientRect();
     const terlihat = !kartu.classList.contains("hidden") &&
-      kartu.textContent.includes("Larasan is already running");
+      kartu.textContent.includes("Larasan is already running") &&
+      kotakKartu.width > 0 && kotakKartu.height > 0 &&
+      w.getComputedStyle(kartu).display !== "none";
     const kepala = d.getElementById("site-head");
     // Kepala tabel disembunyikan lewat kelas atau CSS body.konflik-instance.
     const kepalaTersembunyi = kepala.classList.contains("hidden") ||
@@ -1227,6 +1230,7 @@ const openPath = async (doc, labels) => {
     ok("kartu salinan lain berjalan tampil saat jendela dibuka tanpa tindakan pengguna",
       terlihat && kepalaTersembunyi && panggilan === 1,
       "kartu " + (terlihat ? "tampil" : "TIDAK") +
+        " (" + Math.round(kotakKartu.width) + "x" + Math.round(kotakKartu.height) + ")" +
         ", kepala tabel " + (kepalaTersembunyi ? "tersembunyi" : "TERLIHAT") +
         ", instance_conflict " + panggilan + " kali" +
         ", body '" + d.body.className + "'" +
