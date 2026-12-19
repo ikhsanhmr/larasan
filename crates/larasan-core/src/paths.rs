@@ -118,6 +118,47 @@ fn pindahkan_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Membatasi izin folder hasil migrasi. `secrets` dan kunci privat sertifikat
+/// hanya boleh dibaca pengguna sendiri; kegagalan dilaporkan, bukan diabaikan.
+fn kunci_izin(folder: &Path, label: &str, catatan: &mut Vec<String>) {
+    if label != "settings and data" && label != "site certificates" {
+        return;
+    }
+    let rahasia = folder.join("secrets");
+    let sasaran: Vec<PathBuf> = if label == "settings and data" {
+        let mut daftar = vec![rahasia.clone()];
+        if let Ok(isi) = std::fs::read_dir(&rahasia) {
+            daftar.extend(isi.flatten().map(|item| item.path()));
+        }
+        daftar
+    } else {
+        // Sertifikat: hanya kunci privat yang dibatasi (berakhiran -key.pem),
+        // sertifikat publiknya boleh dibaca siapa pun.
+        let mut daftar = Vec::new();
+        if let Ok(isi) = std::fs::read_dir(folder) {
+            daftar.extend(isi.flatten().map(|item| item.path()).filter(|path| {
+                path.file_name()
+                    .map(|nama| nama.to_string_lossy().ends_with("-key.pem"))
+                    .unwrap_or(false)
+            }));
+        }
+        daftar
+    };
+    for path in sasaran {
+        // Path yang tidak ada bukan kegagalan: folder `secrets` memang baru
+        // dibuat saat rahasia pertama ditulis.
+        if !path.exists() {
+            continue;
+        }
+        if let Err(err) = crate::secret::restrict_acl(&path) {
+            catatan.push(format!(
+                "the permissions of {} could not be restricted ({err}); check that only your user can read it",
+                path.display()
+            ));
+        }
+    }
+}
+
 /// Nama isi sebuah folder (maksimal delapan), untuk menyebut apa yang
 /// tertinggal saat pemindahan gagal.
 fn daftar_isi(folder: &Path) -> Vec<String> {
@@ -410,11 +451,17 @@ impl Layout {
                 continue;
             }
             match pindahkan_folder(&lama, &baru) {
-                Ok(()) => catatan.push(format!(
-                    "moved {label} from {} to {}",
-                    lama.display(),
-                    baru.display()
-                )),
+                Ok(()) => {
+                    // P3-1/P3-2 audit: jangan bergantung pada ACL warisan
+                    // folder tujuan. Rahasia dan kunci privat sertifikat sama
+                    // sensitifnya dengan kata sandi database.
+                    kunci_izin(&baru, label, &mut catatan);
+                    catatan.push(format!(
+                        "moved {label} from {} to {}",
+                        lama.display(),
+                        baru.display()
+                    ));
+                }
                 Err(err) => {
                     // Sebut berkas yang tertinggal, bukan hanya "gagal":
                     // pengguna yang melihat folder lama masih ada perlu tahu
