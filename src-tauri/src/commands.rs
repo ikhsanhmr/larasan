@@ -179,11 +179,14 @@ fn perbaiki_apache_kalau_perlu(state: &AppState) -> Result<Option<String>, Strin
 #[tauri::command]
 pub async fn start_all(urutan: u64, state: State<'_, AppState>) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     let state = state.inner().clone();
@@ -202,11 +205,14 @@ pub async fn start_all(urutan: u64, state: State<'_, AppState>) -> Result<Action
 #[tauri::command]
 pub async fn stop_all(urutan: u64, state: State<'_, AppState>) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     let state = state.inner().clone();
@@ -431,11 +437,14 @@ pub async fn start_profile(
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     // B-30: satu profil menyalakan beberapa layanan sekaligus.
@@ -735,11 +744,14 @@ pub async fn stop_profile(
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
     if !state.terima_perintah_layanan(urutan) {
+        // Tidak ada yang dijalankan: perintah yang lebih baru menggantikan
+        // yang ini, jadi tidak ada yang dimulai dan tidak ada yang dihentikan.
+        // Medan yang tidak disebut di sini memakai Default, supaya medan baru
+        // di ActionReport tidak memerahkan kompilasi crate ini - crate ini
+        // tidak ikut dikompilasi di mesin pengembangan Linux.
         return Ok(larasan_core::engine::ActionReport {
-            started: Vec::new(),
-            failed: Vec::new(),
-            skipped: Vec::new(),
             notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+            ..Default::default()
         });
     }
     let state = state.inner().clone();

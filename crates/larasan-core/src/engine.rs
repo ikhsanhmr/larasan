@@ -9884,6 +9884,53 @@ mod tests {
     }
 
     #[test]
+    fn action_report_di_commands_rs_tidak_menulis_medan_satu_per_satu() {
+        // Crate src-tauri tidak ikut dikompilasi di mesin pengembangan Linux,
+        // jadi medan baru di ActionReport hanya ketahuan di CI Windows. Itu
+        // sudah terjadi sekali: medan `stopped` ditambahkan di sini dan empat
+        // literal di commands.rs jadi merah di CI.
+        //
+        // Rust sendiri sudah menjamin literal yang menyebut semua medan harus
+        // lengkap; yang lolos hanya karena berkasnya tidak pernah dikompilasi
+        // di sini. Penjaganya karena itu sederhana: setiap ActionReport di
+        // commands.rs wajib memakai ..Default::default(), supaya medan baru
+        // tidak perlu disentuh di sana sama sekali.
+        let jalur = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("src-tauri")
+            .join("src")
+            .join("commands.rs");
+        let isi = match std::fs::read_to_string(&jalur) {
+            Ok(isi) => isi,
+            Err(err) => {
+                eprintln!("commands.rs tidak terbaca di {}: {err}", jalur.display());
+                return;
+            }
+        };
+        let mut sisa = isi.as_str();
+        let mut jumlah = 0usize;
+        while let Some(posisi) = sisa.find("ActionReport {") {
+            jumlah += 1;
+            let sesudah = &sisa[posisi..];
+            // Literal terdekat berakhir di "});" pertama; cukup untuk memeriksa
+            // apakah ..Default::default() ada di dalamnya.
+            let akhir = sesudah.find("});").unwrap_or(sesudah.len());
+            let literal = &sesudah[..akhir];
+            assert!(
+                literal.contains("..Default::default()"),
+                "ActionReport di commands.rs harus memakai ..Default::default() supaya medan baru tidak memerahkan CI Windows: {}",
+                literal.lines().next().unwrap_or("")
+            );
+            sisa = &sesudah[akhir.min(sesudah.len())..];
+        }
+        assert!(
+            jumlah >= 4,
+            "harus ada minimal empat ActionReport di commands.rs, ketemu {jumlah}"
+        );
+    }
+
+    #[test]
     fn perintah_tauri_procfile_dan_profil_terdaftar() {
         // Perintah Tauri tidak bisa dites dari crate ini, tapi yang paling
         // mudah lupa adalah mendaftarkannya di generate_handler. Berkas itu
