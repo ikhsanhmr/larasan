@@ -9263,19 +9263,52 @@ mod tests_baru {
     #[cfg(windows)]
     #[test]
     fn penjaga_menerima_folder_yang_acl_nya_disempitkan_tes() {
-        // Tes ini menyiapkan sendiri kondisi yang sah, bukan mewarisi ACL
-        // folder temp runner: folder baru, lalu ACL-nya disempitkan ke
-        // Administrators dan SYSTEM. Penjaga harus menerimanya.
-        let folder = tempfile::tempdir().expect("tempdir");
-        crate::testutil::sempitkan_acl(folder.path());
-        let layout = Layout::new(folder.path());
+        // Folder di bawah %TEMP% bukan keadaan yang sah: induknya bisa ditulis
+        // pengguna lain, dan penjaga menolaknya dengan benar (runner CI
+        // berjalan sebagai Administrator, jadi seluruh rantai induk diperiksa).
+        // Tes membuat akarnya sendiri di akar drive, tempat hanya Administrator
+        // yang bisa menulis, lalu menyempitkan ACL folder yang ia buat.
+        let akar_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        let unik = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let folder = std::path::PathBuf::from(format!("{akar_drive}\\"))
+            .join(format!("larasan-uji-{}-{unik}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder di akar drive");
+        crate::testutil::sempitkan_acl(&folder);
+        let layout = Layout::new(&folder);
         layout.ensure().expect("layout");
         let mut catatan = Vec::new();
-        periksa_folder_aman_dengan(&layout, &mut catatan, true, false)
-            .expect("folder yang ACL-nya sudah sempit harus diterima penjaga");
+        let hasil = periksa_folder_aman_dengan(&layout, &mut catatan, true, false);
+        let _ = std::fs::remove_dir_all(&folder);
+        hasil.expect("folder yang ACL-nya sudah sempit harus diterima penjaga");
         assert!(
             catatan.is_empty(),
             "folder sempit tidak boleh menghasilkan catatan: {catatan:?}"
+        );
+    }
+
+    /// Pasangan negatifnya: folder yang induknya bisa ditulis pengguna lain
+    /// harus ditolak. Kedua arah diuji supaya penjaga tidak bisa dibalik tanpa
+    /// ada uji yang merah.
+    #[cfg(windows)]
+    #[test]
+    fn penjaga_menolak_folder_yang_induknya_bisa_ditulis_pengguna_lain() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let longgar = folder.path().join("larasan");
+        std::fs::create_dir_all(&longgar).expect("folder");
+        crate::testutil::sempitkan_acl(&longgar);
+        let layout = Layout::new(&longgar);
+        let mut catatan = Vec::new();
+        let hasil = periksa_folder_aman_dengan(&layout, &mut catatan, true, false);
+        assert!(
+            hasil.is_err(),
+            "folder yang induknya bisa ditulis pengguna lain harus ditolak penjaga"
+        );
+        assert!(
+            !catatan.is_empty(),
+            "penolakan harus menjelaskan sebabnya: {hasil:?}"
         );
     }
 
