@@ -571,6 +571,18 @@ pub fn verifikasi_paket(
             dir.display()
         )));
     }
+    // Berkas utama tiap komponen yang namanya sudah diketahui: "folder tidak
+    // kosong" saja tidak membuktikan paketnya bisa dipakai.
+    if let Some(relatif) = berkas_utama(&component.id) {
+        if !dir.join(relatif).is_file() {
+            return Err(Error::msg(format!(
+                "the new {} folder {} has no {}, {tidak_dipakai}",
+                component.display,
+                dir.display(),
+                relatif
+            )));
+        }
+    }
     if component.id != "apache" {
         return Ok(());
     }
@@ -598,22 +610,47 @@ pub fn verifikasi_paket(
     Ok(())
 }
 
+/// Berkas yang harus ada sesudah sebuah komponen dipasang. `None` untuk
+/// komponen yang tidak punya berkas utama yang kita kenal.
+fn berkas_utama(id: &str) -> Option<&'static str> {
+    match id {
+        "apache" => Some("bin/httpd.exe"),
+        "nginx" => Some("nginx.exe"),
+        "php" => Some("php.exe"),
+        "mariadb" => Some("bin/mariadbd.exe"),
+        "node" => Some("node.exe"),
+        "python" => Some("python.exe"),
+        "ngrok" => Some("ngrok.exe"),
+        "phpmyadmin" => Some("index.php"),
+        "composer" => Some("composer.phar"),
+        _ => None,
+    }
+}
+
+/// Jumlah berkas `.so` di bawah folder `modules/`, termasuk subfolder.
+/// Sama dengan `hitung_so_arsip`, yang juga menghitung dari subfolder mana pun:
+/// kalau keduanya berbeda, paket utuh bisa ditolak "extraction stopped early".
 fn jumlah_so_folder(dir: &Path) -> usize {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.path().is_file())
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .ends_with(".so")
-                })
-                .count()
-        })
-        .unwrap_or(0)
+    fn jalan(dir: &Path, jumlah: &mut usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                jalan(&path, jumlah);
+            } else if path
+                .file_name()
+                .map(|nama| nama.to_string_lossy().to_ascii_lowercase().ends_with(".so"))
+                .unwrap_or(false)
+            {
+                *jumlah += 1;
+            }
+        }
+    }
+    let mut jumlah = 0;
+    jalan(dir, &mut jumlah);
+    jumlah
 }
 
 #[cfg(test)]

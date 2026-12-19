@@ -387,7 +387,7 @@ fn hapus_isi(dir: &Path, report: &mut CleanupReport, layout: &Layout) {
         Err(err) => {
             report
                 .notes
-                .push(format!("{} tidak bisa dibaca: {err}", dir.display()));
+                .push(format!("{} could not be read: {err}", dir.display()));
             return;
         }
     };

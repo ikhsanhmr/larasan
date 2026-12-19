@@ -1168,7 +1168,7 @@ const openPath = async (doc, labels) => {
   // muat. Dulu media query mulai 1200 px, padahal baris situs minimal 578 px
   // dan kolom kanan 700 px, jadi di 1200-1365 px kolom situs melimpah ke kanan
   // dan menimpa kartu Services (klik di kartu bisa mengenai ikon situs).
-  for (const lebarUji of [1200, 1280, 1366, 1400]) {
+  for (const lebarUji of [1200, 1280, 1366, 1400, 1440, 1600]) {
     const f = document.createElement("iframe");
     // Bingkai iframe memakan 4 px, jadi lebarnya dilebihkan supaya viewport
     // isinya benar-benar selebar yang diuji (media query memakai viewport).
@@ -1209,13 +1209,186 @@ const openPath = async (doc, labels) => {
       titik = el ? (el.closest(".services-block") ? "services" : (el.className || el.tagName)) : "null";
     }
     const geser = de.scrollWidth !== de.clientWidth;
+    // Kelonggaran baris situs: kebutuhan minimum = 104 + 126 + 104 + 52 + 68 +
+    // 60 (kolom) + lima celah 12 + padding 8 = 582 px. Angka ini berasal dari
+    // grid-template-columns di styles.css, bukan ditebak.
+    const kebutuhanBaris = 582;
+    const blokSitus = d.querySelector(".sites-block");
+    const tersedia = blokSitus ? Math.round(blokSitus.getBoundingClientRect().width) : 0;
+    const kelonggaran = tersedia - kebutuhanBaris;
+    // Angka pendukung supaya hitungannya bisa diperiksa ulang: lebar kolom
+    // Services, celah antarkolom, dan padding dashboard.
+    const blokService = d.querySelector(".services-block");
+    const lebarService = blokService ? Math.round(blokService.getBoundingClientRect().width) : 0;
+    const gayaDashboard = d.defaultView.getComputedStyle(d.querySelector(".dashboard"));
+    const celah = Math.round(parseFloat(gayaDashboard.columnGap || "0"));
+    const paddingKiri = Math.round(parseFloat(gayaDashboard.paddingLeft || "0"));
+    const paddingKanan = Math.round(parseFloat(gayaDashboard.paddingRight || "0"));
     ok("lebar " + lebarUji + " px: tidak ada tumpang tindih dan tidak ada gulir mendatar",
       tumpang === 0 && keluar === 0 && !geser && titik === "services" &&
-        Math.abs(lebarIsi - lebarUji) <= 1,
+        Math.abs(lebarIsi - lebarUji) <= 1 &&
+        (lebarUji < 1400 || kelonggaran >= 40),
       "viewport " + lebarIsi + ", tumpang " + tumpang + ", keluar " + keluar +
-        ", gulir " + de.scrollWidth + "/" + de.clientWidth + ", titik " + titik);
+        ", gulir " + de.scrollWidth + "/" + de.clientWidth + ", titik " + titik +
+        ", kolom situs " + tersedia + " px, kolom services " + lebarService +
+        " px, celah " + celah + " px, padding " + (paddingKiri + paddingKanan) +
+        " px, kebutuhan " + kebutuhanBaris + " px, kelonggaran " + kelonggaran + " px");
     f.remove();
   }
+
+  // Papan ketik: menu terbuka tidak boleh membiarkan Tab membuang fokus ke body
+  // atau ke tombol jendela di bawah menu yang masih tergambar.
+  const kbFrame = await frame("");
+  const kbDoc = kbFrame.contentWindow.document;
+  const kbMenuBtn = kbDoc.getElementById("menu-button");
+  const tekan = (doc, win, key, opsi) => {
+    const ev = new win.KeyboardEvent("keydown", Object.assign({ key, bubbles: true, cancelable: true }, opsi || {}));
+    (doc.activeElement || doc.body).dispatchEvent(ev);
+    return ev;
+  };
+  kbMenuBtn.focus();
+  kbMenuBtn.click();
+  await wait(250);
+  const kbMenu = kbDoc.getElementById("menu");
+  const menuTergambar = !kbMenu.classList.contains("hidden") && !kbMenu.hidden;
+  tekan(kbDoc, kbFrame.contentWindow, "Tab");
+  await wait(150);
+  const menuSesudahTab = !kbMenu.classList.contains("hidden") && !kbMenu.hidden;
+  const fokusSesudahTab = kbDoc.activeElement;
+  const fokusDiBody = !fokusSesudahTab || fokusSesudahTab === kbDoc.body;
+  const fokusDiTombolJendela = !!fokusSesudahTab &&
+    /minimize|maximize|restore|close-window|window-close/i.test(fokusSesudahTab.id || "") ||
+    !!fokusSesudahTab && fokusSesudahTab.closest && !!fokusSesudahTab.closest(".window-controls");
+  ok("menu: Tab menutup menu dan tidak berhenti di body atau tombol jendela",
+    menuTergambar && !menuSesudahTab && !fokusDiBody && !fokusDiTombolJendela,
+    "menu tergambar " + menuTergambar + ", sesudah Tab " + menuSesudahTab +
+      ", fokus " + (fokusSesudahTab ? (fokusSesudahTab.id || fokusSesudahTab.tagName) : "null"));
+  // Escape menutup menu yang masih tergambar walaupun fokus sudah keluar.
+  kbMenuBtn.click();
+  await wait(200);
+  kbDoc.body.focus();
+  tekan(kbDoc, kbFrame.contentWindow, "Escape");
+  await wait(150);
+  ok("menu: Escape menutup menu walau fokus sudah di luar menu",
+    kbMenu.classList.contains("hidden") || kbMenu.hidden,
+    "kelas " + kbMenu.className);
+  kbFrame.remove();
+
+  // Papan ketik: 40 Tab di dialog New site tidak boleh keluar ke body.
+  const dlgFrame = await frame("");
+  const dlgDoc = dlgFrame.contentWindow.document;
+  dlgDoc.getElementById("btn-new-site").click();
+  await wait(400);
+  let keluar = 0;
+  let urutan = [];
+  for (let i = 0; i < 40; i += 1) {
+    tekan(dlgDoc, dlgFrame.contentWindow, "Tab");
+    await wait(10);
+    const aktif = dlgDoc.activeElement;
+    const nama = aktif ? (aktif.id || aktif.getAttribute("aria-label") || aktif.tagName) : "null";
+    urutan.push(nama);
+    if (!aktif || aktif === dlgDoc.body) {
+      keluar += 1;
+    }
+  }
+  const dialogTerbuka = dlgDoc.getElementById("dialog").open;
+  ok("dialog New site: 40 Tab tidak pernah keluar ke body",
+    dialogTerbuka && keluar === 0,
+    "keluar " + keluar + " kali, urutan awal " + urutan.slice(0, 6).join(" > "));
+  ok("dialog punya nama aksesibel",
+    dlgDoc.getElementById("dialog").getAttribute("aria-labelledby") === "dialog-title",
+    "aria-labelledby=" + dlgDoc.getElementById("dialog").getAttribute("aria-labelledby"));
+  tekan(dlgDoc, dlgFrame.contentWindow, "Escape");
+  await wait(200);
+  dlgFrame.remove();
+
+  // Panel non-modal: punya nama, menerima fokus, dan Escape menutupnya.
+  const pnlFrame = await frame("");
+  const pnlDoc = pnlFrame.contentWindow.document;
+  pnlDoc.getElementById("menu-button").click();
+  await wait(200);
+  const pnlTools = [...pnlDoc.querySelectorAll("#menu .menu-item")]
+    .find((node) => node.querySelector(".label") && node.querySelector(".label").textContent === "Tools");
+  if (pnlTools) pnlTools.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  await wait(200);
+  const pnlComp = [...pnlDoc.querySelectorAll("#menu .menu-item")]
+    .find((node) => node.querySelector(".label") && node.querySelector(".label").textContent === "Components...");
+  if (pnlComp) pnlComp.click();
+  await wait(400);
+  const pnl = pnlDoc.getElementById("panel");
+  const pnlFokus = pnlDoc.activeElement === pnl;
+  const pnlNama = pnl.getAttribute("role") === "dialog" && pnl.getAttribute("aria-labelledby") === "panel-title";
+  tekan(pnlDoc, pnlFrame.contentWindow, "Escape");
+  await wait(200);
+  const pnlTertutup = pnl.classList.contains("hidden");
+  ok("panel: punya nama, menerima fokus, dan Escape menutupnya",
+    pnlNama && pnlFokus && pnlTertutup,
+    "nama " + pnlNama + ", fokus " + pnlFokus + ", tertutup " + pnlTertutup);
+  pnlFrame.remove();
+
+  // Popover pembaruan: peringatan "aplikasi akan ditutup" harus terlihat tanpa
+  // interaksi, bukan hanya di tooltip tombol.
+  const upFrame = await frame("");
+  const upDoc = upFrame.contentWindow.document;
+  const upBtn = upDoc.getElementById("update-button") || upDoc.getElementById("btn-update");
+  let upCatatan = null;
+  if (upBtn) {
+    upBtn.click();
+    await wait(300);
+    upCatatan = upDoc.getElementById("update-note");
+  }
+  const upTeks = upCatatan ? (upCatatan.textContent || "").trim() : "";
+  const upTerlihat = !!upCatatan && !upCatatan.hidden && upCatatan.getBoundingClientRect().height > 0;
+  ok("pembaruan: peringatan aplikasi akan ditutup terlihat tanpa interaksi",
+    upTerlihat && /closes Larasan/i.test(upTeks),
+    upCatatan ? "terlihat " + upTerlihat + ", teks " + upTeks.slice(0, 60) : "tidak ada #update-note");
+  upFrame.remove();
+
+  // Zoom: naik sampai batas lalu Ctrl+0 mengembalikan ke 100 persen. Nilai
+  // dikirim ke backend (set_ui_zoom), jadi bisa diperiksa dari panggilannya.
+  const zoomFrame = await frame("");
+  const zoomWin = zoomFrame.contentWindow;
+  const zoomDoc = zoomFrame.contentWindow.document;
+  const tekanZoom = (key) => {
+    const ev = new zoomWin.KeyboardEvent("keydown", {
+      key,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    (zoomDoc.activeElement || zoomDoc.body).dispatchEvent(ev);
+  };
+  for (let i = 0; i < 12; i += 1) {
+    tekanZoom("+");
+    await wait(15);
+  }
+  const panggilanZoom = () =>
+    (zoomWin.__CALLS__ || []).filter((c) => c && c.cmd === "set_ui_zoom");
+  const tertinggi = panggilanZoom().reduce(
+    (maks, c) => Math.max(maks, Number(c.args && c.args.scale)),
+    0,
+  );
+  ok("zoom: perbesaran berhenti di batas dan tidak melewatinya",
+    tertinggi > 1 && tertinggi <= 1.5,
+    "skala tertinggi " + tertinggi);
+  tekanZoom("0");
+  await wait(30);
+  const terakhir = panggilanZoom().pop();
+  ok("zoom: Ctrl+0 mengembalikan ke 100 persen",
+    !!terakhir && Number(terakhir.args && terakhir.args.scale) === 1,
+    terakhir ? "skala " + terakhir.args.scale : "tidak ada panggilan");
+  // Menu menyediakan reset satu tindakan.
+  const zoomMenuBtn = zoomDoc.getElementById("menu-button");
+  zoomMenuBtn.click();
+  await wait(200);
+  const resetItem = [...zoomDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label") &&
+      /Reset zoom/i.test(node.querySelector(".label").textContent || ""),
+  );
+  ok("zoom: menu punya tombol reset ke 100 persen",
+    !!resetItem,
+    resetItem ? resetItem.querySelector(".label").textContent : "tidak ada item");
+  zoomFrame.remove();
 
   const merekFrame = await frame("nosites=1");
   const merekDoc = merekFrame.contentWindow.document;

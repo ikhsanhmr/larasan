@@ -839,6 +839,61 @@ function openPortInfo(port: number): void {
     void load();
   });
 }
+// ---------------------------------------------------------------- zoom
+//
+// Skala tampilan dikendalikan aplikasi, bukan zoom bawaan WebView2: nilai
+// disimpan di state, dijepit ke 100-150 persen, dan selalu bisa dikembalikan ke
+// 100 persen dari menu atau Ctrl+0. Pengguna pernah memperbesar sampai UI tidak
+// bisa dipakai dan tidak menemukan jalan kembali.
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 1.5;
+const ZOOM_STEP = 0.1;
+let zoomSkala = 1;
+
+function batasiZoom(nilai: number): number {
+  if (!Number.isFinite(nilai)) {
+    return 1;
+  }
+  const dijepit = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, nilai));
+  return Math.round(dijepit * 100) / 100;
+}
+
+function terapkanZoom(nilai: number): void {
+  zoomSkala = batasiZoom(nilai);
+  // Backend menyimpan pilihan ini di state dan menerapkannya ke webview, jadi
+  // nilainya tidak bergantung pada zoom bawaan peramban.
+  void call("set_ui_zoom", { scale: zoomSkala }).catch(() => undefined);
+}
+
+function pasangPintasanZoom(): void {
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!event.ctrlKey || event.altKey) {
+        return;
+      }
+      const tombol = event.key;
+      if (tombol === "0") {
+        event.preventDefault();
+        terapkanZoom(1);
+        return;
+      }
+      if (tombol === "+" || tombol === "=") {
+        event.preventDefault();
+        terapkanZoom(zoomSkala + ZOOM_STEP);
+        return;
+      }
+      if (tombol === "-" || tombol === "_") {
+        event.preventDefault();
+        terapkanZoom(zoomSkala - ZOOM_STEP);
+      }
+    },
+    // Capture: pintasan tetap bekerja walau fokus ada di dalam dialog atau di
+    // kolom teks, dan tidak tertelan kontrol yang punya arti sendiri untuk "+".
+    true,
+  );
+}
+
 // ---------------------------------------------------------------- panel
 
 function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
@@ -853,8 +908,15 @@ function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHei
   build(body);
   panel.classList.toggle("panel-auto", autoHeight);
   panel.classList.remove("hidden");
+  // Panel non-modal tetap harus bisa dipakai papan ketik: ia menerima fokus
+  // saat dibuka, dan Escape menutupnya lalu mengembalikan fokus ke pembukanya.
+  panelPembuka = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  panel.focus();
   syncBannerSpace();
 }
+
+/// Pembuka panel yang sedang terbuka, supaya Escape bisa mengembalikan fokus.
+let panelPembuka: HTMLElement | null = null;
 
 function closePanel(): void {
   el("panel").classList.add("hidden");
@@ -863,12 +925,23 @@ function closePanel(): void {
   if (cleanup) {
     cleanup();
   }
+  // Fokus kembali ke tombol yang membuka panel, bukan tertinggal di panel yang
+  // sudah tersembunyi.
+  const pembuka = panelPembuka;
+  panelPembuka = null;
+  if (pembuka && document.contains(pembuka)) {
+    pembuka.focus();
+  }
   syncBannerSpace();
 }
 
 // Apakah panel dengan judul ini sedang terbuka. Dipakai sesudah aksi yang
 // menyegarkan tampilan: panel yang sudah ditutup pengguna tidak boleh dibuka
 // ulang sendiri.
+function panelIsOpen(): boolean {
+  return !el("panel").classList.contains("hidden");
+}
+
 function panelIs(title: string): boolean {
   return !el("panel").classList.contains("hidden") && el("panel-title").textContent === title;
 }
@@ -2741,12 +2814,12 @@ function openNewSite(): void {
       await refresh();
       finish();
     } catch (failure) {
+      // Satu tempat saja: pesan di dalam dialog. Banner yang muncul bersamaan
+      // membuat pengguna melihat kesalahan yang sama dua kali.
       error.textContent = `The site was not finished: ${String(failure)}`;
       error.classList.remove("hidden");
-      banner(`The site ${name} was not finished: ${String(failure)}`, "error");
       ok.disabled = false;
       cancel.disabled = false;
-      cancel.textContent = "Close";
       nameInput.disabled = false;
       tldInput.disabled = false;
       https.disabled = false;
@@ -2759,6 +2832,41 @@ function openNewSite(): void {
   cancel.addEventListener("click", onCancel);
   dialog.addEventListener("cancel", onCancel);
   dialog.showModal();
+}
+
+/// Perangkap fokus untuk dialog: Tab dan Shift+Tab berputar di dalam dialog,
+/// jadi fokus tidak pernah jatuh ke body saat tombol submit sedang nonaktif.
+/// Peramban modern sudah melakukannya untuk showModal(); perangkap ini membuat
+/// perilakunya sama di semua peramban dan bisa diuji.
+const perangkapTerpasang = new WeakSet<HTMLDialogElement>();
+
+function pasangPerangkapFokus(dialog: HTMLDialogElement): void {
+  if (perangkapTerpasang.has(dialog)) {
+    return;
+  }
+  perangkapTerpasang.add(dialog);
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") {
+      return;
+    }
+    const daftar = [...dialog.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )].filter((node) => !node.hasAttribute("hidden") && !node.closest(".hidden"));
+    if (daftar.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const pertama = daftar[0];
+    const terakhir = daftar[daftar.length - 1];
+    const aktif = document.activeElement as HTMLElement | null;
+    if (event.shiftKey && (aktif === pertama || !dialog.contains(aktif))) {
+      event.preventDefault();
+      terakhir.focus();
+    } else if (!event.shiftKey && (aktif === terakhir || !dialog.contains(aktif))) {
+      event.preventDefault();
+      pertama.focus();
+    }
+  });
 }
 
 // ---------------------------------------------------------------- dialog
@@ -2794,6 +2902,7 @@ function askForm(
 
   el("dialog-title").textContent = title;
   ok.textContent = submitLabel;
+  pasangPerangkapFokus(dialog);
   body.innerHTML = "";
   const inputs = new Map<string, HTMLInputElement>();
   const errors = new Map<string, HTMLSpanElement>();
@@ -3154,6 +3263,30 @@ function focusFirstItem(): void {
   }
 }
 
+/// Kontrol yang bisa difokus, dalam urutan dokumen, sama seperti Tab peramban.
+function kontrolBisaDifokus(): HTMLElement[] {
+  const pemilih =
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  return [...document.querySelectorAll<HTMLElement>(pemilih)].filter((node) => {
+    if (node.hasAttribute("hidden") || node.closest(".hidden")) {
+      return false;
+    }
+    const kotak = node.getBoundingClientRect();
+    return kotak.width > 0 || kotak.height > 0 || node === document.activeElement;
+  });
+}
+
+/// Memindahkan fokus sejumlah langkah dari sebuah kontrol, dengan pembungkusan.
+function geserFokus(dari: HTMLElement, langkah: number): void {
+  const daftar = kontrolBisaDifokus();
+  const posisi = daftar.indexOf(dari);
+  if (posisi < 0 || daftar.length === 0) {
+    return;
+  }
+  const tujuan = (posisi + langkah + daftar.length) % daftar.length;
+  daftar[tujuan].focus();
+}
+
 function openMenuAt(x: number, y: number): void {
   const menu = el<HTMLDivElement>("menu");
   menu.innerHTML = "";
@@ -3251,6 +3384,19 @@ function handleMenuKey(event: KeyboardEvent): void {
       }
       hideMenu();
       el("menu-button").focus();
+      break;
+    }
+    case "Tab": {
+      // Menu terbuka tidak boleh membiarkan Tab membuang fokus ke body atau ke
+      // tombol jendela di bawah menu: menu ditutup lebih dulu, fokus kembali ke
+      // tombol Menu, lalu dipindahkan ke kontrol sesudahnya (atau sebelumnya
+      // dengan Shift+Tab). Tidak ada keadaan menu tergambar tanpa fokus di
+      // dalamnya.
+      event.preventDefault();
+      hideMenu();
+      const pembuka = el("menu-button");
+      pembuka.focus();
+      geserFokus(pembuka, event.shiftKey ? -1 : 1);
       break;
     }
     case "Enter":
@@ -3393,6 +3539,9 @@ function menuNodes(): MenuNode[] {
         { label: "Root folder", action: () => void call("open_path", { kind: "root" }) },
         { label: "Set up components...", icon: "m_tools", action: openSetup },
         { label: "Preferences...", icon: "m_prefs", action: openSettings },
+        // Reset satu tindakan: pengguna yang memperbesar tampilan sampai tidak
+        // bisa dipakai harus selalu punya jalan kembali ke 100 persen.
+        { label: "Reset zoom to 100%", action: () => terapkanZoom(1) },
         { label: "Help", icon: "m_help", action: openHelp },
       ],
     },
@@ -4618,6 +4767,7 @@ function startStatusPolling(): void {
 
 window.addEventListener("DOMContentLoaded", () => {
   wire();
+  pasangPintasanZoom();
   syncBannerSpace();
   void refresh();
   startStatusPolling();
@@ -4672,6 +4822,12 @@ function wireUpdates(): void {
     action = next;
     installButton.hidden = next === null;
     installButton.textContent = next === "install" ? "Install now" : "Download now";
+    // Installer menutup jendela Larasan (proses diakhiri), jadi pengguna harus
+    // tahu itu sebelum menekan tombolnya.
+    installButton.title =
+      next === "install"
+        ? "Install the downloaded update. Larasan closes while the installer runs, so save any work first."
+        : "Download the update in the background. Nothing is installed yet.";
   };
 
   const close = (): void => {
@@ -4709,7 +4865,7 @@ function wireUpdates(): void {
       case "installing":
         return "Installing the update...";
       case "installed":
-        return "Update installed. Restart Larasan to finish.";
+        return "Update installed. Restart Larasan to finish. The installer closes Larasan while it runs.";
       case "failed":
         return `Update failed: ${next.error ?? "unknown error"}`;
       case "uptodate":
@@ -4810,6 +4966,21 @@ function wireUpdates(): void {
   });
 
   document.addEventListener("keydown", (event) => {
+    // Escape selalu menutup menu yang masih tergambar, juga saat fokus sudah
+    // berpindah keluar dari menu: keadaan "menu terbuka tanpa fokus di
+    // dalamnya" tidak boleh bertahan.
+    if (event.key === "Escape" && menuVisible()) {
+      hideMenu();
+      el("menu-button").focus();
+      event.preventDefault();
+      return;
+    }
+    // Panel non-modal ditutup dengan Escape, dan fokus kembali ke pembukanya.
+    if (event.key === "Escape" && panelIsOpen()) {
+      closePanel();
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Escape" && !popover.classList.contains("hidden")) {
       hideAll();
     }

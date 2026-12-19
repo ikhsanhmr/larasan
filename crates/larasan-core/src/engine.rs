@@ -83,7 +83,7 @@ pub struct ComponentView {
     pub repair_checksum: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Snapshot {
     pub root: PathBuf,
     pub services: Vec<ServiceStatus>,
@@ -196,12 +196,119 @@ impl Larasan {
             elevated,
             php_gagal: std::collections::BTreeMap::new(),
         };
+        // Crash di antara dua rename penukaran meninggalkan folder versi di
+        // `.lama-*` tanpa folder versi. Dipulihkan saat aplikasi dibuka, jadi
+        // pengguna tidak melihat "the Apache folder ... has no bin/httpd.exe"
+        // padahal salinan lengkapnya ada di sebelahnya.
+        if let Some(pesan) = engine.pulihkan_cadangan_versi() {
+            engine.state.load_notes.push(pesan);
+        }
         engine.rebuild_specs();
         Ok(engine)
     }
 
+    /// Memulihkan folder versi satu komponen dari cadangan sisa penukaran yang
+    /// terputus, tanpa jaringan dan tanpa mengunduh apa pun.
+    ///
+    /// Dipanggil SEBELUM unduhan: kalau folder versi hilang dan cadangannya
+    /// lengkap, instalasi itu sudah pulih dan tidak ada yang perlu diunduh.
+    /// Dulu pemulihan hanya ada di dalam jalur pasang, jadi pengguna yang
+    /// sedang offline tidak pernah sampai ke sana.
+    pub fn pulihkan_cadangan_komponen(&mut self, id: &str, versi: &str) -> Option<String> {
+        let target = self.layout.component_version_dir(id, versi);
+        if target.exists() {
+            return None;
+        }
+        let induk = target.parent()?;
+        let cadangan = induk.join(format!(".lama-{id}-{versi}"));
+        if !cadangan.is_dir() || !cadangan_layak_id(id, &cadangan) {
+            return None;
+        }
+        if std::fs::rename(&cadangan, &target).is_err() {
+            return None;
+        }
+        self.state.load_notes.push(format!(
+            "Restored {id} {versi} from a backup left by an interrupted repair, before downloading anything."
+        ));
+        Some(format!(
+            "{id} {versi} was restored from the backup an interrupted repair left behind, so nothing had to be downloaded."
+        ))
+    }
+
+    /// Mengembalikan folder versi yang tertinggal sebagai cadangan
+    /// (`.lama-<id>-<versi>`) ke tempatnya. Dipanggil saat aplikasi dibuka.
+    /// Mengembalikan catatan untuk pengguna kalau ada yang dipulihkan.
+    pub fn pulihkan_cadangan_versi(&mut self) -> Option<String> {
+        let mut dipulihkan: Vec<String> = Vec::new();
+        let Ok(entri) = std::fs::read_dir(self.layout.bin()) else {
+            return None;
+        };
+        let mut folder_komponen: Vec<std::path::PathBuf> = entri
+            .flatten()
+            .map(|item| item.path())
+            .filter(|jalur| jalur.is_dir())
+            .collect();
+        folder_komponen.sort();
+        for folder in folder_komponen {
+            let Some(id) = folder.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                continue;
+            };
+            let Ok(isi) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            let mut cadangan: Vec<std::path::PathBuf> = isi
+                .flatten()
+                .map(|item| item.path())
+                .filter(|jalur| {
+                    jalur.is_dir()
+                        && jalur
+                            .file_name()
+                            .map(|n| n.to_string_lossy().starts_with(".lama-"))
+                            .unwrap_or(false)
+                })
+                .collect();
+            cadangan.sort();
+            for jalur in cadangan {
+                let nama = jalur.file_name()?.to_string_lossy().to_string();
+                let sisa = nama.trim_start_matches(".lama-");
+                let Some((_, versi)) = sisa.split_once('-') else {
+                    continue;
+                };
+                let target = folder.join(versi);
+                if target.exists() {
+                    // Folder versi ada: cadangan hanyalah salinan lama. Tidak
+                    // dihapus di sini; pembersihannya milik jalur repair.
+                    continue;
+                }
+                let layak = cadangan_layak_id(&id, &jalur);
+                if layak && std::fs::rename(&jalur, &target).is_ok() {
+                    dipulihkan.push(format!("{id} {versi}"));
+                }
+            }
+        }
+        if dipulihkan.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Restored the version folder of {} from a backup left by an interrupted repair.",
+            dipulihkan.join(", ")
+        ))
+    }
+
     /// Akses state untuk pengujian dan untuk komponen yang perlu mengubah
     /// pilihan versi sebelum menyimpan.
+    /// Menyimpan skala tampilan antarmuka yang sudah dijepit. Dipisah dari UI
+    /// supaya nilainya ikut state dan tidak bergantung pada zoom bawaan
+    /// peramban.
+    pub fn set_ui_zoom(&mut self, skala: f64) -> Result<()> {
+        let dijepit = crate::state::jepit_zoom(skala);
+        if (self.state.settings.ui_zoom - dijepit).abs() < f64::EPSILON {
+            return Ok(());
+        }
+        self.state.settings.ui_zoom = dijepit;
+        self.save()
+    }
+
     pub fn state_mut(&mut self) -> &mut crate::state::State {
         &mut self.state
     }
@@ -1870,8 +1977,13 @@ impl Larasan {
         &mut self,
         fetcher: &dyn crate::download::Fetcher,
     ) -> Result<Option<String>> {
+        // Pemulihan cadangan tidak boleh bergantung pada jaringan: dikerjakan
+        // sebelum apa pun yang mengunduh.
+        let dipulihkan = self
+            .versi_aktif("apache")
+            .and_then(|versi| self.pulihkan_cadangan_komponen("apache", &versi));
         let (versi, jumlah_so, modul_hilang) = match self.periksa_apache() {
-            ApacheSiap::Siap => return Ok(None),
+            ApacheSiap::Siap => return Ok(dipulihkan),
             // Keadaan yang tidak bisa diperbaiki otomatis (mis. bin/httpd.exe
             // hilang) tetap diberitahukan sebagai catatan. Apache yang memang
             // belum dipasang bukan keadaan rusak, jadi tidak ada catatan.
@@ -2023,11 +2135,13 @@ impl Larasan {
             self.manager.stop(layanan)?;
         }
         let mut hasil = self.pasang_ulang_aman(component, prepared);
-        // Service yang tadinya menyala dinyalakan lagi, baik repair berhasil
-        // maupun gagal: pengguna tidak boleh ditinggal dengan service yang mati
-        // hanya karena ia menekan Repair.
+        // Service dinyalakan lagi HANYA kalau repair berhasil. Menyalakan
+        // kembali sesudah repair gagal berarti menjalankan service dengan
+        // konfigurasi yang belum benar, dan pengguna melihat galat yang
+        // membingungkan; lebih jujur membiarkannya mati dengan pesan jelas.
         let mut gagal_nyala: Option<String> = None;
-        let dinyalakan = if menyala {
+        let berhasil = hasil.is_ok();
+        let dinyalakan = if menyala && berhasil {
             match self.manager.start(layanan) {
                 Ok(status) => Some(status.running),
                 Err(err) => {
@@ -2045,18 +2159,13 @@ impl Larasan {
             }
             Err(err) => {
                 if menyala {
-                    let teks = match &gagal_nyala {
-                        Some(sebab) => format!(
-                            "{} was running before the repair and could not be started again: {sebab}",
-                            component.display
-                        ),
-                        None => format!(
-                            "{} was running before the repair and has been started again.",
-                            component.display
-                        ),
-                    };
+                    let teks = format!(
+                        "{} was running before the repair and is stopped now, because starting it again with a repair that failed would only hide the problem. Start it from the Services list once the repair succeeds.",
+                        component.display
+                    );
                     *err = Error::msg(format!("{} {}", err.pesan_murni(), teks));
                 }
+                let _ = &gagal_nyala;
             }
         }
         hasil
@@ -2190,10 +2299,7 @@ impl Larasan {
         // Konfigurasi yang gagal disiapkan sesudah penukaran tidak boleh
         // ditelan: pengguna akan melihat "reinstalled" padahal httpd.conf atau
         // php.ini tidak ikut disiapkan.
-        let config_error = self
-            .prepare_component_config(&component.id)
-            .err()
-            .map(|err| err.pesan_murni());
+        let config_error = self.siapkan_konfigurasi(&component.id);
         self.rebuild_specs();
         Ok(RepairReport {
             version: report.version,
@@ -2213,6 +2319,11 @@ impl Larasan {
         component: &Component,
         fetcher: &dyn crate::download::Fetcher,
     ) -> Result<RepairReport> {
+        // Cadangan sisa penukaran dipulihkan lebih dulu, sebelum unduhan:
+        // kalau pemulihan berhasil, tidak ada yang perlu diunduh.
+        if let Some(pesan) = self.pulihkan_cadangan_komponen(&component.id, &component.version) {
+            self.state.load_notes.push(pesan);
+        }
         let prepared = download::prepare_component(component, &self.layout, fetcher)?;
         self.repair_prepared(component, &prepared)
     }
@@ -2252,7 +2363,7 @@ impl Larasan {
                 .insert(report.version.clone(), prepared.url.clone());
         }
         self.save()?;
-        let _ = self.prepare_component_config(&component.id);
+        let _ = self.siapkan_konfigurasi(&component.id);
         self.rebuild_specs();
         Ok(report)
     }
@@ -2554,6 +2665,19 @@ impl Larasan {
         views
     }
 
+    /// Menyiapkan konfigurasi komponen sesudah pemasangan. Komponen yang memang
+    /// tidak punya berkas konfigurasi (ngrok, mkcert, Composer, phpMyAdmin,
+    /// Node.js, Python) bukan kegagalan, jadi tidak dilaporkan sebagai
+    /// peringatan.
+    fn siapkan_konfigurasi(&self, id: &str) -> Option<String> {
+        if !matches!(id, "apache" | "nginx" | "php" | "mariadb") {
+            return None;
+        }
+        self.prepare_component_config(id)
+            .err()
+            .map(|err| err.pesan_murni())
+    }
+
     fn prepare_component_config(&self, id: &str) -> Result<PathBuf> {
         match id {
             "apache" => self.ensure_apache_conf(),
@@ -2739,6 +2863,17 @@ impl Larasan {
                 patched
             }
         };
+        // Conf yang dipakai ulang juga bisa disunting tangan: baris Listen di
+        // dalamnya harus loopback seperti berkas include. Dulu hanya berkas
+        // Include yang diperiksa, jadi "Listen 0.0.0.0:80" di httpd.conf lolos
+        // dan Apache mengikat semua antarmuka.
+        let conf_text = match vhost::loopback_kan_listen(&conf_text) {
+            Some(baru) => {
+                crate::paths::write_atomic(&target, baru.as_bytes())?;
+                baru
+            }
+            None => conf_text,
+        };
         // Berkas include yang diaktifkan pengguna (mis. conf/extra/httpd-ssl.conf)
         // membawa Listen sendiri yang mengikat semua antarmuka. Larasan adalah
         // server lokal, jadi baris itu diubah menjadi 127.0.0.1. Penelusuran
@@ -2804,6 +2939,14 @@ impl Larasan {
             };
             let pola = argumen.trim().trim_matches('"');
             if pola.is_empty() || pola.starts_with("http://") || pola.starts_with("https://") {
+                continue;
+            }
+            // Berkas di luar folder versi Apache bukan milik Larasan: menulis
+            // ulang berkas itu berarti mengubah berkas di luar folder aplikasi
+            // (dan, di Windows, mengganti ACL-nya). Ditolak dan dilaporkan,
+            // bukan diperbaiki diam-diam.
+            if let Some(alasan) = include_di_luar_apache(self.layout.root(), server_root, pola) {
+                sisa.push(format!("Include {pola}: {alasan}"));
                 continue;
             }
             for berkas in berkas_include(server_root, pola) {
@@ -3093,12 +3236,24 @@ impl Larasan {
         let dir = self.layout.etc().join("mysql");
         std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         let target = dir.join("my.ini");
-        if target.exists() {
-            return Ok(target);
-        }
         let base = self
             .active_dir("mariadb")
             .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
+        if target.exists() {
+            // Berkas milik pengguna. Memasang versi MariaDB baru atau mengganti
+            // versi aktif tidak boleh memakai basedir lama: mysqld akan gagal
+            // start atau membaca folder yang salah. Karena itu hanya nilai
+            // direktif `basedir` yang disesuaikan ke folder versi yang aktif;
+            // komentar, urutan, dan suntingan lain tetap kata per kata.
+            // Direktif yang tidak ada tidak ditambahkan, dan `datadir` tidak
+            // disentuh: memindahkannya berarti memindahkan data pengguna.
+            let isi = std::fs::read_to_string(&target).map_err(|e| Error::io(&target, e))?;
+            let diinginkan = self.layout.config_path(&base);
+            if let Some(baru) = sesuaikan_basedir(&isi, &diinginkan) {
+                crate::paths::write_atomic(&target, baru.as_bytes())?;
+            }
+            return Ok(target);
+        }
         let data = self.layout.data().join("mysql");
         std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
         let content = format!(
@@ -4249,6 +4404,620 @@ mod tests {
         assert!(
             !catatan.contains("0 missing before the repair"),
             "catatan tidak boleh berbunyi 0 missing, isinya: {catatan}"
+        );
+    }
+
+    /// Sidik jari isi folder: jalur relatif dan ukuran setiap berkas, terurut.
+    /// Dipakai untuk membuktikan repair tidak menyentuh data pengguna.
+    type SidikJari = Vec<(String, u64)>;
+
+    fn sidik_jari(dir: &std::path::Path) -> SidikJari {
+        fn jalan(dir: &std::path::Path, akar: &std::path::Path, hasil: &mut Vec<(String, u64)>) {
+            let Ok(isi) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut jalur: Vec<std::path::PathBuf> = isi.flatten().map(|e| e.path()).collect();
+            jalur.sort();
+            for satu in jalur {
+                if satu.is_dir() {
+                    jalan(&satu, akar, hasil);
+                } else if let Ok(meta) = satu.metadata() {
+                    let relatif = satu
+                        .strip_prefix(akar)
+                        .unwrap_or(&satu)
+                        .to_string_lossy()
+                        .to_string();
+                    hasil.push((relatif, meta.len()));
+                }
+            }
+        }
+        let mut hasil = Vec::new();
+        jalan(dir, dir, &mut hasil);
+        hasil
+    }
+
+    /// Menyiapkan data pengguna yang tidak boleh tersentuh repair: satu situs di
+    /// www/, datadir MariaDB, folder backup, dan php.ini milik pengguna.
+    fn siapkan_data_pengguna(engine: &Larasan) -> (SidikJari, SidikJari) {
+        let www = engine.layout().www();
+        let data = engine.layout().data();
+        let situs = www.join("toko-online");
+        std::fs::create_dir_all(situs.join("public")).expect("situs");
+        std::fs::write(situs.join("index.php"), "<?php echo 'halo';").expect("index");
+        std::fs::write(situs.join("public").join("app.js"), "console.log(1)").expect("js");
+        let datadir = data.join("mysql");
+        std::fs::create_dir_all(&datadir).expect("datadir");
+        std::fs::write(datadir.join("ibdata1"), "data mysql").expect("ibdata1");
+        std::fs::write(datadir.join("toko.frm"), "tabel").expect("frm");
+        let backup = data.join("backups");
+        std::fs::create_dir_all(&backup).expect("backups");
+        std::fs::write(backup.join("mysql-2026-12-18.sql"), "-- dump").expect("dump");
+        let php_ini = engine.layout().etc().join("php").join("php.ini");
+        std::fs::create_dir_all(php_ini.parent().expect("folder php")).expect("folder php");
+        std::fs::write(&php_ini, "memory_limit = 512M\nmax_execution_time = 120\n")
+            .expect("php.ini");
+        let data_tanpa_state: SidikJari = sidik_jari(&data)
+            .into_iter()
+            .filter(|(jalur, _)| !jalur.starts_with("state.json"))
+            .collect();
+        (sidik_jari(&www), data_tanpa_state)
+    }
+
+    fn pastikan_data_pengguna_utuh(
+        engine: &Larasan,
+        www_sebelum: &SidikJari,
+        data_sebelum: &SidikJari,
+        keadaan: &str,
+        php_ini_boleh_disesuaikan: bool,
+    ) {
+        assert_eq!(
+            &sidik_jari(&engine.layout().www()),
+            www_sebelum,
+            "folder www tidak boleh berubah ({keadaan})"
+        );
+        // state.json dan cadangannya memang ditulis aplikasi; yang tidak boleh
+        // berubah adalah data pengguna di data/ (datadir, backup, secrets).
+        let data_sesudah: SidikJari = sidik_jari(&engine.layout().data())
+            .into_iter()
+            .filter(|(jalur, _)| !jalur.starts_with("state.json"))
+            .collect();
+        assert_eq!(
+            &data_sesudah, data_sebelum,
+            "folder data tidak boleh berubah ({keadaan})"
+        );
+        let php_ini = std::fs::read_to_string(engine.layout().etc().join("php").join("php.ini"))
+            .expect("php.ini");
+        // Suntingan pengguna selalu bertahan. Hanya sesudah repair PHP,
+        // extension_dir boleh ditambahkan/disesuaikan ke folder ext versi aktif;
+        // itu satu-satunya baris yang boleh muncul atau berubah.
+        assert!(
+            php_ini.contains("memory_limit = 512M") && php_ini.contains("max_execution_time = 120"),
+            "suntingan pengguna di php.ini harus bertahan ({keadaan}), isinya: {php_ini}"
+        );
+        if !php_ini_boleh_disesuaikan {
+            assert_eq!(
+                php_ini, "memory_limit = 512M\nmax_execution_time = 120\n",
+                "php.ini pengguna tidak boleh berubah ({keadaan})"
+            );
+        } else {
+            let tambahan: Vec<&str> = php_ini
+                .lines()
+                .filter(|baris| {
+                    !baris.trim().is_empty()
+                        && *baris != "memory_limit = 512M"
+                        && *baris != "max_execution_time = 120"
+                })
+                .collect();
+            assert!(
+                tambahan
+                    .iter()
+                    .all(|baris| baris.trim_start().starts_with("extension_dir")),
+                "hanya extension_dir yang boleh ditambahkan ({keadaan}), isinya: {tambahan:?}"
+            );
+        }
+    }
+
+    fn payload_php() -> Vec<u8> {
+        zip_uji(&[
+            ("php.exe", "stub php"),
+            ("php.ini-development", "; template\nmemory_limit = 128M\n"),
+            ("ext/php_openssl.dll", "stub"),
+            ("ext/php_mbstring.dll", "stub"),
+        ])
+    }
+
+    fn komponen_php(payload: &[u8], dir: &std::path::Path) -> crate::catalog::Component {
+        let berkas = dir.join("php-uji.zip");
+        std::fs::write(&berkas, payload).expect("arsip");
+        let checksum = crate::checksum::sha256_file(&berkas).expect("hash");
+        let template = crate::catalog::find_template("php").expect("templat php");
+        crate::catalog::resolve(&template, "8.4.29", Some(&checksum)).expect("komponen php")
+    }
+
+    /// Repair Apache dan PHP tidak boleh menyentuh data pengguna: situs di www/,
+    /// datadir MariaDB, backup, dan php.ini. Diuji untuk repair yang berhasil,
+    /// dua repair berturut-turut, dan repair yang gagal di tengah.
+    #[test]
+    fn repair_tidak_menyentuh_folder_situs_dan_data() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let (www_sebelum, data_sebelum) = siapkan_data_pengguna(&engine);
+
+        // Apache: folder versi lama yang tidak lengkap, lalu repair.
+        let versi_apache = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi_apache.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi_apache.join("conf")).expect("conf");
+        std::fs::create_dir_all(versi_apache.join("modules")).expect("modules");
+        std::fs::write(versi_apache.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            versi_apache.join("conf").join("httpd.conf"),
+            conf_apache_lengkap(),
+        )
+        .expect("conf");
+        std::fs::write(versi_apache.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let payload = payload_apache_lengkap();
+        let apache = komponen_apache(&payload, dir.path());
+        let prepared = crate::download::prepare_component(
+            &apache,
+            engine.layout(),
+            &FetcherUji {
+                payload: payload.clone(),
+            },
+        )
+        .expect("siapkan unduhan apache");
+        engine
+            .repair_prepared(&apache, &prepared)
+            .expect("repair apache harus berhasil");
+        pastikan_data_pengguna_utuh(&engine, &www_sebelum, &data_sebelum, "repair Apache", false);
+
+        // Dua repair berturut-turut.
+        let payload_lagi = payload_apache_lengkap();
+        let prepared_lagi = crate::download::prepare_component(
+            &apache,
+            engine.layout(),
+            &FetcherUji {
+                payload: payload_lagi,
+            },
+        )
+        .expect("siapkan unduhan kedua");
+        engine
+            .repair_prepared(&apache, &prepared_lagi)
+            .expect("repair apache kedua harus berhasil");
+        pastikan_data_pengguna_utuh(
+            &engine,
+            &www_sebelum,
+            &data_sebelum,
+            "repair Apache dua kali",
+            false,
+        );
+
+        // PHP: repair dengan paket lengkap.
+        let versi_php = engine.layout().component_version_dir("php", "8.4.29");
+        std::fs::create_dir_all(versi_php.join("ext")).expect("ext php");
+        std::fs::write(versi_php.join("php.exe"), "stub lama").expect("php exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("php".to_string())
+                .or_default();
+            component.versions = vec!["8.4.29".to_string()];
+            component.active = Some("8.4.29".to_string());
+        }
+        let payload_php = payload_php();
+        let php = komponen_php(&payload_php, dir.path());
+        let prepared_php = crate::download::prepare_component(
+            &php,
+            engine.layout(),
+            &FetcherUji {
+                payload: payload_php,
+            },
+        )
+        .expect("siapkan unduhan php");
+        engine
+            .repair_prepared(&php, &prepared_php)
+            .expect("repair php harus berhasil");
+        pastikan_data_pengguna_utuh(&engine, &www_sebelum, &data_sebelum, "repair PHP", true);
+        // php.ini milik pengguna tetap dipakai, hanya extension_dir yang
+        // menyesuaikan ke folder ext versi aktif.
+        let php_ini = std::fs::read_to_string(engine.layout().etc().join("php").join("php.ini"))
+            .expect("php.ini");
+        assert!(
+            php_ini.contains("memory_limit = 512M"),
+            "suntingan pengguna di php.ini harus bertahan, isinya: {php_ini}"
+        );
+
+        // Repair yang gagal di tengah.
+        let prepared_rusak = crate::download::Prepared {
+            path: dir.path().join("tidak-ada.zip"),
+            file_name: "tidak-ada.zip".to_string(),
+            checksum: "00".to_string(),
+            url: String::new(),
+        };
+        engine
+            .repair_prepared(&php, &prepared_rusak)
+            .expect_err("repair harus gagal");
+        pastikan_data_pengguna_utuh(
+            &engine,
+            &www_sebelum,
+            &data_sebelum,
+            "repair PHP yang gagal",
+            true,
+        );
+    }
+
+    /// Memasang versi MariaDB baru hanya menyesuaikan basedir di my.ini;
+    /// suntingan pengguna bertahan kata per kata, dan datadir tidak disentuh.
+    #[test]
+    fn versi_mariadb_baru_hanya_mengubah_basedir() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let my_ini = engine.layout().etc().join("mysql").join("my.ini");
+        std::fs::create_dir_all(my_ini.parent().expect("folder")).expect("folder");
+        let lama = "# dibuat tangan\n[mysqld]\nbasedir=\"C:/larasan/bin/mariadb/11.4.4\"\ndatadir=\"C:/larasan/data/mysql\"\nport=3307\ninnodb_buffer_pool_size=256M\n";
+        std::fs::write(&my_ini, lama).expect("my.ini");
+        // Versi baru dipasang dan menjadi aktif.
+        let versi_baru = engine.layout().component_version_dir("mariadb", "11.5.2");
+        std::fs::create_dir_all(versi_baru.join("bin")).expect("bin");
+        std::fs::write(versi_baru.join("bin").join("mariadbd.exe"), "stub").expect("exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.5.2".to_string()];
+            component.active = Some("11.5.2".to_string());
+        }
+        engine.ensure_mysql_conf().expect("my.ini");
+        let baru = std::fs::read_to_string(&my_ini).expect("my.ini");
+        let baris_lama: Vec<&str> = lama.lines().collect();
+        let baris_baru: Vec<&str> = baru.lines().collect();
+        assert_eq!(
+            baris_lama.len(),
+            baris_baru.len(),
+            "jumlah baris tidak boleh berubah, isinya: {baru}"
+        );
+        let berbeda: Vec<usize> = (0..baris_lama.len())
+            .filter(|i| baris_lama[*i] != baris_baru[*i])
+            .collect();
+        assert_eq!(
+            berbeda,
+            vec![2],
+            "hanya baris basedir yang boleh berubah, isinya: {baru}"
+        );
+        let base_baru = engine.layout().config_path(&versi_baru);
+        assert!(
+            baris_baru[2].contains(&base_baru),
+            "basedir harus menunjuk folder versi baru, isinya: {}",
+            baris_baru[2]
+        );
+        assert!(
+            baru.contains("datadir=\"C:/larasan/data/mysql\""),
+            "datadir tidak boleh disentuh, isinya: {baru}"
+        );
+        assert!(baru.contains("innodb_buffer_pool_size=256M"));
+    }
+
+    /// my.ini tanpa basedir tetap utuh seluruhnya: direktif tidak ditambahkan.
+    #[test]
+    fn my_ini_tanpa_basedir_tidak_diubah() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let my_ini = engine.layout().etc().join("mysql").join("my.ini");
+        std::fs::create_dir_all(my_ini.parent().expect("folder")).expect("folder");
+        let lama = "[mysqld]\ndatadir=\"C:/larasan/data/mysql\"\nport=3307\n";
+        std::fs::write(&my_ini, lama).expect("my.ini");
+        let versi_baru = engine.layout().component_version_dir("mariadb", "11.5.2");
+        std::fs::create_dir_all(versi_baru.join("bin")).expect("bin");
+        std::fs::write(versi_baru.join("bin").join("mariadbd.exe"), "stub").expect("exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.5.2".to_string()];
+            component.active = Some("11.5.2".to_string());
+        }
+        engine.ensure_mysql_conf().expect("my.ini");
+        assert_eq!(
+            std::fs::read_to_string(&my_ini).expect("my.ini"),
+            lama,
+            "my.ini tanpa basedir harus tetap sama persis"
+        );
+    }
+
+    /// Komponen yang memang tidak punya konfigurasi tidak dilaporkan sebagai
+    /// kegagalan penyiapan konfigurasi.
+    #[test]
+    fn komponen_tanpa_konfigurasi_bukan_kegagalan() {
+        let dir = crate::testutil::tempdir_aman();
+        let engine = engine_di(dir.path());
+        assert!(engine.siapkan_konfigurasi("ngrok").is_none());
+        assert!(engine.siapkan_konfigurasi("mkcert").is_none());
+        assert!(engine.siapkan_konfigurasi("composer").is_none());
+        assert!(engine.siapkan_konfigurasi("phpmyadmin").is_none());
+    }
+
+    /// Conf terkelola yang dipakai ulang juga harus loopback. Dulu hanya
+    /// berkas Include yang diperiksa, jadi satu baris suntingan tangan di
+    /// httpd.conf membuat Apache mengikat semua antarmuka tanpa catatan.
+    #[test]
+    fn conf_terkelola_yang_dipakai_ulang_dipaksa_loopback() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        for (nama, berkas) in MODUL_WAJIB {
+            std::fs::write(versi.join("modules").join(berkas), "stub").expect("so");
+            let _ = nama;
+        }
+        std::fs::write(versi.join("conf").join("httpd.conf"), conf_apache_lengkap())
+            .expect("conf vendor");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        // Conf terkelola dibuat dulu, lalu satu baris disunting tangan.
+        let target = engine.ensure_apache_conf().expect("conf");
+        let isi = std::fs::read_to_string(&target).expect("conf");
+        let disunting = isi.replace("Listen 127.0.0.1:80", "Listen 0.0.0.0:80");
+        assert_ne!(isi, disunting, "conf harus memuat Listen loopback");
+        std::fs::write(&target, disunting).expect("suntingan");
+        engine.ensure_apache_conf().expect("conf kedua");
+        let sesudah = std::fs::read_to_string(&target).expect("conf");
+        assert!(
+            !sesudah.contains("0.0.0.0"),
+            "Listen di conf terkelola harus dikembalikan ke loopback, isinya: {sesudah}"
+        );
+    }
+
+    /// Include berbentuk folder harus ditelusuri, bukan dilewati diam-diam.
+    #[test]
+    fn include_berbentuk_folder_ditelusuri() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::create_dir_all(versi.join("conf").join("extra")).expect("extra");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            "ServerRoot \"C:/Apache24\"\nListen 80\nInclude conf/extra\n",
+        )
+        .expect("conf");
+        std::fs::write(
+            versi.join("conf").join("extra").join("httpd-ssl.conf"),
+            "Listen 443\nSSLEngine on\n",
+        )
+        .expect("ssl");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        engine.ensure_apache_conf().expect("conf");
+        let ssl = std::fs::read_to_string(versi.join("conf").join("extra").join("httpd-ssl.conf"))
+            .expect("ssl");
+        assert!(
+            ssl.contains("Listen 127.0.0.1:443"),
+            "Include berbentuk folder harus ditelusuri, isinya: {ssl}"
+        );
+    }
+
+    /// Crash di antara dua rename penukaran: saat aplikasi dibuka, folder versi
+    /// yang tertinggal di `.lama-*` dikembalikan lebih dulu, jadi pengguna tidak
+    /// melihat "has no bin/httpd.exe" padahal salinannya ada.
+    #[test]
+    fn cadangan_dipulihkan_saat_aplikasi_dibuka() {
+        let dir = crate::testutil::tempdir_aman();
+        {
+            // Menyiapkan keadaan crash tanpa lewat engine: folder versi sudah
+            // pindah ke cadangan, folder baru belum masuk.
+            let layout = crate::paths::Layout::new(dir.path());
+            layout.ensure().expect("folder");
+            let mut state = crate::state::State::default();
+            state.settings.hosts_path = Some(dir.path().join("hosts-uji"));
+            state.set_active("apache", "2.4.72-261209");
+            state.save(&layout.state_file()).expect("state");
+            let versi = layout.component_version_dir("apache", "2.4.72-261209");
+            let cadangan = versi
+                .parent()
+                .expect("induk")
+                .join(".lama-apache-2.4.72-261209");
+            std::fs::create_dir_all(cadangan.join("bin")).expect("bin");
+            std::fs::create_dir_all(cadangan.join("modules")).expect("modules");
+            std::fs::create_dir_all(cadangan.join("conf")).expect("conf");
+            std::fs::write(cadangan.join("bin").join("httpd.exe"), "stub").expect("exe");
+            std::fs::write(cadangan.join("modules").join("mod_ssl.so"), "stub").expect("so");
+            std::fs::write(
+                cadangan.join("conf").join("httpd.conf"),
+                conf_apache_lengkap(),
+            )
+            .expect("conf");
+            assert!(
+                !versi.exists(),
+                "folder versi harus hilang dalam keadaan ini"
+            );
+        }
+        // Aplikasi dibuka seperti biasa.
+        crate::testutil::loloskan_penjaga();
+        let engine = Larasan::open(crate::paths::Layout::new(dir.path())).expect("buka engine");
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        assert!(
+            versi.join("bin").join("httpd.exe").is_file(),
+            "folder versi harus dipulihkan saat aplikasi dibuka"
+        );
+        assert!(
+            !versi
+                .parent()
+                .expect("induk")
+                .join(".lama-apache-2.4.72-261209")
+                .exists(),
+            "cadangan tidak boleh tertinggal sesudah dipulihkan"
+        );
+        let catatan = engine.state().load_notes.join(" ");
+        assert!(
+            catatan.contains("Restored the version folder of apache 2.4.72-261209"),
+            "pemulihan harus dilaporkan ke pengguna, catatannya: {catatan}"
+        );
+        assert!(
+            !matches!(
+                engine.periksa_apache(),
+                ApacheSiap::TidakBisaDiperbaiki { .. }
+            ),
+            "sesudah dipulihkan Apache tidak boleh terbaca sebagai tidak bisa diperbaiki"
+        );
+    }
+
+    /// Fetcher yang selalu gagal dan menghitung panggilannya, untuk membuktikan
+    /// pemulihan cadangan tidak butuh jaringan.
+    #[derive(Default)]
+    struct FetcherGagal {
+        dipanggil: std::cell::Cell<usize>,
+    }
+
+    impl crate::download::Fetcher for FetcherGagal {
+        fn fetch(&self, url: &str, dest: &std::path::Path) -> crate::error::Result<()> {
+            self.dipanggil.set(self.dipanggil.get() + 1);
+            Err(crate::error::Error::io(
+                dest,
+                std::io::Error::other(format!("offline: {url}")),
+            ))
+        }
+        fn fetch_text(&self, url: &str) -> crate::error::Result<String> {
+            self.dipanggil.set(self.dipanggil.get() + 1);
+            Err(crate::error::Error::msg(format!("offline: {url}")))
+        }
+    }
+
+    /// Pengguna yang offline: cadangan sisa penukaran dipulihkan tanpa satu pun
+    /// permintaan jaringan, dan Apache kembali sehat tanpa mengunduh apa pun.
+    #[test]
+    fn cadangan_dipulihkan_tanpa_jaringan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi_nama = "2.4.72-261209";
+        let versi = engine.layout().component_version_dir("apache", versi_nama);
+        let induk = versi.parent().expect("induk").to_path_buf();
+        let cadangan = induk.join(format!(".lama-apache-{versi_nama}"));
+        std::fs::create_dir_all(cadangan.join("bin")).expect("bin");
+        std::fs::create_dir_all(cadangan.join("conf")).expect("conf");
+        std::fs::create_dir_all(cadangan.join("modules")).expect("modules");
+        std::fs::write(cadangan.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(
+            cadangan.join("conf").join("httpd.conf"),
+            conf_apache_lengkap(),
+        )
+        .expect("conf");
+        for (_, berkas) in MODUL_WAJIB {
+            std::fs::write(cadangan.join("modules").join(berkas), "stub").expect("so");
+        }
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec![versi_nama.to_string()];
+            component.active = Some(versi_nama.to_string());
+        }
+        let fetcher = FetcherGagal::default();
+        let catatan = engine
+            .siapkan_apache(&fetcher)
+            .expect("pemulihan lokal tidak boleh menuntut jaringan");
+        assert_eq!(
+            fetcher.dipanggil.get(),
+            0,
+            "tidak boleh ada satu pun permintaan jaringan"
+        );
+        let catatan = catatan.expect("harus ada catatan pemulihan");
+        assert!(
+            catatan.contains("restored from the backup"),
+            "catatan harus menyebut pemulihan cadangan, isinya: {catatan}"
+        );
+        assert!(versi.join("bin").join("httpd.exe").is_file());
+        assert!(!cadangan.exists(), "cadangan tidak boleh tertinggal");
+        assert!(matches!(engine.periksa_apache(), ApacheSiap::Siap));
+    }
+
+    /// Include ke berkas di luar folder aplikasi ditolak dan dilaporkan, bukan
+    /// ditulis ulang (dan bukan diganti ACL-nya).
+    #[test]
+    fn include_di_luar_folder_aplikasi_ditolak_dan_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72-261209");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::create_dir_all(versi.join("modules")).expect("modules");
+        std::fs::create_dir_all(versi.join("conf")).expect("conf");
+        std::fs::write(versi.join("bin").join("httpd.exe"), "stub").expect("exe");
+        std::fs::write(versi.join("modules").join("mod_ssl.so"), "stub").expect("so");
+        // Berkas di luar folder aplikasi: tempdir kedua, bukan folder aplikasi.
+        let di_luar = crate::testutil::tempdir_aman();
+        let luar = di_luar.path().join("luar.conf");
+        std::fs::write(&luar, "Listen 443\n").expect("luar");
+        std::fs::write(
+            versi.join("conf").join("httpd.conf"),
+            format!(
+                "ServerRoot \"C:/Apache24\"\nListen 80\nInclude \"{}\"\n",
+                luar.display()
+            ),
+        )
+        .expect("conf");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72-261209".to_string()];
+            component.active = Some("2.4.72-261209".to_string());
+        }
+        let err = engine.ensure_apache_conf().expect_err("harus ditolak");
+        let pesan = format!("{err}");
+        assert!(
+            pesan.contains("outside the Larasan folder") && pesan.contains("luar.conf"),
+            "galat harus menyebut berkas di luar folder aplikasi, isinya: {pesan}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&luar).expect("luar"),
+            "Listen 443\n",
+            "berkas di luar folder aplikasi tidak boleh diubah"
         );
     }
 
@@ -6724,6 +7493,66 @@ fn catatan_perbaikan(
     pesan
 }
 
+/// Menyesuaikan nilai direktif `basedir` di my.ini ke folder versi MariaDB
+/// yang aktif. Mengembalikan isi baru kalau ada yang berubah.
+///
+/// Hanya baris `basedir` yang disentuh, dan hanya nilainya: indentasi, komentar
+/// di ujung baris, urutan baris, dan direktif lain tetap kata per kata.
+/// Direktif yang tidak ada tidak ditambahkan.
+fn sesuaikan_basedir(isi: &str, nilai_baru: &str) -> Option<String> {
+    let mut berubah = false;
+    let mut baris_baru: Vec<String> = Vec::new();
+    for baris in isi.lines() {
+        let tanpa_indent = baris.trim_start();
+        let Some(posisi_sama_dengan) = tanpa_indent.find('=') else {
+            baris_baru.push(baris.to_string());
+            continue;
+        };
+        let kunci = tanpa_indent[..posisi_sama_dengan].trim();
+        if !kunci.eq_ignore_ascii_case("basedir") {
+            baris_baru.push(baris.to_string());
+            continue;
+        }
+        let indent = &baris[..baris.len() - tanpa_indent.len()];
+        let nilai = &tanpa_indent[posisi_sama_dengan + 1..];
+        // Komentar di ujung baris (; atau #) dipertahankan.
+        let (nilai_bagian, komentar) = match nilai.find([';', '#']) {
+            Some(posisi) => (&nilai[..posisi], Some(&nilai[posisi..])),
+            None => (nilai, None),
+        };
+        if nilai_bagian.trim().trim_matches('"') == nilai_baru {
+            baris_baru.push(baris.to_string());
+            continue;
+        }
+        let mut baru = format!(r#"{indent}{kunci}="{nilai_baru}""#);
+        if let Some(komentar) = komentar {
+            baru.push(' ');
+            baru.push_str(komentar);
+        }
+        baris_baru.push(baru);
+        berubah = true;
+    }
+    if !berubah {
+        return None;
+    }
+    let mut hasil = baris_baru.join("\n");
+    if isi.ends_with('\n') {
+        hasil.push('\n');
+    }
+    Some(hasil)
+}
+
+/// Cadangan sisa penukaran masih bisa dipakai: untuk Apache harus ada
+/// bin/httpd.exe, untuk komponen lain cukup ada isinya.
+fn cadangan_layak_id(id: &str, dir: &std::path::Path) -> bool {
+    if id == "apache" {
+        return dir.join("bin").join("httpd.exe").is_file();
+    }
+    std::fs::read_dir(dir)
+        .map(|mut isi| isi.next().is_some())
+        .unwrap_or(false)
+}
+
 /// Cadangan sisa penukaran masih bisa dipakai: untuk Apache harus ada
 /// bin/httpd.exe, untuk komponen lain cukup ada isinya.
 fn cadangan_layak(component: &Component, dir: &std::path::Path) -> bool {
@@ -6749,6 +7578,94 @@ fn gagal_dengan_sisa(err: Error, sisa: &[std::path::PathBuf]) -> Error {
     ))
 }
 
+/// Apakah sebuah argumen Include menunjuk ke luar folder versi Apache.
+///
+/// Path absolut selalu di luar (ServerRoot bukan folder sistem), dan path
+/// relatif yang memakai `..` untuk keluar dari folder versi juga. Larasan hanya
+/// menulis berkas di dalam folder versi, jadi keduanya ditolak dan dilaporkan.
+fn include_di_luar_apache(
+    akar_aplikasi: &std::path::Path,
+    server_root: &std::path::Path,
+    pola: &str,
+) -> Option<String> {
+    let path = std::path::Path::new(pola);
+    if path.is_absolute() {
+        // Path absolut di dalam folder aplikasi (mis. etc/vhosts yang ditulis
+        // Larasan sendiri) tetap diperiksa dan boleh ditulis ulang. Di luar
+        // folder aplikasi bukan milik Larasan: ditolak, dilaporkan.
+        let (Ok(akar), Ok(target)) = (
+            std::fs::canonicalize(akar_aplikasi),
+            std::fs::canonicalize(path.parent().unwrap_or(path)),
+        ) else {
+            return Some("the path is absolute and could not be checked".to_string());
+        };
+        if !target.starts_with(&akar) {
+            return Some(
+                "the path is absolute, outside the Larasan folder, so it is not touched"
+                    .to_string(),
+            );
+        }
+        return None;
+    }
+    let mut kedalaman: i32 = 0;
+    for bagian in path.components() {
+        match bagian {
+            std::path::Component::ParentDir => {
+                kedalaman -= 1;
+                if kedalaman < 0 {
+                    return Some("the path climbs out of the Apache version folder".to_string());
+                }
+            }
+            std::path::Component::Normal(_) => kedalaman += 1,
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Some("the path is absolute, outside the Apache version folder".to_string())
+            }
+            std::path::Component::CurDir => {}
+        }
+    }
+    let absolut = server_root.join(path);
+    // Simbol "*" membuat canonicalize gagal; periksa folder induknya saja.
+    let dasar = if pola.contains('*') {
+        absolut.parent().map(|p| p.to_path_buf())
+    } else {
+        Some(absolut.clone())
+    };
+    if let Some(dasar) = dasar {
+        if let (Ok(akar), Ok(target)) = (
+            std::fs::canonicalize(server_root),
+            std::fs::canonicalize(&dasar),
+        ) {
+            if !target.starts_with(&akar) {
+                return Some("the path points outside the Apache version folder".to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Semua berkas di dalam folder Include, rekursif dengan batas kedalaman.
+fn kumpulkan_berkas_folder(
+    dir: &std::path::Path,
+    kedalaman: usize,
+    hasil: &mut Vec<std::path::PathBuf>,
+) {
+    if kedalaman > 4 {
+        return;
+    }
+    let Ok(isi) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut jalur: Vec<std::path::PathBuf> = isi.flatten().map(|item| item.path()).collect();
+    jalur.sort();
+    for satu in jalur {
+        if satu.is_dir() {
+            kumpulkan_berkas_folder(&satu, kedalaman + 1, hasil);
+        } else if satu.is_file() {
+            hasil.push(satu);
+        }
+    }
+}
+
 fn berkas_include(server_root: &std::path::Path, pola: &str) -> Vec<std::path::PathBuf> {
     let path = std::path::Path::new(pola);
     let absolut = if path.is_absolute() {
@@ -6758,11 +7675,20 @@ fn berkas_include(server_root: &std::path::Path, pola: &str) -> Vec<std::path::P
     };
     let teks = absolut.to_string_lossy().to_string();
     if !teks.contains('*') {
-        return if absolut.is_file() {
-            vec![absolut]
-        } else {
-            Vec::new()
-        };
+        if absolut.is_file() {
+            return vec![absolut];
+        }
+        // Apache menerima folder di Include dan memuat semua berkas di
+        // dalamnya. Dulu argumen berbentuk folder menghasilkan daftar kosong,
+        // jadi Listen di dalamnya lolos tanpa suara. Ditelusuri dengan batas
+        // kedalaman supaya folder yang bersarang tidak berputar selamanya.
+        if absolut.is_dir() {
+            let mut hasil = Vec::new();
+            kumpulkan_berkas_folder(&absolut, 0, &mut hasil);
+            hasil.sort();
+            return hasil;
+        }
+        return Vec::new();
     }
     let Some(folder) = absolut.parent() else {
         return Vec::new();

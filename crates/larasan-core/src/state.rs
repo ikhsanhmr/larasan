@@ -18,7 +18,7 @@ pub const SCHEMA_VERSION: u32 = 3;
 /// `#[serde(default)]` di tingkat struct: payload parsial dari webview (mis.
 /// hanya `theme`) tetap sah, dan field yang tidak dikirim memakai nilai bawaan
 /// bukan menggagalkan seluruh penyimpanan.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub tld: String,
@@ -40,6 +40,32 @@ pub struct Settings {
     /// tetap menunggu pengguna menekan tombol.
     #[serde(default = "default_auto_download_updates")]
     pub auto_download_updates: bool,
+    /// Skala tampilan antarmuka (1.0 = 100 persen). Disimpan supaya pilihan
+    /// pengguna tidak berubah sendiri, dan selalu bisa dikembalikan ke 1.0 dari
+    /// menu. Batasnya ZOOM_MIN..=ZOOM_MAX; nilai di luar batas dijepit saat
+    /// dibaca, termasuk berkas state yang disunting tangan.
+    #[serde(default = "default_ui_zoom")]
+    pub ui_zoom: f64,
+}
+
+/// Batas skala tampilan. 150 persen adalah batas atas: di atas itu kolom situs
+/// dan sakelar service tidak lagi muat di jendela 1366 px, dan pengguna
+/// kehilangan tombolnya. Batas bawah 100 persen: mengecilkan UI di bawah ukuran
+/// aslinya hanya membuat teks sulit dibaca tanpa memberi manfaat.
+pub const ZOOM_MIN: f64 = 1.0;
+pub const ZOOM_MAX: f64 = 1.5;
+
+pub fn default_ui_zoom() -> f64 {
+    1.0
+}
+
+/// Skala tampilan yang diizinkan, dijepit ke batas dan dibulatkan ke persen.
+pub fn jepit_zoom(nilai: f64) -> f64 {
+    if !nilai.is_finite() {
+        return default_ui_zoom();
+    }
+    let dijepit = nilai.clamp(ZOOM_MIN, ZOOM_MAX);
+    (dijepit * 100.0).round() / 100.0
 }
 
 pub fn default_theme() -> String {
@@ -67,6 +93,7 @@ impl Default for Settings {
             system_php_dir: None,
             theme: default_theme(),
             auto_download_updates: default_auto_download_updates(),
+            ui_zoom: default_ui_zoom(),
         }
     }
 }
@@ -101,7 +128,7 @@ pub struct SiteState {
     pub php_version: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct State {
     /// Nomor schema berkas. Berkas dari versi Larasan yang belum menulis
     /// field ini terbaca sebagai schema 0, lalu dimigrasikan.
@@ -378,6 +405,10 @@ impl State {
             ));
             self.settings.tld = "test".to_string();
         }
+        // Skala tampilan dari berkas yang disunting tangan bisa di luar batas
+        // atau bukan angka; dijepit di sini supaya antarmuka tidak pernah
+        // terbuka dalam keadaan tidak bisa dipakai.
+        self.settings.ui_zoom = jepit_zoom(self.settings.ui_zoom);
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

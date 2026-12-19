@@ -583,7 +583,10 @@ pub fn patch_httpd_conf(
 
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("Listen ") || trimmed.starts_with("Listen\t") {
+        // Direktif Apache tidak peka huruf besar-kecil: "listen 80" huruf kecil
+        // harus diganti juga, kalau tidak baris loopback disisipkan di atasnya
+        // dan Apache tetap mengikat 0.0.0.0:80.
+        if direktif(trimmed, "Listen").is_some() {
             if !listen_written {
                 lines.push(format!("Listen 127.0.0.1:{}", settings.http_port));
                 // B-11: tanpa Listen di port HTTPS, blok <VirtualHost *:443>
@@ -1040,6 +1043,22 @@ mod tests {
         assert!(direktif("ListenFoo 443", "Listen").is_none());
         assert!(direktif("#Listen 443", "Listen").is_none());
         assert!(direktif("Listen", "Listen").is_some());
+    }
+
+    /// Conf vendor dengan "listen" huruf kecil harus diganti juga: kalau tidak,
+    /// baris loopback disisipkan di atasnya dan Apache tetap mengikat 0.0.0.0.
+    #[test]
+    fn patch_httpd_mengganti_listen_huruf_kecil() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let sample = "ServerRoot \"C:/Apache24\"\nlisten 80\n# komentar\n";
+        let patched = patch_httpd_conf(sample, &settings, &layout, dir.path());
+        assert!(
+            !patched.lines().any(|baris| baris.trim() == "listen 80"),
+            "baris listen huruf kecil harus diganti, isinya: {patched}"
+        );
+        assert!(patched.contains(&format!("Listen 127.0.0.1:{}", settings.http_port)));
     }
 
     #[test]

@@ -402,13 +402,19 @@ html, body {
 .section-note { font-size: 12px; color: var(--muted); }
 
 /* ---------- daftar situs ---------- */
-.sites-block { display: flex; flex-direction: column; max-width: 1180px; }
+/* Isi yang lebih lebar dari jendela harus bisa digeser, bukan dipotong: baris
+   situs punya lebar minimum 582 px, jadi di jendela yang lebih sempit blok ini
+   menggulir mendatar. */
+.sites-block { display: flex; flex-direction: column; max-width: 1180px; overflow-x: auto; }
 .services-block { max-width: 1180px; }
 .site-head, .site-row {
   display: grid;
   grid-template-columns: minmax(104px, 1.1fr) minmax(126px, 1.2fr) minmax(104px, 1fr) 52px 68px 60px;
   align-items: center;
   gap: 12px;
+  /* Lebar minimum 582 px (kolom + celah + padding). Di bawah itu baris tidak
+     dipepetkan sampai tak terbaca, tetapi blok situs menggulir mendatar. */
+  min-width: 582px;
 }
 .site-head {
   padding: 0 4px 6px;
@@ -424,8 +430,15 @@ html, body {
   border-radius: 4px;
 }
 .site-row:hover { background: var(--hover-bg); }
-.link-btn.site-name { display: flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 600; color: var(--fg); text-align: left; }
-.site-tag { font-size: 11px; font-weight: 400; color: var(--muted); }
+/* Nama situs panjang tidak boleh menambah tinggi baris (41 px): satu baris,
+   dipotong dengan elipsis, dan nama penuh ada di title tombolnya. */
+.link-btn.site-name {
+  display: block;
+  min-width: 0;
+  font-size: 13px; font-weight: 600; color: var(--fg); text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.site-tag { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 6px; }
 .site-paused .site-name { color: var(--muted); }
 .link-btn.site-address { font-size: 12.5px; color: var(--accent); text-align: left; }
 .link-btn.site-address[disabled] { color: var(--muted); }
@@ -875,6 +888,10 @@ progress {
   cursor: pointer;
 }
 .update-status { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: var(--fg); }
+/* Peringatan yang harus terlihat tanpa interaksi apa pun: memasang pembaruan
+   menutup jendela Larasan, jadi pekerjaan yang belum disimpan bisa hilang.
+   Tooltip tombol saja tidak cukup karena pengguna tidak melayang di atasnya. */
+.update-note { margin: 0 0 8px; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 .update-bar { width: 100%; height: 8px; accent-color: var(--accent); margin-bottom: 8px; }
 .update-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 
@@ -1237,7 +1254,15 @@ select:focus-visible,
        kedua kolom baru dipakai kalau 88 + 574 + 28 + 700 = 1390 px muat,
        yaitu mulai 1400 px. Di 1200-1365 px kolom situs tinggal 384 px dan
        kelebihannya melimpah menimpa kartu Services. */
-    grid-template-columns: minmax(0, 1fr) minmax(560px, 700px);
+    /* Batas atas kolom kanan 640 px. Hitungannya pada 1400 px:
+       1400 - 88 (padding dashboard) - 28 (celah) - 640 = 644 px untuk kolom
+       situs, sedangkan satu baris situs butuh 582 px (104+126+104+52+68+60
+       kolom + lima celah 12 + padding 8). Kelonggaran 62 px. Dengan batas 700
+       (versi 0.1.11) kolom situs hanya 584 px dan kelonggarannya 2 px, jadi
+       satu label tambahan sudah cukup untuk membuatnya melimpah lagi.
+       1400 px adalah lebar jendela yang realistis di laptop Windows, jadi dua
+       kolom tetap aktif di sana. */
+    grid-template-columns: minmax(0, 1fr) minmax(560px, 640px);
     grid-template-areas:
       "head head"
       "sites services";

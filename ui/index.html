@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Larasan</title>
     <link rel="icon" href="icon-32.png" />
+    <link rel="icon" sizes="48x48" href="icon-48.png" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -74,7 +75,7 @@
 
       </div>
 
-      <div id="panel" class="panel hidden">
+      <div id="panel" class="panel hidden" role="dialog" aria-labelledby="panel-title" tabindex="-1">
         <div class="panel-head">
           <h2 id="panel-title">Panel</h2>
           <button id="panel-close" class="link-btn">Close</button>
@@ -104,6 +105,7 @@
       </div>
       <p id="update-status" class="update-status">Press Check for updates to ask GitHub for the newest release.</p>
       <progress id="update-bar" class="update-bar" max="100" value="0" hidden></progress>
+      <p id="update-note" class="update-note">Installing an update closes Larasan while the installer runs, so save any work first.</p>
       <div class="update-actions">
         <button id="update-check" class="link-btn">Check for updates</button>
         <button id="update-install" class="link-btn" hidden>Update now</button>
@@ -111,7 +113,7 @@
       </div>
     </div>
 
-    <dialog id="dialog">
+    <dialog id="dialog" aria-labelledby="dialog-title">
       <form id="dialog-form" method="dialog" novalidate>
         <h2 id="dialog-title">Title</h2>
         <div id="dialog-body" class="dialog-body"></div>
