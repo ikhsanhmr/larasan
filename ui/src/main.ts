@@ -2452,6 +2452,26 @@ function renderKonflikInstance(info: {
   el("site-list").classList.add("hidden");
   el("site-head").classList.add("hidden");
   el("sites-empty").classList.add("hidden");
+  // Layar ini berarti "tidak ada yang terjadi, tidak ada yang berubah", jadi
+  // hanya tombol jendela dan Close this window yang boleh bekerja. Kontrol lain
+  // dinonaktifkan, bukan dibiarkan: menekan Sync di layar ini hanya akan
+  // menghasilkan kegagalan yang tidak dimengerti pengguna.
+  for (const id of [
+    "menu-button",
+    "site-search",
+    "btn-sync",
+    "btn-new-site",
+    "btn-help",
+    "btn-question",
+    "btn-preferences",
+    "btn-update",
+  ]) {
+    const node = document.getElementById(id) as HTMLButtonElement | null;
+    if (node) {
+      node.disabled = true;
+      node.setAttribute("aria-disabled", "true");
+    }
+  }
 
   const title = document.createElement("h2");
   title.className = "keadaan-judul";
