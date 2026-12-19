@@ -154,6 +154,34 @@ const openPath = async (doc, labels) => {
     return;
   }
   await wait(1000);
+  // Mode tangkapan layar: buka satu keadaan, lalu berhenti. Peramban mengambil
+  // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
+  // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
+  if (new URLSearchParams(location.search).get("shoot") === "proses") {
+    const nama = [...document.querySelectorAll("#site-list .site-name")]
+      .find((node) => node.textContent.includes("laravel-app"));
+    if (nama) {
+      nama.click();
+      await wait(900);
+    }
+    const tombolLog = [...document.querySelectorAll("#panel-body .site-process .link-btn")]
+      .find((b) => b.textContent === "Log");
+    if (tombolLog) {
+      tombolLog.click();
+      await wait(700);
+    }
+    // Bagian Processes ada di bawah kartu-kartu, jadi digulir ke tampilan
+    // supaya gambarnya memperlihatkan yang ingin diperiksa.
+    const proses = document.querySelector("#panel-body .site-process-log:not(.hidden)");
+    if (proses) {
+      proses.scrollIntoView({ block: "center" });
+      await wait(400);
+    }
+    const outNode = document.getElementById("out");
+    outNode.textContent = "[]";
+    outNode.setAttribute("data-done", "1");
+    return;
+  }
   const toggle = document.querySelector(".toggle");
   const toggleRect = toggle.getBoundingClientRect();
   const rowRect = document.querySelector(".svc").getBoundingClientRect();
@@ -3955,8 +3983,8 @@ server.listen(port, "127.0.0.1", () => {
     // menangkapnya (bukan anggaran yang lebih longgar), jadi angkanya
     // dinaikkan secukupnya, bukan pemeriksaannya yang dikurangi.
     "--virtual-time-budget=360000",
-    "--dump-dom",
-    `http://127.0.0.1:${port}/index.html`,
+    ...(process.env.SHOOT ? [`--screenshot=${process.env.SHOOT}`] : ["--dump-dom"]),
+    `http://127.0.0.1:${port}/index.html${process.env.SHOOT ? "?shoot=proses" : ""}`,
   ]);
   let dom = "";
   child.stdout.on("data", (chunk) => {
@@ -3986,6 +4014,12 @@ server.listen(port, "127.0.0.1", () => {
   child.on("close", () => {
     clearTimeout(watchdog);
     server.close();
+    // Mode tangkapan layar: peramban menulis PNG, bukan DOM, jadi tidak ada
+    // hasil pemeriksaan yang bisa dibandingkan di sini.
+    if (process.env.SHOOT) {
+      console.log(`tangkapan layar ditulis ke ${process.env.SHOOT}`);
+      process.exit(0);
+    }
     const match = dom.match(/<pre id="out"[^>]*>([\s\S]*?)<\/pre>/);
     const galatHalaman = dom.match(/<pre id="page-errors"[^>]*>([\s\S]*?)<\/pre>/);
     const galatTeks = galatHalaman ? galatHalaman[1].trim() : "";

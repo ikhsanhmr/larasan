@@ -1210,6 +1210,12 @@ select:focus-visible,
 .site-process .link-btn { font-size: 12px; }
 /* Tombol composer di kartu PHP: aksi kedua, sebaris, tidak menonjol. */
 .composer-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+/* Kartu Public link: dua tombol sejajar seperti kartu PHP, bukan teks yang
+   menempel satu sama lain. */
+.ngrok-site { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+.ngrok-site .link-btn { font-size: 12px; }
+.ngrok-site .site-card-hint { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.ngrok-site-link { flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere; }
 .composer-actions .link-btn { font-size: 12px; }
 .composer-status { margin: 0; overflow-wrap: anywhere; }
 .site-notes-status { margin: 0; }
