@@ -730,6 +730,10 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
 .panel-body .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: start; }
 /* Satu isian: label, isian, galat, lalu penjelasan satu baris di bawahnya. */
 .panel-body .field { display: grid; gap: 4px; align-content: start; }
+/* C24: lebar isian ditentukan oleh kelas isian, bukan oleh wadahnya. Tanpa ini
+   Port HTTP dan Port HTTPS tampil 279 px sementara Port MySQL dan Port PHP
+   FastCGI 1147 px di panel yang sama, karena keduanya memakai baris penuh. */
+.panel-body .field input[type="number"] { width: 100%; max-width: 160px; }
 .field-label { font-size: 12px; color: var(--muted); }
 .field-value { font-size: 13px; color: var(--fg); }
 .panel-body label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }

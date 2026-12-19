@@ -229,6 +229,17 @@ const openPath = async (doc, labels) => {
   ok("ganti tema mengirim pengaturan lengkap", themeSave && themeSave.args.settings.theme === "dark" && themeSave.args.settings.http_port === 80, JSON.stringify(themeSave && { http_port: themeSave.args.settings.http_port, theme: themeSave.args.settings.theme }));
   ok("tema gelap terpasang", document.documentElement.dataset.theme === "dark");
 
+  // C24: isian berjenis sama memakai lebar yang sama. Dulu lebar isian datang
+  // dari wadahnya, jadi Port HTTP 279 px dan Port PHP FastCGI 1147 px.
+  const portLebar = [...document.querySelectorAll("#panel-body input[type=number]")]
+    .map((node) => ({
+      nama: node.closest(".field")?.textContent?.trim().split("\n")[0] ?? "",
+      lebar: Math.round(node.getBoundingClientRect().width),
+    }));
+  ok("Preferences: semua isian angka sama lebar",
+    portLebar.length >= 4 && portLebar.every((item) => item.lebar === portLebar[0].lebar),
+    portLebar.map((item) => item.nama + " " + item.lebar + "px").join(", "));
+
   // Unduhan pembaruan otomatis: kotaknya ada di Preferences dan nilainya ikut
   // terkirim saat menyimpan.
   const autoLabel = [...document.querySelectorAll("#panel-body label")]
