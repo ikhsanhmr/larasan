@@ -222,6 +222,24 @@
         if (HTTP_PORT !== null) snap.settings.http_port = HTTP_PORT;
         if (PARAMS.get("noready") === "1") snap.databases = snap.databases.map((item) => ({ ...item, ready: false }));
         if (PARAMS.get("nosites") === "1") snap.sites = [];
+        // programhilang=1: folder versi ada di disk tetapi berkas programnya
+        // tidak (pemasangan terputus). Komponen tidak "Installed", layanan
+        // kosong, dan bilah status menyebut keadaan sebenarnya.
+        if (PARAMS.get("programhilang") === "1") {
+          snap.sites = [];
+          snap.services = [];
+          const versi = { apache: "2.4.72", php: "8.4.29", mariadb: "11.4.4" };
+          snap.components = snap.components.map((item) =>
+            Object.prototype.hasOwnProperty.call(versi, item.id)
+              ? { ...item, installed: [], tanpa_program: [versi[item.id]], active: null }
+              : item,
+          );
+          snap.notes = [
+            "apache 2.4.72 is on disk, but bin/httpd.exe was not found in that folder, so the web server cannot start yet",
+            "PHP 8.4.29 is on disk, but php-cgi.exe was not found in that folder",
+            "MariaDB 11.4.4 is on disk, but bin/mysqld.exe was not found in that folder",
+          ];
+        }
         // migrasigagal=1: pemindahan folder data gagal, layar kegagalan tampil.
         if (PARAMS.get("migrasigagal") === "1") {
           snap.migrasi_gagal =

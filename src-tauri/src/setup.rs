@@ -56,6 +56,9 @@ pub struct SetupView {
 #[derive(Serialize)]
 pub struct PlanView {
     missing: Vec<String>,
+    /// Komponen yang folder versinya ada di disk tetapi berkas programnya
+    /// tidak. UI menyebut keadaan itu apa adanya, bukan "not installed".
+    tanpa_program: Vec<String>,
     items: Vec<BootstrapItem>,
     system_php: Option<String>,
     error: Option<String>,
@@ -188,6 +191,7 @@ pub async fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
 
     let app_root = app_state.with(|core| Ok(core.layout().root().to_path_buf()))?;
     let missing = app_state.with(|core| Ok(core.missing_components()))?;
+    let tanpa_program = app_state.with(|core| Ok(core.komponen_tanpa_program()))?;
     let items = app_state.with(|core| {
         core.bootstrap_items(&fetcher)
             .map_err(|err| err.to_string())
@@ -195,12 +199,14 @@ pub async fn setup_plan(app: AppHandle) -> Result<PlanView, String> {
     Ok(match items {
         Ok(items) => PlanView {
             missing,
+            tanpa_program,
             items,
             system_php: system_php_dir(&app_root),
             error: None,
         },
         Err(err) => PlanView {
             missing,
+            tanpa_program,
             items: Vec::new(),
             system_php: system_php_dir(&app_root),
             error: Some(err),

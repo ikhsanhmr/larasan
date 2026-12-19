@@ -90,6 +90,10 @@ pub struct ComponentView {
     pub id: String,
     pub display: String,
     pub installed: Vec<String>,
+    /// Versi yang foldernya ada di disk tetapi berkas programnya tidak. UI
+    /// menyebutnya apa adanya, bukan "Installed".
+    #[serde(default)]
+    pub tanpa_program: Vec<String>,
     pub active: Option<String>,
     /// SHA-256 yang akan dipakai Repair untuk versi aktif: yang tercatat saat
     /// versi itu dipasang, atau yang ditanam di aplikasi. UI memakainya untuk
@@ -322,6 +326,9 @@ impl Larasan {
         if let Some(pesan) = engine.pulihkan_cadangan_versi() {
             engine.state.load_notes.push(pesan);
         }
+        for pesan in engine.rekonsiliasi_versi_komponen() {
+            engine.state.load_notes.push(pesan);
+        }
         for catatan in &migrasi {
             crate::cleanup::catat(&engine.layout, catatan);
             engine.state.load_notes.push(catatan.clone());
@@ -351,6 +358,65 @@ impl Larasan {
             engine.state.load_notes.push(catatan);
         }
         Ok(engine)
+    }
+
+    /// Menyamakan catatan versi di state.json dengan isi disk saat aplikasi
+    /// dibuka.
+    ///
+    /// Dulu catatan ini tidak pernah disamakan dengan disk: state bisa menyebut
+    /// versi yang foldernya sudah tidak ada, dan bagian aplikasi yang membaca
+    /// state menjawab berbeda dari bagian yang memindai disk. Sekarang catatan
+    /// itu diperbaiki saat aplikasi dibuka, dan pengguna hanya diberi tahu
+    /// kalau ada versi tercatat yang hilang dari disk.
+    fn rekonsiliasi_versi_komponen(&mut self) -> Vec<String> {
+        let mut pesan: Vec<String> = Vec::new();
+        let ids: Vec<String> = self.state.components.keys().cloned().collect();
+        let mut berubah = false;
+        for id in ids {
+            let di_disk = version::installed_versions(&self.layout, &id).unwrap_or_default();
+            let Some(entry) = self.state.components.get_mut(&id) else {
+                continue;
+            };
+            let hilang: Vec<String> = entry
+                .versions
+                .iter()
+                .filter(|versi| !di_disk.iter().any(|ada| ada == *versi))
+                .cloned()
+                .collect();
+            entry
+                .versions
+                .retain(|versi| di_disk.iter().any(|ada| ada == versi));
+            for versi in &di_disk {
+                if !entry.versions.iter().any(|ada| ada == versi) {
+                    entry.versions.push(versi.clone());
+                }
+            }
+            version::sort_versions(&mut entry.versions);
+            let aktif_hilang = entry
+                .active
+                .as_deref()
+                .map(|aktif| !entry.versions.iter().any(|versi| versi == aktif))
+                .unwrap_or(false);
+            if aktif_hilang {
+                entry.active = entry.versions.last().cloned();
+            }
+            if !hilang.is_empty() {
+                berubah = true;
+                pesan.push(format!(
+                    "the saved component list was out of date: {} {} is no longer on disk, so the list was corrected",
+                    id,
+                    hilang.join(", ")
+                ));
+            }
+        }
+        if berubah {
+            if let Err(err) = self.state.save(&self.layout.state_file()) {
+                pesan.push(format!(
+                    "the corrected component list could not be saved: {err}"
+                ));
+            }
+        }
+        pesan
     }
 
     /// Menyesuaikan entri autostart dengan niat pengguna yang tersimpan.
@@ -553,10 +619,96 @@ impl Larasan {
         self.manager.cleanup_orphans()
     }
 
+    /// Versi aktif satu komponen menurut DISK, bukan menurut state.json.
+    ///
+    /// Dulu versi aktif dibaca dari state saja. Kalau state tidak mencatatnya
+    /// (berkas state baru dibuat sesudah folder data dipindahkan, atau sesudah
+    /// "start with default settings"), folder komponen tetap ada di disk tetapi
+    /// dianggap tidak terpasang: panel Components dan layar awal menulis
+    /// "Installed", sementara bilah status menulis "not installed" dan daftar
+    /// layanan kosong. Sekarang folder di disk yang menentukan, dengan versi
+    /// pilihan pengguna sebagai awalan.
+    fn versi_aktif_disk(&self, id: &str) -> Option<String> {
+        let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+        let tercatat = self.state.component(id);
+        // Versi yang foldernya ada tetapi berkas programnya tidak (pemasangan
+        // terputus, folder disalin sebagian) bukan versi yang bisa dipakai.
+        // Versi lengkap dipilih lebih dulu; kalau tidak ada satu pun, versi
+        // yang foldernya ada tetap dikembalikan supaya pesannya bisa menyebut
+        // "foldernya ada, programnya tidak ditemukan" alih-alih "not
+        // installed".
+        let lengkap = self.versi_lengkap(&di_disk, id);
+        if let Some(versi) = version::resolve_active(&lengkap, tercatat.active.as_deref()) {
+            return Some(versi.to_string());
+        }
+        version::resolve_active(&di_disk, tercatat.active.as_deref()).map(|versi| versi.to_string())
+    }
+
+    /// Berkas program yang menandai satu komponen benar-benar terpasang.
+    /// Komponen tanpa berkas penanda tunggal mengembalikan `None`.
+    fn program_komponen(id: &str) -> Option<&'static str> {
+        match id {
+            "apache" => Some("bin/httpd.exe"),
+            "nginx" => Some("nginx.exe"),
+            "php" => Some("php-cgi.exe"),
+            "mariadb" => Some("bin/mysqld.exe"),
+            "ngrok" => Some("ngrok.exe"),
+            "composer" => Some("composer.phar"),
+            _ => None,
+        }
+    }
+
+    /// Menyaring versi di disk menjadi yang berkas programnya benar-benar ada.
+    fn versi_lengkap(&self, di_disk: &[String], id: &str) -> Vec<String> {
+        let Some(program) = Self::program_komponen(id) else {
+            return di_disk.to_vec();
+        };
+        di_disk
+            .iter()
+            .filter(|versi| {
+                self.layout
+                    .component_version_dir(id, versi)
+                    .join(program)
+                    .is_file()
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Versi yang foldernya ada di disk tetapi berkas programnya tidak, untuk
+    /// komponen yang punya berkas penanda.
+    fn program_hilang(&self, id: &str, label: &str) -> Option<String> {
+        let program = Self::program_komponen(id)?;
+        let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+        let versi = version::resolve_active(&di_disk, self.state.component(id).active.as_deref())?;
+        if self
+            .versi_lengkap(&di_disk, id)
+            .iter()
+            .any(|ada| ada == versi)
+        {
+            return None;
+        }
+        Some(format!(
+            "{label} {versi} is on disk, but {program} was not found in that folder"
+        ))
+    }
+
+    /// Satu kalimat untuk komponen yang tidak bisa dipakai. Dua keadaan yang
+    /// berbeda bagi pengguna tidak boleh berbunyi sama: folder versi yang ada
+    /// tanpa programnya bukan "not installed".
+    fn catatan_komponen_mati(&self, id: &str, label: &str, ekor: &str) -> String {
+        if let Some(pesan) = self.program_hilang(id, label) {
+            return format!("{pesan}{ekor}");
+        }
+        format!("{label} is not installed{ekor}")
+    }
+
     fn component_exe(&self, id: &str, relative: &str) -> Option<PathBuf> {
-        let component = self.state.component(id);
-        let active = version::resolve_active(&component.versions, component.active.as_deref())?;
-        let path = self.layout.component_version_dir(id, active).join(relative);
+        let active = self.versi_aktif_disk(id)?;
+        let path = self
+            .layout
+            .component_version_dir(id, &active)
+            .join(relative);
         if path.exists() {
             Some(path)
         } else {
@@ -586,9 +738,8 @@ impl Larasan {
     }
 
     fn active_dir(&self, id: &str) -> Option<PathBuf> {
-        let component = self.state.component(id);
-        let active = version::resolve_active(&component.versions, component.active.as_deref())?;
-        Some(self.layout.component_version_dir(id, active))
+        let active = self.versi_aktif_disk(id)?;
+        Some(self.layout.component_version_dir(id, &active))
     }
 
     /// Menyusun ulang daftar service dari komponen yang benar-benar terpasang.
@@ -719,19 +870,13 @@ impl Larasan {
             // bukan port yang dihindari. Inilah yang membuat vhost tidak perlu
             // ditulis ulang setiap kali versi aktif berganti.
             if let Some(port) = tersimpan {
-                // Port tersimpan dipakai lagi kalau belum dipegang versi lain,
-                // bukan port yang dihindari, dan tidak diambil program lain.
-                // Kalau FPM versi ini sendiri yang memegangnya, port itu tetap
-                // milik kita.
-                let milik_kita = self
-                    .manager
-                    .status(&format!("php-{versi}"))
-                    .map(|status| status.running)
-                    .unwrap_or(false);
-                if !dipakai.contains(&port)
-                    && !hindari.contains(&port)
-                    && (milik_kita || crate::ports::is_free(port))
-                {
+                // Port tersimpan dipakai lagi apa pun keadaan port itu saat ini.
+                // Dulu di sini ada pemeriksaan "masih bebas?": hasilnya port
+                // satu versi berpindah sendiri antar-jalankan, dan situs,
+                // konfigurasi FastCGI, serta pengaturan pengguna menunjuk nomor
+                // yang berubah. Port yang sedang dipakai program lain sekarang
+                // gagal dengan pesan yang menyebut pemiliknya, bukan dipindah.
+                if !dipakai.contains(&port) && !hindari.contains(&port) {
                     dipakai.push(port);
                     peta.insert(versi.clone(), port);
                     continue;
@@ -742,18 +887,6 @@ impl Larasan {
             dipakai.push(port);
             peta.insert(versi.clone(), port);
             if tersimpan != Some(port) {
-                if let Some(lama) = tersimpan {
-                    let pemilik = crate::ports::port_owner(lama);
-                    crate::cleanup::catat(
-                        &self.layout,
-                        &format!(
-                            "PHP {versi}: port {lama} is in use{}, so Larasan switched to {port}",
-                            pemilik
-                                .map(|pid| format!(" (PID {pid})"))
-                                .unwrap_or_default()
-                        ),
-                    );
-                }
                 self.state.set_php_fpm_port(versi, port);
                 berubah = true;
             }
@@ -783,10 +916,12 @@ impl Larasan {
     ) -> Result<u16> {
         let mut calon = dasar;
         for _ in 0..200 {
+            // Tanpa memeriksa apakah port itu sedang bebas: nomor yang sama
+            // harus diberikan pada keadaan yang sama, dan port yang dipakai
+            // program lain dilaporkan saat start, bukan dihindari diam-diam.
             if !hindari.contains(&calon)
                 && !terpakai.contains(&calon)
                 && !milik_terpasang.contains(&calon)
-                && crate::ports::is_free(calon)
             {
                 return Ok(calon);
             }
@@ -922,8 +1057,10 @@ impl Larasan {
         };
         let web_spec = match web_exe {
             None => {
-                notes.push(format!(
-                    "{web_id} is not installed, so the web server cannot start yet"
+                notes.push(self.catatan_komponen_mati(
+                    web_id,
+                    web_id,
+                    ", so the web server cannot start yet",
                 ));
                 None
             }
@@ -1051,7 +1188,7 @@ impl Larasan {
                     );
                 }
             }
-            None => notes.push("PHP is not installed".to_string()),
+            None => notes.push(self.catatan_komponen_mati("php", "PHP", "")),
         }
 
         match self.component_exe("mariadb", "bin/mysqld.exe") {
@@ -1068,7 +1205,7 @@ impl Larasan {
                         .patient(),
                 );
             }
-            None => notes.push("MariaDB is not installed".to_string()),
+            None => notes.push(self.catatan_komponen_mati("mariadb", "MariaDB", "")),
         }
 
         for entry in self.custom_services() {
@@ -1231,6 +1368,12 @@ impl Larasan {
     }
 
     pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
+        // Port PHP yang dipakai program lain: jangan dipindah dan jangan
+        // dibiarkan gagal bind tanpa penjelasan. Pesannya menyebut port,
+        // pemiliknya, dan dua jalan keluar yang bisa diambil pengguna.
+        if id == "php" || id.starts_with("php-") {
+            self.periksa_port_php_bebas(id)?;
+        }
         // Konfigurasi web server diperiksa tepat sebelum start. Conf dari
         // folder Apache lama, atau modul yang tidak ada di paketnya, membuat
         // httpd berhenti sebelum membuka port dengan pesan yang tidak menyebut
@@ -1244,12 +1387,9 @@ impl Larasan {
         // B-23: datadir MariaDB harus diinisialisasi lebih dulu. Tanpa ini
         // mysqld berhenti dengan "Table 'mysql.plugin' doesn't exist", jadi
         // pada instalasi baru service database tidak pernah menyala.
-        let catatan_port = self.pastikan_port_bebas(id);
+        self.pastikan_port_bebas(id)?;
         self.ensure_database_initialised(id)?;
         let mut status = self.manager.start(id)?;
-        if let Some(note) = catatan_port {
-            status.detail = format!("{}; {note}", status.detail);
-        }
         if let Some(result) = self.prepare_database_access(id) {
             match result {
                 Ok(note) => status.detail = format!("{}; {note}", status.detail),
@@ -1268,6 +1408,41 @@ impl Larasan {
             self.ekstensi_php = self.periksa_ekstensi_php();
         }
         Ok(status)
+    }
+
+    /// Memastikan port FastCGI satu layanan PHP tidak dipegang program lain.
+    ///
+    /// Port setiap versi PHP tetap dan tersimpan di state, jadi port yang
+    /// sedang dipakai bukan alasan untuk memindah nomor: layanannya gagal
+    /// dengan kalimat yang menyebut pemilik port dan pilihan yang tersedia.
+    fn periksa_port_php_bebas(&mut self, id: &str) -> Result<()> {
+        let (display, port) = match self.manager.spec(id) {
+            Some(spec) => match spec.ports.first() {
+                Some(&port) => (spec.display.clone(), port),
+                None => return Ok(()),
+            },
+            None => return Ok(()),
+        };
+        let milik_kita = self
+            .manager
+            .status(id)
+            .map(|status| status.running)
+            .unwrap_or(false);
+        if milik_kita || crate::ports::is_free(port) {
+            return Ok(());
+        }
+        let pemilik = crate::ports::port_owner(port);
+        let nama = pemilik
+            .and_then(crate::platform::process_name)
+            .map(|nama| format!(" by {nama}"))
+            .unwrap_or_default();
+        let pid = pemilik
+            .map(|pid| format!(" (PID {pid})"))
+            .unwrap_or_default();
+        Err(Error::config(format!(
+            "{} cannot start: its FastCGI port {port} is in use{nama}{pid}. Choose another PHP FastCGI port in Preferences, or stop that program.",
+            display
+        )))
     }
 
     /// Membuat user dan database awal setelah service database menyala.
@@ -1324,7 +1499,7 @@ impl Larasan {
     /// port baru ke pengaturan dan ke konfigurasi service, lalu melaporkannya.
     /// Service yang sedang menyala tidak pernah diubah portnya: portnya memang
     /// sedang dipakai prosesnya sendiri.
-    fn pastikan_port_bebas(&mut self, id: &str) -> Option<String> {
+    fn pindahkan_port_bebas(&mut self, id: &str) -> Option<String> {
         if self
             .manager
             .status(id)
@@ -1367,6 +1542,48 @@ impl Larasan {
         ))
     }
 
+    /// Memastikan port web server atau database tidak dipegang program lain.
+    ///
+    /// Dulu port HTTP/MySQL dipindah diam-diam lalu disimpan, jadi alamat situs
+    /// pengguna berubah sendiri tanpa ia setujui. Sekarang start gagal dengan
+    /// kalimat yang menyebut port dan pemiliknya, plus dua jalan keluar; port
+    /// yang tersimpan tidak berubah. Pemindahan hanya terjadi kalau pengguna
+    /// menekan tombolnya (`pindahkan_port_bebas`).
+    fn pastikan_port_bebas(&mut self, id: &str) -> Result<()> {
+        if self
+            .manager
+            .status(id)
+            .map(|status| status.running)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let (label, port) = match id {
+            "apache" | "nginx" => ("HTTP", self.state.settings.http_port),
+            "mysql" => ("MySQL", self.state.settings.mysql_port),
+            _ => return Ok(()),
+        };
+        if crate::ports::is_free(port) {
+            return Ok(());
+        }
+        let pemilik = crate::ports::port_owner(port);
+        let nama = pemilik
+            .and_then(crate::platform::process_name)
+            .map(|nama| format!(" by {nama}"))
+            .unwrap_or_default();
+        let pid = pemilik
+            .map(|pid| format!(" (PID {pid})"))
+            .unwrap_or_default();
+        let setting = if id == "mysql" {
+            "MySQL port"
+        } else {
+            "HTTP port"
+        };
+        Err(Error::config(format!(
+            "{id} cannot start: its {label} port {port} is in use{nama}{pid}. Choose another {setting} in Preferences, or stop that program."
+        )))
+    }
+
     /// Memilih ulang port untuk web server dan database sekarang juga.
     ///
     /// Dipakai tombol "pilih port lain": hanya port yang benar-benar dipakai
@@ -1374,7 +1591,7 @@ impl Larasan {
     pub fn choose_free_ports(&mut self) -> Result<Vec<String>> {
         let mut catatan = Vec::new();
         for id in ["apache", "nginx", "mysql"] {
-            if let Some(note) = self.pastikan_port_bebas(id) {
+            if let Some(note) = self.pindahkan_port_bebas(id) {
                 catatan.push(note);
             }
         }
@@ -1393,12 +1610,9 @@ impl Larasan {
     }
 
     pub fn restart_service(&mut self, id: &str) -> Result<ServiceStatus> {
-        let catatan_port = self.pastikan_port_bebas(id);
+        self.pastikan_port_bebas(id)?;
         self.ensure_database_initialised(id)?;
-        let mut status = self.manager.restart(id)?;
-        if let Some(note) = catatan_port {
-            status.detail = format!("{}; {note}", status.detail);
-        }
+        let status = self.manager.restart(id)?;
         self.catat_keinginan(id, true);
         Ok(status)
     }
@@ -1608,11 +1822,12 @@ impl Larasan {
             if id == "apache" && !apache_siap {
                 continue;
             }
-            // Port yang dipegang program lain tidak pernah dipakai: Larasan
-            // pindah ke port bebas dan melaporkannya, bukan gagal setengah
-            // jalan lalu meninggalkan proses yatim.
-            if let Some(note) = self.pastikan_port_bebas(&id) {
-                report.notes.push(format!("{id}: {note}"));
+            // Port yang dipegang program lain: layanan ini dilaporkan gagal
+            // dengan alasannya, bukan dipindah ke port lain. Port yang berubah
+            // sendiri membuat alamat situs pengguna ikut berubah.
+            if let Err(err) = self.pastikan_port_bebas(&id) {
+                report.failed.push(format!("{id}: {err}"));
+                continue;
             }
             if let Err(err) = self.ensure_database_initialised(&id) {
                 report.failed.push(format!("{id}: {err}"));
@@ -2831,11 +3046,26 @@ impl Larasan {
         // "php-<versi lama>"), jadi id lama tidak bisa dipakai lagi sesudahnya.
         let php_berjalan: Vec<String> = if id == "php" {
             let status = self.manager.statuses();
-            status
+            let menyala: Vec<String> = status
                 .iter()
                 .filter(|status| status.running)
                 .filter_map(|status| self.versi_dari_id_php(&status.id))
-                .collect()
+                .collect();
+            // Proses yang berjalan harus dihentikan sebelum id layanannya
+            // berubah: proses versi lama masih memegang port versi itu, dan
+            // port setiap versi sekarang TETAP (tidak dipindah saat dipakai).
+            // Tanpa penghentian ini, versi lama tidak bisa menyala lagi dengan
+            // id barunya karena portnya dipegang proses yang salah id.
+            let id_menyala: Vec<String> = status
+                .iter()
+                .filter(|status| status.running)
+                .filter(|status| self.versi_dari_id_php(&status.id).is_some())
+                .map(|status| status.id.clone())
+                .collect();
+            for layanan in id_menyala {
+                let _ = self.manager.stop(&layanan);
+            }
+            menyala
         } else {
             Vec::new()
         };
@@ -2868,6 +3098,10 @@ impl Larasan {
         // lain tetap dinyalakan.
         if id == "php" {
             let mut laporan = ActionReport::default();
+            // PHP tadinya menyala: versi aktif yang baru ikut dinyalakan,
+            // supaya mengganti versi aktif tidak mematikan PHP untuk situs yang
+            // mengikuti versi aktif.
+            let ada_yang_menyala = !php_berjalan.is_empty();
             for versi in php_berjalan {
                 let id_baru = self.id_layanan_php(&versi);
                 if self.manager.spec(&id_baru).is_none() {
@@ -2878,6 +3112,12 @@ impl Larasan {
                 match self.start_service(&id_baru) {
                     Ok(_) => laporan.started.push(id_baru),
                     Err(err) => laporan.failed.push(format!("{id_baru}: {err}")),
+                }
+            }
+            if ada_yang_menyala && self.manager.spec("php").is_some() {
+                match self.start_service("php") {
+                    Ok(_) => laporan.started.push("php".to_string()),
+                    Err(err) => laporan.failed.push(format!("php: {err}")),
                 }
             }
             self.catat_hasil_php(&laporan);
@@ -3013,13 +3253,29 @@ impl Larasan {
     }
 
     /// Komponen yang belum punya satu versi pun terpasang.
+    /// Komponen yang belum bisa dipakai. Ukurannya sama dengan bagian lain
+    /// aplikasi: berkas programnya ada di disk. Folder versi tanpa program
+    /// termasuk belum bisa dipakai, dan `komponen_tanpa_program` menyebutnya
+    /// supaya UI bisa membedakan dua keadaan itu.
     pub fn missing_components(&self) -> Vec<String> {
         ["apache", "php", "mariadb"]
             .iter()
             .filter(|id| {
-                version::installed_versions(&self.layout, id)
-                    .map(|list| list.is_empty())
-                    .unwrap_or(true)
+                let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+                self.versi_lengkap(&di_disk, id).is_empty()
+            })
+            .map(|id| id.to_string())
+            .collect()
+    }
+
+    /// Komponen yang folder versinya ada di disk tetapi berkas programnya
+    /// tidak ditemukan.
+    pub fn komponen_tanpa_program(&self) -> Vec<String> {
+        ["apache", "php", "mariadb"]
+            .iter()
+            .filter(|id| {
+                let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+                !di_disk.is_empty() && self.versi_lengkap(&di_disk, id).is_empty()
             })
             .map(|id| id.to_string())
             .collect()
@@ -3106,8 +3362,14 @@ impl Larasan {
         let mut views: Vec<ComponentView> = Vec::new();
         for template in crate::catalog::templates() {
             let component = self.state.component(&template.id);
-            let installed =
+            let di_disk =
                 version::installed_versions(&self.layout, &template.id).unwrap_or_default();
+            let installed = self.versi_lengkap(&di_disk, &template.id);
+            let tanpa_program: Vec<String> = di_disk
+                .iter()
+                .filter(|versi| !installed.iter().any(|ada| ada == *versi))
+                .cloned()
+                .collect();
             let active = version::resolve_active(&installed, component.active.as_deref())
                 .map(|value| value.to_string());
             let repair_checksum = active
@@ -3129,6 +3391,7 @@ impl Larasan {
                 id: template.id.clone(),
                 display: template.display.clone(),
                 installed,
+                tanpa_program,
                 active,
                 repair_checksum,
                 ports,
@@ -7598,6 +7861,46 @@ mod tests {
         );
     }
 
+    /// Satu tombol layanan hanya menyalakan layanan itu. Dulu tidak ada uji
+    /// yang menjaganya, padahal permintaannya jelas: menekan tombol PHP tidak
+    /// boleh ikut menyalakan web server atau database.
+    #[cfg(unix)]
+    #[test]
+    fn start_service_hanya_menyalakan_layanan_yang_diminta() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for nama in ["blog", "shop"] {
+            let situs = engine.layout().www().join(nama);
+            std::fs::create_dir_all(&situs).expect("situs");
+            std::fs::write(
+                situs.join("Procfile"),
+                "web: sleep 40
+",
+            )
+            .expect("procfile");
+        }
+        engine.rebuild_specs();
+
+        let status = engine
+            .start_service("blog:web")
+            .expect("start layanan blog");
+        assert!(status.running, "detail: {}", status.detail);
+
+        let menyala: Vec<String> = engine
+            .statuses_uji()
+            .into_iter()
+            .filter(|status| status.running)
+            .map(|status| status.id)
+            .collect();
+        assert_eq!(
+            menyala,
+            vec!["blog:web".to_string()],
+            "hanya layanan yang diminta yang boleh menyala"
+        );
+
+        let _ = engine.stop_all();
+    }
+
     #[test]
     fn layanan_procfile_meneruskan_nama_situs_dan_nama_entri() {
         let dir = crate::testutil::tempdir_aman();
@@ -7641,6 +7944,187 @@ mod tests {
         std::fs::create_dir_all(&toko).expect("mkdir");
         std::fs::write(toko.join("index.php"), "<?php").expect("index");
         assert!(engine.site_services("toko").expect("daftar").is_empty());
+    }
+
+    /// Cacat dari tangkapan layar 0.1.15: komponen ada di disk, state.json
+    /// tidak mencatatnya (state baru dibuat sesudah folder data dipindahkan),
+    /// sehingga layar awal menulis "Installed" sementara bilah status menulis
+    /// "not installed" dan daftar layanan kosong.
+    ///
+    /// Satu sumber kebenaran: folder di disk. Uji ini menuntut keduanya
+    /// sepakat, dan tidak ada kalimat "not installed" untuk komponen yang
+    /// berkasnya ada.
+    #[test]
+    fn komponen_di_disk_tetapi_tidak_tercatat_di_state_tetap_terpasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Folder komponen ada, state tidak mencatat satu pun.
+        for (id, versi, relative) in [
+            ("apache", "2.4.72", "bin/httpd.exe"),
+            ("php", "8.4.29", "php-cgi.exe"),
+            ("mariadb", "11.4.4", "bin/mysqld.exe"),
+        ] {
+            let exe = engine
+                .layout()
+                .component_version_dir(id, versi)
+                .join(relative);
+            std::fs::create_dir_all(exe.parent().expect("folder")).expect("folder komponen");
+            std::fs::write(&exe, "").expect("tulis exe");
+        }
+        assert!(
+            engine.state.component("apache").versions.is_empty(),
+            "prasyarat: state tidak mencatat versi apa pun"
+        );
+
+        // Panel Components dan layar awal membaca dari sini.
+        let tampil = engine.components();
+        let apache = tampil
+            .iter()
+            .find(|item| item.id == "apache")
+            .expect("apache");
+        assert_eq!(
+            apache.installed,
+            vec!["2.4.72".to_string()],
+            "komponen di disk harus terlihat terpasang"
+        );
+        assert_eq!(apache.active.as_deref(), Some("2.4.72"));
+
+        // Bilah status membaca dari sini: tidak boleh bertentangan. Versi aktif
+        // yang sama harus ditemukan dari disk, termasuk oleh pencari berkas
+        // program yang dipakai penyusunan daftar layanan.
+        assert!(
+            engine.component_exe("apache", "bin/httpd.exe").is_some(),
+            "httpd.exe harus ditemukan dari disk"
+        );
+        assert!(
+            engine.component_exe("php", "php-cgi.exe").is_some(),
+            "php-cgi.exe harus ditemukan dari disk"
+        );
+        let snap = engine.snapshot();
+        let ids: Vec<&str> = snap.services.iter().map(|item| item.id.as_str()).collect();
+        assert!(
+            ids.contains(&"mysql"),
+            "layanan yang komponennya lengkap harus terdaftar: {ids:?}"
+        );
+        let catatan = snap.notes.join(" | ");
+        for salah in [
+            "apache is not installed",
+            "PHP is not installed",
+            "MariaDB is not installed",
+        ] {
+            assert!(
+                !catatan.contains(salah),
+                "bilah status tidak boleh menyebut \"{salah}\" saat berkasnya ada: {catatan}"
+            );
+        }
+    }
+
+    /// Cacat layar 0.1.15: folder versi ada tetapi berkas programnya tidak.
+    /// Keadaan ini berbeda dari "not installed" dan harus berbunyi apa adanya,
+    /// karena sesudah paket bawaan dipasang justru inilah yang paling mungkin
+    /// terjadi (folder dibuat, ekstraksi terputus).
+    #[test]
+    fn folder_versi_tanpa_program_disebut_apa_adanya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for (id, versi, sisa) in [
+            ("apache", "2.4.72", "conf/httpd.conf"),
+            ("php", "8.4.29", "php.ini"),
+            ("mariadb", "11.4.4", "bin/my.ini"),
+        ] {
+            let berkas = engine.layout().component_version_dir(id, versi).join(sisa);
+            std::fs::create_dir_all(berkas.parent().expect("folder")).expect("folder versi");
+            std::fs::write(&berkas, "").expect("tulis berkas");
+        }
+
+        // Panel Components: tidak boleh menyebutnya terpasang, tetapi versinya
+        // tetap tercatat sebagai folder tanpa program.
+        let tampil = engine.components();
+        for (id, versi) in [
+            ("apache", "2.4.72"),
+            ("php", "8.4.29"),
+            ("mariadb", "11.4.4"),
+        ] {
+            let item = tampil
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap_or_else(|| panic!("{id}"));
+            assert!(
+                item.installed.is_empty(),
+                "{id} tanpa program tidak boleh terlihat terpasang: {:?}",
+                item.installed
+            );
+            assert_eq!(
+                item.tanpa_program,
+                vec![versi.to_string()],
+                "{id}: folder versi tanpa program harus tercatat"
+            );
+        }
+
+        // Bilah status menyebut keadaannya, bukan "not installed".
+        let catatan = engine.snapshot().notes.join(" | ");
+        for (label, berkas) in [
+            ("apache 2.4.72", "bin/httpd.exe"),
+            ("PHP 8.4.29", "php-cgi.exe"),
+            ("MariaDB 11.4.4", "bin/mysqld.exe"),
+        ] {
+            let diharap = format!("{label} is on disk, but {berkas} was not found in that folder");
+            assert!(
+                catatan.contains(&diharap),
+                "catatan harus menyebut \"{diharap}\": {catatan}"
+            );
+        }
+        for salah in ["PHP is not installed", "MariaDB is not installed"] {
+            assert!(
+                !catatan.contains(salah),
+                "folder versi yang ada tidak boleh disebut \"{salah}\": {catatan}"
+            );
+        }
+    }
+
+    /// Catatan versi di state.json yang berkasnya sudah tidak ada di disk
+    /// diperbaiki saat aplikasi dibuka, bukan dibiarkan menjadi jawaban kedua
+    /// yang berbeda dari panel.
+    #[test]
+    fn catatan_versi_state_di_disk_diperbaiki_saat_dibuka() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Disk hanya punya 2.4.72.
+        let exe = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72")
+            .join("bin/httpd.exe");
+        std::fs::create_dir_all(exe.parent().expect("folder")).expect("folder");
+        std::fs::write(&exe, "").expect("tulis exe");
+        // State menyebut versi lama yang foldernya tidak ada.
+        let catatan = engine
+            .state_mut()
+            .components
+            .entry("apache".into())
+            .or_default();
+        catatan.versions = vec!["2.4.60".to_string()];
+        catatan.active = Some("2.4.60".to_string());
+        let layout = engine.layout().clone();
+        engine.save().expect("simpan state");
+        drop(engine);
+
+        let mut dibuka = Larasan::open(layout).expect("buka ulang");
+        let apache = dibuka.state().component("apache");
+        assert_eq!(
+            apache.versions,
+            vec!["2.4.72".to_string()],
+            "versi yang tidak ada di disk harus dibuang, yang ada harus dicatat"
+        );
+        assert_eq!(
+            apache.active.as_deref(),
+            Some("2.4.72"),
+            "versi aktif harus menunjuk versi yang ada di disk"
+        );
+        let catatan = dibuka.snapshot().notes.join(" | ");
+        assert!(
+            catatan.contains("no longer on disk"),
+            "pengguna harus diberi tahu catatannya diperbaiki: {catatan}"
+        );
     }
 
     /// B-23: blok hosts lama tanpa penutup harus diberitahukan ke pengguna,
@@ -8023,8 +8507,85 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
     }
 
+    /// Port MySQL yang dipegang program lain: start gagal dengan penjelasan,
+    /// dan pengaturan port pengguna tidak diubah diam-diam.
     #[test]
-    fn port_versi_php_dipindah_kalau_sudah_dipakai_program_lain() {
+    fn port_mysql_yang_dipakai_program_lain_gagal_dan_port_tidak_pindah() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let pendudukan = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ikat port");
+        let port = pendudukan.local_addr().expect("alamat").port();
+        engine.state_mut().settings.mysql_port = port;
+
+        let pesan = engine
+            .start_service("mysql")
+            .expect_err("port yang dipakai program lain harus gagal")
+            .to_string();
+        assert!(pesan.contains(&format!("port {port}")), "{pesan}");
+        assert!(pesan.contains("is in use"), "{pesan}");
+        assert!(
+            pesan.contains("Preferences") && pesan.contains("stop that program"),
+            "dua jalan keluar harus disebut: {pesan}"
+        );
+        assert_eq!(
+            engine.settings().mysql_port,
+            port,
+            "port pengguna tidak boleh dipindah diam-diam"
+        );
+        drop(pendudukan);
+    }
+
+    /// Port versi PHP yang dipegang program lain: layanannya gagal dengan
+    /// kalimat yang menyebut port dan dua jalan keluar, bukan dipindah
+    /// diam-diam ke nomor lain.
+    #[test]
+    fn port_php_yang_dipakai_program_lain_gagal_dengan_penjelasan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        let versi_dir = engine.layout().component_version_dir("php", "8.2.20");
+        std::fs::create_dir_all(&versi_dir).expect("folder versi");
+        std::fs::write(versi_dir.join("php-cgi.exe"), "").expect("exe versi");
+        engine.state_mut().set_active("php", "8.2.20");
+
+        // Port yang benar-benar dipegang proses lain: pendengar milik uji ini
+        // sendiri, bukan port yang "biasanya" terpakai di mesin.
+        let pendudukan = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ikat port");
+        let port = pendudukan.local_addr().expect("alamat").port();
+        engine.state_mut().set_php_fpm_port("8.2.20", port);
+        engine.rebuild_specs();
+
+        let pesan = engine
+            .start_service("php")
+            .expect_err("port yang dipakai program lain harus gagal")
+            .to_string();
+        assert!(pesan.contains(&format!("port {port}")), "{pesan}");
+        assert!(pesan.contains("is in use"), "{pesan}");
+        assert!(
+            pesan.contains("Preferences") && pesan.contains("stop that program"),
+            "dua jalan keluar harus disebut: {pesan}"
+        );
+        if let Some(pid) = crate::ports::port_owner(port) {
+            assert!(
+                pesan.contains(&format!("PID {pid}")),
+                "pemilik port harus disebut kalau terbaca: {pesan}"
+            );
+        }
+        assert_eq!(
+            engine.state.php_fpm_port("8.2.20"),
+            Some(port),
+            "kegagalan tidak boleh memindah port tersimpan"
+        );
+        drop(pendudukan);
+    }
+
+    /// Port satu versi PHP ditentukan state, bukan hasil memindai port bebas.
+    /// Dulu port dipindah diam-diam kalau sedang dipakai program lain, dan
+    /// hasilnya port berpindah sendiri antar-jalankan.
+    #[test]
+    fn port_versi_php_tetap_walau_sedang_dipakai_program_lain() {
         let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         for nama in ["blog", "toko"] {
@@ -8059,17 +8620,22 @@ mod tests {
         };
 
         engine.rebuild_specs();
-        let baru = engine
+        let sesudah = engine
             .state
             .php_fpm_port("8.2.20")
-            .expect("port pengganti harus tercatat");
-        assert_ne!(baru, lama, "port yang dipakai program lain harus dipindah");
-        let log = std::fs::read_to_string(engine.layout().logs().join("larasan.log")).expect("log");
-        assert!(
-            log.contains(&format!("port {lama} is in use"))
-                && log.contains(&format!("switched to {baru}")),
-            "perpindahan port harus tercatat: {log}"
+            .expect("port versi harus tetap tercatat");
+        assert_eq!(
+            sesudah, lama,
+            "port tersimpan tidak boleh dipindah walau sedang dipakai program lain"
         );
+        // Spesifikasi tetap memakai port tersimpan itu; kegagalan bind-nya
+        // dilaporkan oleh layanannya sendiri, bukan dengan memindah nomor.
+        let spec = engine
+            .specs_uji()
+            .into_iter()
+            .find(|spec| spec.id == "php-8.2.20")
+            .expect("spec versi itu harus ada");
+        assert_eq!(spec.ports[0], lama);
         drop(pendudukan);
     }
 
@@ -8141,6 +8707,10 @@ mod tests {
         }
         engine.state_mut().set_active("php", "8.2.20");
         engine.state_mut().set_active("php", "8.3.14");
+        // Port disiapkan uji ini sendiri, bukan hasil memindai port bebas:
+        // hasilnya harus sama di mesin mana pun.
+        engine.state_mut().set_php_fpm_port("8.2.20", 9112);
+        engine.state_mut().set_php_fpm_port("8.3.14", 9113);
         engine.set_site_php("toko", "8.2.20").expect("versi toko");
 
         // Start All menyalakan tepat spesifikasi yang dibangun di sini: satu
@@ -8175,6 +8745,13 @@ mod tests {
             .map(|spec| spec.ports[0])
             .collect();
         assert_eq!(port_sebelum, port_sesudah, "port tidak boleh berubah-ubah");
+        let mut urut = port_sebelum.clone();
+        urut.sort();
+        assert_eq!(
+            urut,
+            vec![9112, 9113],
+            "port harus berasal dari state yang disiapkan uji: {port_sebelum:?}"
+        );
         assert_eq!(
             port_sebelum.len(),
             2,

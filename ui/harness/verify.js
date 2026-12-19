@@ -329,6 +329,28 @@ const openPath = async (doc, labels) => {
     await wait(950);
     return frameNode;
   };
+  // Cacat layar 0.1.15: folder versi ada di disk tetapi berkas programnya
+  // tidak. Keadaan ini bukan "Installed" dan bukan "not installed": panduan,
+  // panel, dan bilah status harus menyebut hal yang sama.
+  const hilangFrame = await frame("programhilang=1");
+  const hilangTeks = hilangFrame.contentWindow.document.body.textContent;
+  ok(
+    "komponen: folder versi tanpa program disebut apa adanya",
+    hilangTeks.includes("is on disk, but its program was not found") &&
+      hilangTeks.includes("bin/httpd.exe was not found in that folder") &&
+      !hilangTeks.includes("Installed: Apache") &&
+      !hilangTeks.includes("PHP is not installed") &&
+      !hilangTeks.includes("MariaDB is not installed"),
+    [
+      hilangTeks.includes("is on disk, but its program was not found") ? "panduan benar" : "panduan tidak menyebut",
+      hilangTeks.includes("bin/httpd.exe was not found in that folder") ? "bilah status benar" : "bilah status tidak menyebut",
+      hilangTeks.includes("Installed: Apache") ? "masih ada Installed: Apache" : "",
+      hilangTeks.includes("PHP is not installed") ? "masih ada PHP is not installed" : "",
+      hilangTeks.includes("MariaDB is not installed") ? "masih ada MariaDB is not installed" : "",
+    ].filter(Boolean).join(" / "),
+  );
+  hilangFrame.remove();
+
   const syncBanner = async (query) => {
     const frameNode = await frame(query);
     const doc = frameNode.contentWindow.document;
