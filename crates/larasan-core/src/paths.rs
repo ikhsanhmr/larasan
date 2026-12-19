@@ -815,7 +815,15 @@ impl Layout {
             // migrasi sebelumnya) tidak boleh membuat state lama diabaikan,
             // karena aplikasi lalu memakai pengaturan bawaan selamanya.
             let tujuan_terisi = if label == "settings and data" {
+                // B-02: folder data yang sudah berisi apa pun digabung, bukan
+                // ditolak. Dulu syaratnya hanya state.json, sehingga folder
+                // tujuan yang berisi hal lain menggagalkan seluruh migrasi
+                // dengan "Directory not empty" yang tidak bisa dipulihkan.
                 baru.join("state.json").is_file()
+                    || (baru.exists()
+                        && std::fs::read_dir(&baru)
+                            .map(|isi| isi.flatten().next().is_some())
+                            .unwrap_or(false))
             } else if label == "site certificates" {
                 baru.exists()
                     && std::fs::read_dir(&baru)
