@@ -4199,11 +4199,57 @@ impl Larasan {
         }
     }
 
+    /// Apakah folder proyek masih di folder pemasangan padahal tujuannya sudah
+    /// ada. Menghasilkan pesan yang sama kuatnya dengan kegagalan data, karena
+    /// akibatnya sama: situs pengguna hilang kalau Larasan dicopot.
+    fn proyek_tertinggal(&self, catatan: &[String]) -> Option<String> {
+        // Hanya berlaku kalau folder proyek yang dipakai bukan folder lama itu
+        // sendiri: pada mode portabel keduanya sama, dan tidak ada yang perlu
+        // dipindah.
+        let lama = self.layout.root().join("www");
+        if self.layout.www() == lama {
+            return None;
+        }
+        let berisi = std::fs::read_dir(&lama)
+            .map(|isi| isi.flatten().next().is_some())
+            .unwrap_or(false);
+        if !berisi {
+            return None;
+        }
+        if lama.join("dipakai-sementara").is_file() {
+            return None;
+        }
+        let sebab = catatan
+            .iter()
+            .filter(|baris| baris.contains("projects") && baris.contains("left in"))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sebab = if sebab.is_empty() {
+            "the sites folder is still in the program folder and could not be moved".to_string()
+        } else {
+            sebab
+        };
+        Some(format!(
+            "Larasan could not move your sites folder to {}. It is still in {}, so every site in it will be lost if Larasan is uninstalled. Cause: {sebab}",
+            self.layout.www().display(),
+            lama.display()
+        ))
+    }
+
     /// Apakah data lama masih di folder aplikasi padahal data baru tidak ada.
     /// Kalau ya, aplikasi sedang berjalan dengan pengaturan bawaan dan
     /// pengguna harus tahu, bukan dibiarkan menebak.
     fn hitung_migrasi_gagal(&self, catatan: &[String]) -> Option<String> {
         let home = self.layout.home()?;
+        // Proyek bisa tertinggal walau data dan sertifikat sudah pindah. Dulu
+        // satu-satunya tanda adalah satu baris banner, dan pengguna membacanya
+        // sebagai hal sepele padahal uninstaller menghapus folder pemasangan
+        // beserta situs di dalamnya. Keadaannya sekarang memakai layar
+        // kegagalan yang sama dengan data.
+        if let Some(pesan) = self.proyek_tertinggal(catatan) {
+            return Some(pesan);
+        }
         let lama = self.layout.root().join("data");
         if !lama.is_dir() {
             return None;
@@ -9629,6 +9675,42 @@ mod tes_a1_a2 {
 #[cfg(test)]
 mod tes_migrasi_layar {
     use super::*;
+
+    #[test]
+    fn m1_proyek_tertinggal_memakai_layar_kegagalan_bukan_hanya_banner() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        // Situs masih di folder pemasangan, sedangkan folder tujuan sudah berisi
+        // berkas lain sehingga migrasi menolak memindahkannya.
+        std::fs::create_dir_all(root.join("www/toko")).expect("www lama");
+        std::fs::write(root.join("www/toko/index.php"), "<?php").expect("index");
+        std::fs::create_dir_all(&projects).expect("tujuan");
+        std::fs::write(projects.join("milik-pengguna.txt"), "jangan disentuh").expect("isi");
+
+        crate::testutil::loloskan_penjaga();
+        let layout = Layout::with_home(&root, &home, &projects);
+        let mut engine = Larasan::open(layout).expect("buka engine");
+        let pesan = engine
+            .snapshot()
+            .migrasi_gagal
+            .expect("proyek tertinggal harus memakai layar kegagalan, bukan hanya banner");
+        assert!(pesan.contains("sites folder"), "{pesan}");
+        assert!(
+            pesan.contains(&root.join("www").display().to_string()),
+            "folder lama harus disebut: {pesan}"
+        );
+        assert!(
+            pesan.contains(&projects.display().to_string()),
+            "folder tujuan harus disebut: {pesan}"
+        );
+        // Berkas pengguna di folder tujuan tidak tersentuh.
+        assert_eq!(
+            std::fs::read_to_string(projects.join("milik-pengguna.txt")).expect("baca"),
+            "jangan disentuh"
+        );
+    }
 
     #[test]
     fn migrasi_gagal_tampil_dan_bisa_disahkan() {

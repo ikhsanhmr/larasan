@@ -2229,9 +2229,15 @@ function renderMigrasiGagal(): void {
   box.innerHTML = "";
   box.classList.remove("hidden");
 
+  // Pesan backend menyebut apa yang tertinggal: folder data atau folder situs.
+  // Judul dan daftar folder mengikuti, supaya layar ini tidak menyebut folder
+  // data untuk masalah folder situs.
+  const soalSitus = pesan.includes("sites folder");
   const title = document.createElement("h2");
   title.className = "keadaan-judul";
-  title.textContent = "Larasan could not move your data folder.";
+  title.textContent = soalSitus
+    ? "Larasan could not move your sites folder."
+    : "Larasan could not move your data folder.";
 
   const jaminan = document.createElement("p");
   jaminan.className = "keadaan-jaminan";
@@ -2255,8 +2261,13 @@ function renderMigrasiGagal(): void {
     dd.textContent = nilai;
     paths.append(dt, dd);
   };
-  tambahPath("Old folder", snapshot?.folder_data_lama);
-  tambahPath("New folder", snapshot?.folder_data_baru);
+  if (soalSitus) {
+    tambahPath("Old folder", snapshot?.root ? snapshot.root.replace(/[\\/]+$/, "") + "\\www" : null);
+    tambahPath("New folder", snapshot?.www_path);
+  } else {
+    tambahPath("Old folder", snapshot?.folder_data_lama);
+    tambahPath("New folder", snapshot?.folder_data_baru);
+  }
 
   const actions = document.createElement("div");
   actions.className = "dash-error-actions keadaan-actions";

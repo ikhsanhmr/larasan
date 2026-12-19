@@ -178,11 +178,37 @@ pub(crate) fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
             None => true,
         };
     };
-    match crate::platform::process_exe(pid) {
-        Some(sekarang) => sama_exe(&sekarang, tercatat),
-        // Jalur tidak bisa dibaca (hak akses): anggap masih dipegang, dan
-        // pemanggil menampilkan pesan yang menyebut berkas kuncinya.
-        None => true,
+    let nama = crate::platform::process_name(pid);
+    let exe = crate::platform::process_exe(pid);
+    putuskan_pemegang(nama.as_deref(), exe.as_deref(), Some(tercatat))
+}
+
+/// Keputusan "kunci masih dipegang" tanpa membaca apa pun dari sistem, supaya
+/// bisa diuji.
+///
+/// Jalur exe pemegang kunci bisa tidak terbaca karena hak akses (proses lain
+/// berjalan sebagai Administrator). Dulu keadaan itu langsung dianggap
+/// "dipegang", dan akibatnya Larasan bisa menampilkan "already running" padahal
+/// tidak ada Larasan lain, tanpa jalan keluar bagi pemilik selain mengakhiri
+/// proses. Sekarang: kalau nama prosesnya terbaca dan bukan Larasan, kunci
+/// dianggap sisa; kalau nama pun tidak terbaca, kunci dianggap sisa supaya
+/// pemilik tidak terkurung. Yang tetap dipegang hanya proses yang jelas-jelas
+/// Larasan.
+pub(crate) fn putuskan_pemegang(
+    nama: Option<&str>,
+    exe_sekarang: Option<&Path>,
+    tercatat: Option<&Path>,
+) -> bool {
+    if let Some(sekarang) = exe_sekarang {
+        if let Some(tercatat) = tercatat.filter(|path| !path.as_os_str().is_empty()) {
+            return sama_exe(sekarang, tercatat);
+        }
+    }
+    match nama {
+        Some(nama) => nama.to_ascii_lowercase().starts_with("larasan"),
+        // Tidak ada yang bisa dipastikan: pilih perilaku yang tidak mengunci
+        // pemilik di luar aplikasinya sendiri.
+        None => false,
     }
 }
 
@@ -410,5 +436,33 @@ mod tests {
         );
         drop(kunci);
         assert!(!path.exists(), "kunci dihapus saat dilepas");
+    }
+
+    #[test]
+    fn kunci_dipegang_proses_yang_exe_nya_tidak_terbaca_tidak_mengunci_pemilik() {
+        let tercatat = Path::new("C:\\Larasan\\Larasan.exe");
+        // Nama proses terbaca dan bukan Larasan: kunci dianggap sisa.
+        assert!(!putuskan_pemegang(
+            Some("explorer.exe"),
+            None,
+            Some(tercatat)
+        ));
+        // Nama pun tidak terbaca (hak akses): jangan kunci pemilik di luar
+        // aplikasinya sendiri.
+        assert!(!putuskan_pemegang(None, None, Some(tercatat)));
+        // Proses Larasan yang jelas: tetap dipegang.
+        assert!(putuskan_pemegang(Some("larasan.exe"), None, Some(tercatat)));
+        // Jalur exe terbaca dan sama: dipegang.
+        assert!(putuskan_pemegang(
+            Some("larasan.exe"),
+            Some(Path::new("C:/Larasan/Larasan.exe")),
+            Some(tercatat)
+        ));
+        // Jalur exe terbaca dan berbeda: bukan pemegang.
+        assert!(!putuskan_pemegang(
+            Some("larasan.exe"),
+            Some(Path::new("D:\\lain\\larasan.exe")),
+            Some(tercatat)
+        ));
     }
 }

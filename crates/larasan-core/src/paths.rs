@@ -174,6 +174,54 @@ fn daftar_isi(folder: &Path) -> Vec<String> {
     nama
 }
 
+/// Apakah path ini tautan (symlink, atau junction di Windows) dan bukan folder
+/// biasa. Junction tidak dilaporkan sebagai symlink oleh symlink_metadata,
+/// tetapi read_link berhasil membacanya, jadi keduanya diperiksa.
+fn adalah_tautan(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => true,
+        _ => std::fs::read_link(path).is_ok(),
+    }
+}
+
+/// Menggabungkan isi folder lama ke folder tujuan yang sudah berisi, per berkas,
+/// tanpa menimpa apa pun. Nama yang sudah ada di tujuan dilaporkan dan berkas
+/// lamanya dibiarkan di tempatnya, supaya tidak ada berkas pengguna yang hilang
+/// atau tertimpa.
+fn gabung_folder(
+    lama: &Path,
+    baru: &Path,
+    bentrok: &mut Vec<String>,
+    dasar: &Path,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(baru)?;
+    for item in std::fs::read_dir(lama)? {
+        let item = item?;
+        let path = item.path();
+        let relatif = path
+            .strip_prefix(dasar)
+            .map(|rel| rel.to_path_buf())
+            .unwrap_or_else(|_| path.clone());
+        let tujuan = baru.join(item.file_name());
+        if item.file_type()?.is_dir() && !adalah_tautan(&path) {
+            gabung_folder(&path, &tujuan, bentrok, dasar)?;
+            continue;
+        }
+        if tujuan.exists() {
+            bentrok.push(relatif.display().to_string());
+            continue;
+        }
+        if item.file_type()?.is_dir() {
+            // Tautan ke folder: isinya disalin, tautannya sendiri tidak ikut.
+            salin_folder(&path, &tujuan)?;
+        } else {
+            std::fs::copy(&path, &tujuan)?;
+        }
+        std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path))?;
+    }
+    Ok(())
+}
+
 fn salin_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(baru)?;
     for item in std::fs::read_dir(lama)? {
@@ -734,7 +782,47 @@ impl Layout {
                         .map(|isi| isi.flatten().next().is_some())
                         .unwrap_or(false)
             };
+            // Folder proyek yang tujuan sudah berisi tidak ditolak lagi:
+            // digabung per berkas tanpa menimpa, dan nama yang bertabrakan
+            // dilaporkan. Dulu keadaan ini permanen: proyek tidak akan pernah
+            // pindah dan hilang saat Larasan dicopot.
             if tujuan_terisi {
+                if label == "projects" {
+                    let mut bentrok = Vec::new();
+                    match gabung_folder(&lama, &baru, &mut bentrok, &lama) {
+                        Ok(()) => {
+                            let sisa = daftar_isi(&lama);
+                            if sisa.is_empty() {
+                                let _ = std::fs::remove_dir(&lama);
+                            }
+                            kunci_izin(&baru, label, &mut catatan);
+                            let tambahan = if bentrok.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    " {} file(s) were already in {} and were kept there; the old copies stay in {}: {}",
+                                    bentrok.len(),
+                                    baru.display(),
+                                    lama.display(),
+                                    bentrok.join(", ")
+                                )
+                            };
+                            catatan.push(format!(
+                                "merged {label} from {} into {}{tambahan}",
+                                lama.display(),
+                                baru.display()
+                            ));
+                        }
+                        Err(err) => {
+                            catatan.push(format!(
+                                "{label} could not be merged from {} into {} ({err}); nothing was overwritten and the old files are still in the app folder",
+                                lama.display(),
+                                baru.display()
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 catatan.push(format!(
                     "{label} were left in {} because {} already exists; whatever is still in the app folder will be lost if Larasan is uninstalled",
                     lama.display(),
@@ -752,6 +840,28 @@ impl Layout {
                     .unwrap_or(false)
             {
                 let _ = std::fs::remove_dir(&baru);
+            }
+            // M-3: folder lama yang berupa tautan (symlink/junction) hanya
+            // memindahkan tautannya, bukan isinya. Setelah folder pemasangan
+            // dihapus, proyeknya ikut hilang. Isi yang ditunjuk disalin lebih
+            // dulu, lalu tautannya dilepas.
+            if adalah_tautan(&lama) {
+                match salin_folder(&lama, &baru).and_then(|()| std::fs::remove_dir(&lama)) {
+                    Ok(()) => {
+                        kunci_izin(&baru, label, &mut catatan);
+                        catatan.push(format!(
+                            "copied {label} from the folder linked by {} into {}, then removed the link",
+                            lama.display(),
+                            baru.display()
+                        ));
+                    }
+                    Err(err) => catatan.push(format!(
+                        "{label} could not be copied from the folder linked by {} into {} ({err}); the link and everything it points to are still in the app folder",
+                        lama.display(),
+                        baru.display()
+                    )),
+                }
+                continue;
             }
             match pindahkan_folder(&lama, &baru) {
                 Ok(()) => {
@@ -982,6 +1092,39 @@ mod tests {
     }
 
     #[test]
+    fn m2_gabung_melaporkan_berkas_yang_bertabrakan_tanpa_menimpa() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("www/toko")).expect("www");
+        std::fs::write(root.join("www/toko/index.php"), "lama").expect("index lama");
+        std::fs::create_dir_all(projects.join("toko")).expect("tujuan");
+        std::fs::write(projects.join("toko/index.php"), "baru").expect("index baru");
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        let gabung = catatan
+            .iter()
+            .find(|baris| baris.starts_with("merged projects"))
+            .expect("gabungan harus dilaporkan");
+        assert!(
+            gabung.contains("toko"),
+            "nama yang bentrok harus disebut: {gabung}"
+        );
+        assert!(gabung.contains("index.php"), "{gabung}");
+        // Berkas tujuan tidak ditimpa, berkas lama tetap ada di folder aplikasi.
+        assert_eq!(
+            std::fs::read_to_string(projects.join("toko/index.php")).expect("baca"),
+            "baru"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("www/toko/index.php")).expect("baca"),
+            "lama",
+            "berkas yang bentrok tidak boleh dihapus"
+        );
+    }
+
+    #[test]
     fn u1_migrasi_www_tidak_menyentuh_tujuan_yang_sudah_berisi() {
         let dir = crate::testutil::tempdir_aman();
         let root = dir.path().join("app");
@@ -993,12 +1136,18 @@ mod tests {
         let layout = Layout::with_home(&root, &home, &projects);
         let catatan = layout.migrasi_sekali();
         assert!(
-            catatan.iter().any(|baris| baris.contains("left in")),
+            catatan
+                .iter()
+                .any(|baris| baris.starts_with("merged projects")),
             "{catatan:?}"
         );
         assert_eq!(
             std::fs::read_to_string(projects.join("milik-pengguna.txt")).expect("baca"),
             "jangan disentuh"
+        );
+        assert!(
+            projects.join("lama").is_dir(),
+            "isi lama harus ikut ke tujuan"
         );
         assert!(
             root.join("www/lama").is_dir(),
@@ -1017,14 +1166,22 @@ mod tests {
         std::fs::write(projects.join("baru.txt"), "baru").expect("isi");
         let layout = Layout::with_home(&root, &home, &projects);
         let catatan = layout.migrasi_sekali();
+        // M-2/M-1b: tujuan yang sudah berisi digabung per berkas, bukan
+        // ditolak. Berkas pengguna di tujuan tidak ditimpa.
         assert!(
-            catatan.iter().any(|baris| baris.contains("left in")
-                && baris.contains("lost if Larasan is uninstalled")),
+            catatan
+                .iter()
+                .any(|baris| baris.starts_with("merged projects")),
             "{catatan:?}"
         );
+        assert_eq!(
+            std::fs::read_to_string(projects.join("baru.txt")).expect("baca"),
+            "baru",
+            "berkas pengguna di tujuan tidak boleh ditimpa"
+        );
         assert!(
-            root.join("www/lama").is_dir(),
-            "folder lama tidak boleh dihapus"
+            projects.join("lama").is_dir(),
+            "folder lama harus ikut pindah ke tujuan"
         );
         assert!(
             projects.join("baru.txt").is_file(),
