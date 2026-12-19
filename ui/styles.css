@@ -1312,3 +1312,10 @@ select:focus-visible,
 /* Dua tautan aksi di kotak kegagalan (Show full log, Open Apache folder)
    perlu jarak supaya tidak terbaca sebagai satu kalimat. */
 .svc-failure .link-btn + .link-btn { margin-left: 14px; }
+
+/* Layar kegagalan migrasi: menutupi daftar situs sampai pengguna memilih. */
+.migrasi-panel { max-width: 620px; margin: 24px auto; padding: 18px 20px; border: 1px solid var(--border); border-left: 4px solid var(--banner-error-fg, #B3261E); border-radius: 8px; background: var(--panel-bg, #FFFFFF); }
+.migrasi-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--fg); }
+.migrasi-body { margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--teks-redup, #5B616E); overflow-wrap: anywhere; }
+.migrasi-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.settings-warning-text { margin: 0 0 8px; }

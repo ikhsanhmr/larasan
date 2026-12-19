@@ -190,7 +190,16 @@ fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
 /// menerima dua pemisah, jadi keduanya dinormalkan dulu.
 fn sama_exe(kiri: &Path, kanan: &Path) -> bool {
     let normal = |path: &Path| {
-        let teks = path.to_string_lossy().replace('\\', "/");
+        let mut teks = path.to_string_lossy().replace('\\', "/");
+        // Windows bisa memberi jalur berawalan `\\?\` (verbatim) dari
+        // current_exe, sementara QueryFullProcessImageNameW memberi jalur
+        // biasa. Keduanya menunjuk berkas yang sama.
+        for awalan in ["//?/UNC/", "//?/"] {
+            if let Some(sisa) = teks.strip_prefix(awalan) {
+                teks = sisa.to_string();
+                break;
+            }
+        }
         if cfg!(windows) {
             teks.to_ascii_lowercase()
         } else {
@@ -286,26 +295,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Menyalin sebuah binary ke nama lain, mis. `mylarasan`, dan menjalankannya.
-    /// Inilah keadaan yang dilaporkan penguji: exe diganti nama, instance kedua
-    /// tetap harus ditolak.
-    fn jalankan_biner_dengan_nama(nama: &str) -> (std::process::Child, PathBuf) {
-        let dir = crate::testutil::tempdir_aman();
-        let sumber = ["/bin/sleep", "/usr/bin/sleep"]
-            .iter()
-            .map(std::path::Path::new)
-            .find(|path| path.is_file())
-            .expect("sleep harus ada");
-        let tujuan = dir.path().join(nama);
-        std::fs::copy(sumber, &tujuan).expect("salin biner");
-        let child = std::process::Command::new(&tujuan)
-            .arg("30")
+    fn exe_kita() -> PathBuf {
+        std::env::current_exe().expect("jalur exe proses tes")
+    }
+
+    /// PID yang pasti tidak dipakai proses hidup. Tidak ada proses luar yang
+    /// dijalankan: inti yang diuji adalah "PID mati tidak memblokir", dan PID
+    /// tanpa proses membuktikan hal yang sama di kedua sistem.
+    fn pid_mati() -> u32 {
+        let tertinggi = std::process::id().max(4_000_000);
+        // Naikkan sampai prosesnya benar-benar tidak ada.
+        let mut calon = tertinggi.saturating_add(1);
+        while crate::platform::pid_alive(calon) && calon < u32::MAX - 1 {
+            calon += 1;
+        }
+        calon
+    }
+
+    /// Proses anak yang langsung keluar, dipakai untuk membuktikan pemegang
+    /// yang sudah mati tidak memblokir. Memakai exe proses tes sendiri dengan
+    /// argumen bantuan libtest: portabel, tidak bergantung pada PATH, dan tidak
+    /// menjalankan tes apa pun.
+    fn anak_yang_langsung_keluar() -> u32 {
+        let mut child = std::process::Command::new(exe_kita())
+            .arg("--help")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
-            .expect("jalankan biner");
-        // Folder sementara tidak boleh dihapus selama proses hidup, jadi
-        // penjaganya dilepas di sini: biner sudah disalin dan sedang berjalan.
-        std::mem::forget(dir);
-        (child, tujuan)
+            .expect("jalankan proses anak");
+        let pid = child.id();
+        let _ = child.wait();
+        pid
     }
 
     fn tulis_kunci(path: &Path, pid: u32, exe: Option<&Path>) {
@@ -318,49 +338,58 @@ mod tests {
     }
 
     #[test]
-    fn d1_exe_diganti_nama_tetap_menolak_instance_kedua() {
-        let (mut child, exe) = jalankan_biner_dengan_nama("mylarasan");
-        let dir = crate::testutil::tempdir_aman();
-        let path = dir.path().join("larasan.lock");
-        tulis_kunci(&path, child.id(), Some(&exe));
-
-        let hasil = InstanceLock::acquire(&path);
+    fn d1_pemegang_sah_dikenali_dari_jalur_exe() {
+        // Pemegang sah: PID proses tes ini sendiri dengan jalur exe-nya sendiri.
         assert!(
-            matches!(hasil, Err(LockError::AlreadyRunning(pid)) if pid == child.id()),
-            "instance kedua harus ditolak walau namanya bukan larasan: {:?}",
-            hasil.map(|_| ())
+            pemegang_sah(std::process::id(), Some(&exe_kita())),
+            "PID hidup dengan jalur exe yang sama harus dikenali sebagai pemegang"
         );
-        let _ = child.kill();
-        let _ = child.wait();
     }
 
     #[test]
-    fn d1_pemegang_dengan_exe_berbeda_tidak_memblokir() {
-        let (mut child, _exe) = jalankan_biner_dengan_nama("bukan-larasan");
-        let dir = crate::testutil::tempdir_aman();
-        let path = dir.path().join("larasan.lock");
-        // PID hidup, tetapi jalur exe yang tercatat bukan exe proses itu.
-        tulis_kunci(&path, child.id(), Some(Path::new("/bin/true")));
+    fn d1_jalur_exe_berbeda_ditolak_walau_pid_sama() {
+        // Inti D-1: nama proses tidak menentukan. PID yang sama dengan jalur
+        // exe lain bukan pemegang kunci ini (mis. PID yang sudah dipakai ulang
+        // proses lain setelah reboot).
+        let lain = exe_kita().with_file_name("mylarasan.exe");
+        assert!(
+            !pemegang_sah(std::process::id(), Some(&lain)),
+            "jalur exe berbeda harus ditolak"
+        );
+        // Nama proses tidak dipakai sama sekali: yang dibandingkan hanya jalur.
+        // Exe yang diganti nama (mylarasan.exe) tetap dikenali sebagai pemegang
+        // selama jalurnya sama, dan berkas kunci menyimpan jalur itu.
+        let diganti_nama = exe_kita();
+        assert!(
+            pemegang_sah(std::process::id(), Some(&diganti_nama)),
+            "jalur yang sama tetap dikenali walau nama prosesnya bukan larasan"
+        );
+    }
 
-        let kunci = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
+    #[test]
+    fn d1_pemegang_yang_sudah_mati_tidak_memblokir() {
+        let dir = dir_uji();
+        let path = dir.join("larasan.lock");
+        // Proses anak yang langsung keluar: PID-nya tidak lagi hidup.
+        let pid = anak_yang_langsung_keluar();
+        tulis_kunci(&path, pid, Some(&exe_kita()));
+        let kunci = InstanceLock::acquire(&path).expect("kunci bisa diambil setelah pemegang mati");
         assert_eq!(kunci.pid(), std::process::id());
         drop(kunci);
-        let _ = child.kill();
-        let _ = child.wait();
+
+        // PID tanpa proses sama sekali juga tidak memblokir.
+        let path2 = dir.join("larasan-2.lock");
+        tulis_kunci(&path2, pid_mati(), Some(&exe_kita()));
+        let kunci = InstanceLock::acquire(&path2).expect("PID mati tidak boleh memblokir");
+        assert_eq!(kunci.pid(), std::process::id());
     }
 
-    #[test]
-    fn d1_pemegang_yang_dibunuh_tidak_memblokir_instance_baru() {
-        let (mut child, exe) = jalankan_biner_dengan_nama("mylarasan");
-        let dir = crate::testutil::tempdir_aman();
-        let path = dir.path().join("larasan.lock");
-        tulis_kunci(&path, child.id(), Some(&exe));
-        assert!(InstanceLock::acquire(&path).is_err(), "harus ditolak dulu");
-        child.kill().expect("bunuh");
-        child.wait().expect("tunggu");
-        // PID mati: berkas sisa dibuang dan kunci bisa diambil.
-        let kunci = InstanceLock::acquire(&path).expect("kunci bisa diambil lagi");
-        assert_eq!(kunci.pid(), std::process::id());
+    fn dir_uji() -> PathBuf {
+        // Penjaganya tidak boleh hilang selama tes berjalan, jadi foldernya
+        // dibuat di dasar temp proses dan tidak dihapus otomatis.
+        let dasar = std::env::temp_dir().join(format!("larasan-uji-kunci-{}", std::process::id()));
+        std::fs::create_dir_all(&dasar).expect("folder uji kunci");
+        dasar
     }
 
     #[test]

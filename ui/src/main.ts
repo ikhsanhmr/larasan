@@ -90,6 +90,8 @@ type Snapshot = {
   databases?: DatabaseAccess[];
   www_path?: string;
   peringatan_lokasi?: string | null;
+  migrasi_gagal?: string | null;
+  peringatan_onedrive?: string | null;
 };
 
 // Keterangan sambungan database awal yang dibuat engine setelah service
@@ -1326,6 +1328,72 @@ function openSettings(): void {
       warn.textContent = snapshot.peringatan_lokasi;
       body.appendChild(warn);
     }
+    // Peringatan OneDrive: tidak memblokir, muncul sekali sampai pengguna
+    // memilih. Tidak ada yang dipindahkan tanpa persetujuan.
+    if (snapshot?.peringatan_onedrive) {
+      const box = document.createElement("div");
+      box.className = "settings-warning";
+      box.setAttribute("role", "status");
+      const teks = document.createElement("p");
+      teks.className = "settings-warning-text";
+      teks.textContent = snapshot.peringatan_onedrive;
+      const aksi = document.createElement("div");
+      aksi.className = "migrasi-actions";
+      const tetap = document.createElement("button");
+      tetap.className = "link-btn panel-btn";
+      tetap.textContent = "Keep Documents";
+      tetap.addEventListener("click", () => {
+        tetap.disabled = true;
+        void (async () => {
+          try {
+            await call("setujui_onedrive");
+            banner("Projects stay in Documents, inside OneDrive.", "info");
+            await refresh();
+          } catch (failure) {
+            banner(`That choice was not saved: ${String(failure)}`, "error");
+            tetap.disabled = false;
+          }
+        })();
+      });
+      const lain = document.createElement("button");
+      lain.className = "link-btn panel-btn";
+      lain.textContent = "Choose another folder...";
+      lain.addEventListener("click", () => {
+        void (async () => {
+          const isian = await askForm(
+            "Folder for projects",
+            [
+              {
+                key: "folder",
+                label: "Absolute folder path outside OneDrive",
+                hint: "Your projects move there the next time Larasan starts. Nothing is copied now.",
+                placeholder: "D:\\Larasan\\www",
+                validate: (raw) =>
+                  /^([A-Za-z]:[\\/]|\\\\|\/)/.test(raw.trim())
+                    ? null
+                    : "Use an absolute path, for example D:\\Larasan\\www",
+              },
+            ],
+            "Save this folder",
+          );
+          if (!isian) {
+            return;
+          }
+          try {
+            const pesan = await call<string>("pilih_folder_proyek", {
+              folder: isian.folder.trim(),
+            });
+            banner(pesan, "info");
+            await refresh();
+          } catch (failure) {
+            banner(`That folder was not saved: ${String(failure)}`, "error");
+          }
+        })();
+      });
+      aksi.append(tetap, lain);
+      box.append(teks, aksi);
+      body.appendChild(box);
+    }
     if (snapshot?.www_path) {
       const where = document.createElement("div");
       where.className = "settings-path";
@@ -2059,12 +2127,180 @@ function renderFirstRun(container: HTMLElement): void {
   container.appendChild(box);
 }
 
+// Layar kegagalan migrasi: lokasi data lama, sebabnya, dan tiga jalan keluar.
+// Tidak bisa ditutup tanpa keputusan, dan memakai pengaturan bawaan adalah
+// pilihan sadar yang menyebut akibatnya.
+function renderMigrasiGagal(target: HTMLElement, pesan: string): void {
+  target.innerHTML = "";
+  const box = document.createElement("div");
+  box.className = "migrasi-panel";
+  box.setAttribute("role", "alertdialog");
+  box.setAttribute("aria-label", "Old settings could not be moved");
+  const title = document.createElement("h2");
+  title.className = "migrasi-title";
+  title.textContent = "Your old settings could not be moved";
+  const body = document.createElement("p");
+  body.className = "migrasi-body";
+  body.textContent = pesan;
+  const actions = document.createElement("div");
+  actions.className = "migrasi-actions";
+
+  const coba = document.createElement("button");
+  coba.className = "link-btn panel-btn";
+  coba.textContent = "Try again";
+  coba.addEventListener("click", () => {
+    coba.disabled = true;
+    void (async () => {
+      try {
+        const catatan = await call<string[]>("migrasi_ulang");
+        banner(catatan.join(" ") || "Migration ran again.", "info");
+        await refresh();
+      } catch (failure) {
+        banner(`Migration could not run: ${String(failure)}`, "error");
+      } finally {
+        coba.disabled = false;
+      }
+    })();
+  });
+
+  const log = document.createElement("button");
+  log.className = "link-btn panel-btn";
+  log.textContent = "Open log";
+  log.addEventListener("click", () => {
+    void call("open_path", { kind: "logs" }).catch(() => undefined);
+  });
+
+  // Pilih folder lain: tujuan dan besar data disebut LEBIH DULU, dan
+  // pemindahan baru terjadi saat aplikasi dibuka lagi.
+  const pilih = document.createElement("button");
+  pilih.className = "link-btn panel-btn";
+  pilih.textContent = "Choose another folder...";
+  pilih.addEventListener("click", () => {
+    pilih.disabled = true;
+    void (async () => {
+      const isian = await askForm(
+        "Choose a folder for your data",
+        [
+          {
+            key: "folder",
+            label: "Absolute folder path",
+            hint: "Larasan will move your data there the next time it starts. Nothing is copied now.",
+            placeholder: "D:\\Larasan\\data",
+            validate: (raw) => {
+              const nilai = raw.trim();
+              if (nilai === "") {
+                return "Type the folder path.";
+              }
+              if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(nilai)) {
+                return "Use an absolute path, for example D:\\Larasan\\data";
+              }
+              return null;
+            },
+          },
+        ],
+        "Continue",
+      );
+      pilih.disabled = false;
+      if (!isian) {
+        return;
+      }
+      const folder = isian.folder.trim();
+      let ukuran = "";
+      try {
+        const bytes = await call<number>("ukuran_data_lama");
+        const mb = bytes / (1024 * 1024);
+        ukuran = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      } catch {
+        ukuran = "your data";
+      }
+      const konfirmasi = await askForm(
+        "Move your data?",
+        [
+          {
+            key: "confirm",
+            label: `Type move to send ${ukuran} to ${folder}`,
+            hint: `Larasan will move ${ukuran} from the old data folder to ${folder} the next time it starts. Nothing is copied now, and the old folder is left empty only if the move succeeds.`,
+            validate: (raw) =>
+              raw.trim().toLowerCase() === "move"
+                ? null
+                : "Type move to confirm, or Cancel to keep looking.",
+          },
+        ],
+        "Save this folder",
+      );
+      if (!konfirmasi) {
+        return;
+      }
+      try {
+        const pesan = await call<string>("pilih_folder_data", { folder });
+        banner(pesan, "info");
+        await refresh();
+      } catch (failure) {
+        banner(`That folder was not saved: ${String(failure)}`, "error");
+      }
+    })();
+  });
+
+  const bawaan = document.createElement("button");
+  bawaan.className = "link-btn panel-btn";
+  bawaan.textContent = "Use default settings instead";
+  bawaan.title = "Your old data stays where it is and will not be used";
+  bawaan.addEventListener("click", () => {
+    bawaan.disabled = true;
+    void (async () => {
+      const konfirmasi = await askForm(
+        "Use default settings?",
+        [
+          {
+            key: "confirm",
+            label: "Type default to continue with default settings",
+            hint: "Your old data stays in the folder named above. Larasan will not use it, and your sites and databases stay as they are there. You can still move it yourself and start again.",
+            validate: (raw) =>
+              raw.trim().toLowerCase() === "default"
+                ? null
+                : "Type default to confirm, or Cancel to keep trying.",
+          },
+        ],
+        "Use default settings",
+      );
+      if (!konfirmasi) {
+        bawaan.disabled = false;
+        return;
+      }
+      try {
+        await call("setujui_pengaturan_bawaan");
+        banner("Larasan now runs with default settings. Your old data is untouched.", "info");
+        await refresh();
+      } catch (failure) {
+        banner(`Could not save that choice: ${String(failure)}`, "error");
+        bawaan.disabled = false;
+      }
+    })();
+  });
+
+  actions.append(coba, log, pilih, bawaan);
+  box.append(title, body, actions);
+  target.appendChild(box);
+}
+
 function renderSites(sites: SiteView[]): void {
   const list = el<HTMLDivElement>("site-list");
   const empty = el<HTMLDivElement>("sites-empty");
   const head = el<HTMLDivElement>("site-head");
   list.innerHTML = "";
   empty.innerHTML = "";
+
+  // Migrasi data lama yang gagal: daftar situs TIDAK boleh bisa dipakai,
+  // karena daftar kosong membuat pengguna mengira situsnya hilang. Panel ini
+  // menutupinya sampai pengguna memilih salah satu jalan keluar.
+  if (snapshot?.migrasi_gagal) {
+    list.classList.add("hidden");
+    head.classList.add("hidden");
+    empty.classList.remove("hidden");
+    renderMigrasiGagal(empty, snapshot.migrasi_gagal);
+    updateSummary();
+    return;
+  }
 
   if (sites.length === 0) {
     list.classList.add("hidden");

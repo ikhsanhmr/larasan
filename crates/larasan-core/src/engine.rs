@@ -121,6 +121,13 @@ pub struct Snapshot {
     /// Peringatan tetap: folder proyek masih di dalam folder pemasangan, jadi
     /// hilang kalau aplikasi dicopot. `None` berarti lokasinya aman.
     pub peringatan_lokasi: Option<String>,
+    /// Kegagalan migrasi data lama: lokasi, sebab, dan tombol coba lagi.
+    #[serde(default)]
+    pub migrasi_gagal: Option<String>,
+    /// Peringatan folder proyek di OneDrive. `None` berarti tidak ada atau
+    /// sudah disetujui pengguna.
+    #[serde(default)]
+    pub peringatan_onedrive: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -226,6 +233,11 @@ pub struct Larasan {
     /// Hasil `php -m` terakhir, diisi sesudah PHP dinyalakan. Hanya di memori:
     /// kenyataannya dibaca ulang setiap kali PHP start.
     ekstensi_php: Vec<EkstensiPhp>,
+    /// Kegagalan migrasi folder lama ke lokasi pengguna. Selama ini terisi,
+    /// aplikasi sedang memakai pengaturan bawaan padahal data lama ada, jadi
+    /// UI harus menampilkan layar dengan lokasi lama, sebabnya, dan tombol
+    /// coba lagi. Tidak boleh hanya jadi catatan.
+    migrasi_gagal: Option<String>,
 }
 
 impl Larasan {
@@ -233,7 +245,14 @@ impl Larasan {
         // U-1: pemasangan lama menyimpan proyek dan data di dalam folder
         // pemasangan, dan uninstaller menghapus folder itu. Pindahkan sekali
         // sebelum apa pun dibaca, lalu catat hasilnya.
-        let migrasi = layout.migrasi_sekali();
+        // Penunjuk folder yang rusak atau menunjuk folder hilang: jangan
+        // memindahkan apa pun ke tempat yang tidak jelas, dan jangan diam-diam
+        // memakai lokasi bawaan. Layar kegagalan yang sama dipakai.
+        let migrasi = if layout.penunjuk_gagal().is_some() {
+            Vec::new()
+        } else {
+            layout.migrasi_sekali()
+        };
         layout.ensure()?;
         let mut state = State::load(&layout.state_file())?;
         let elevated = platform::is_elevated();
@@ -264,6 +283,7 @@ impl Larasan {
             elevated,
             php_gagal: std::collections::BTreeMap::new(),
             ekstensi_php: Vec::new(),
+            migrasi_gagal: None,
         };
         // Crash di antara dua rename penukaran meninggalkan folder versi di
         // `.lama-*` tanpa folder versi. Dipulihkan saat aplikasi dibuka, jadi
@@ -272,9 +292,15 @@ impl Larasan {
         if let Some(pesan) = engine.pulihkan_cadangan_versi() {
             engine.state.load_notes.push(pesan);
         }
-        for catatan in migrasi {
-            crate::cleanup::catat(&engine.layout, &catatan);
-            engine.state.load_notes.push(catatan);
+        for catatan in &migrasi {
+            crate::cleanup::catat(&engine.layout, catatan);
+            engine.state.load_notes.push(catatan.clone());
+        }
+        engine.migrasi_gagal = engine.hitung_migrasi_gagal(&migrasi);
+        if engine.migrasi_gagal.is_none() {
+            if let Some(pesan) = engine.layout.penunjuk_gagal() {
+                engine.migrasi_gagal = Some(pesan.to_string());
+            }
         }
         if let Some(pesan) = engine.catatan_situs_setengah_jadi() {
             engine.state.load_notes.push(pesan);
@@ -4135,7 +4161,156 @@ impl Larasan {
             databases: vec![dbinit::access(&self.layout, self.state.settings.mysql_port)],
             www_path: self.layout.www(),
             peringatan_lokasi: self.peringatan_lokasi(),
+            migrasi_gagal: self.migrasi_gagal.clone(),
+            peringatan_onedrive: self.peringatan_onedrive(),
         }
+    }
+
+    /// Apakah data lama masih di folder aplikasi padahal data baru tidak ada.
+    /// Kalau ya, aplikasi sedang berjalan dengan pengaturan bawaan dan
+    /// pengguna harus tahu, bukan dibiarkan menebak.
+    fn hitung_migrasi_gagal(&self, catatan: &[String]) -> Option<String> {
+        let home = self.layout.home()?;
+        let lama = self.layout.root().join("data");
+        if !lama.is_dir() {
+            return None;
+        }
+        if self.layout.state_file().is_file() {
+            return None;
+        }
+        // Pengguna sudah memilih sadar untuk memakai pengaturan bawaan.
+        if self.layout.data().join("bawaan-disetujui").is_file() {
+            return None;
+        }
+        let sebab = catatan
+            .iter()
+            .filter(|baris| baris.contains("could not be moved") || baris.contains("left in"))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sebab = if sebab.is_empty() {
+            "the old data folder is still in the program folder and could not be moved".to_string()
+        } else {
+            sebab
+        };
+        Some(format!(
+            "Larasan could not move your old data to {}. It is still in {}, so Larasan is running with default settings instead of yours. Cause: {sebab}",
+            home.display(),
+            lama.display()
+        ))
+    }
+
+    /// Mencoba migrasi sekali lagi, dipanggil dari tombol Try again.
+    pub fn migrasi_ulang(&mut self) -> Vec<String> {
+        let catatan = self.layout.migrasi_sekali();
+        for baris in &catatan {
+            crate::cleanup::catat(&self.layout, baris);
+        }
+        self.migrasi_gagal = self.hitung_migrasi_gagal(&catatan);
+        catatan
+    }
+
+    /// Pengguna memilih sadar memakai pengaturan bawaan. Data lama tetap ada di
+    /// lokasi yang disebut layar, dan pilihan ini dicatat supaya layar tidak
+    /// muncul lagi setiap aplikasi dibuka.
+    pub fn setujui_pengaturan_bawaan(&mut self) -> Result<()> {
+        let path = self.layout.data().join("bawaan-disetujui");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+        }
+        crate::paths::write_atomic(
+            &path,
+            b"Larasan memakai pengaturan bawaan; data lama tidak dipakai.
+",
+        )?;
+        self.migrasi_gagal = None;
+        Ok(())
+    }
+
+    /// Ukuran data lama yang akan dipindah, supaya pengguna bisa diberi tahu
+    /// berapa besar yang akan disalin sebelum memilih folder.
+    pub fn ukuran_data_lama(&self) -> u64 {
+        crate::paths::ukuran_folder(&self.layout.root().join("data"))
+    }
+
+    /// Menyimpan pilihan folder data. Pemindahan sebenarnya terjadi saat
+    /// aplikasi dibuka berikutnya, supaya tidak ada data yang disalin sambil
+    /// aplikasi masih memakainya.
+    pub fn pilih_folder_data(&mut self, folder: &str) -> Result<String> {
+        let path = PathBuf::from(folder.trim());
+        if path.as_os_str().is_empty() {
+            return Err(Error::config("the folder path is empty".to_string()));
+        }
+        if !path.is_absolute() {
+            return Err(Error::config(format!(
+                "the data folder must be an absolute path; got {}",
+                path.display()
+            )));
+        }
+        std::fs::create_dir_all(&path).map_err(|err| Error::io(&path, err))?;
+        let pointer = crate::paths::penunjuk_path()
+            .ok_or_else(|| Error::config("the data folder pointer has no location".to_string()))?;
+        crate::paths::tulis_penunjuk(&pointer, &path, self.layout.projects())?;
+        let ukuran = self.ukuran_data_lama();
+        Ok(format!(
+            "Larasan will move {} of data to {} the next time it starts. Close and open Larasan to finish the move.",
+            format_ukuran(ukuran),
+            path.display()
+        ))
+    }
+
+    /// Menyimpan pilihan folder proyek.
+    pub fn pilih_folder_proyek(&mut self, folder: &str) -> Result<String> {
+        let path = PathBuf::from(folder.trim());
+        if !path.is_absolute() {
+            return Err(Error::config(format!(
+                "the projects folder must be an absolute path; got {}",
+                path.display()
+            )));
+        }
+        let pointer = crate::paths::penunjuk_path()
+            .ok_or_else(|| Error::config("the data folder pointer has no location".to_string()))?;
+        let home = self
+            .layout
+            .home()
+            .ok_or_else(|| Error::config("portable mode has no data folder pointer".to_string()))?
+            .to_path_buf();
+        crate::paths::tulis_penunjuk(&pointer, &home, Some(&path))?;
+        Ok(format!(
+            "Projects will be stored in {} the next time Larasan starts. Close and open Larasan to finish.",
+            path.display()
+        ))
+    }
+
+    /// Peringatan OneDrive: muncul terus sampai pengguna memilih tetap di
+    /// Documents. Tidak memblokir apa pun dan tidak memindahkan apa pun.
+    pub fn peringatan_onedrive(&self) -> Option<String> {
+        if !self.layout.proyek_di_onedrive() {
+            return None;
+        }
+        if self.layout.data().join("onedrive-disetujui").is_file() {
+            return None;
+        }
+        Some(format!(
+            "Your projects are stored in {}, inside OneDrive. Everything there is uploaded to the cloud, including .env files with database passwords. Larasan does not move anything by itself: keep Documents, or choose another folder for projects.",
+            self.layout.www().display()
+        ))
+    }
+
+    pub fn setujui_onedrive(&mut self) -> Result<()> {
+        let path = self.layout.data().join("onedrive-disetujui");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+        }
+        crate::paths::write_atomic(
+            &path,
+            b"Projects stay in OneDrive by the user's choice.
+",
+        )
+    }
+
+    pub fn migrasi_gagal(&self) -> Option<&str> {
+        self.migrasi_gagal.as_deref()
     }
 
     /// Peringatan yang harus tampil TERUS, bukan sekali di banner: proyek yang
@@ -7908,6 +8083,22 @@ fn butuh_htaccess(akar: &Path) -> bool {
     wordpress && !laravel && !akar.join(".htaccess").is_file()
 }
 
+/// Ukuran yang bisa dibaca manusia, untuk menyebut besar data sebelum dipindah.
+fn format_ukuran(bytes: u64) -> String {
+    const SATUAN: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut nilai = bytes as f64;
+    let mut satuan = 0;
+    while nilai >= 1024.0 && satuan + 1 < SATUAN.len() {
+        nilai /= 1024.0;
+        satuan += 1;
+    }
+    if satuan == 0 {
+        format!("{bytes} {}", SATUAN[0])
+    } else {
+        format!("{nilai:.1} {}", SATUAN[satuan])
+    }
+}
+
 fn situs_di_luar_www(layout: &Layout, catatan: &mut Vec<String>) -> Vec<String> {
     let www = layout.www();
     let kanonik_www = match std::fs::canonicalize(&www) {
@@ -9345,5 +9536,129 @@ mod tes_a1_a2 {
             )),
             "akar dokumen yang hilang harus kembali ke folder situs: {conf}"
         );
+    }
+}
+
+#[cfg(test)]
+mod tes_migrasi_layar {
+    use super::*;
+
+    #[test]
+    fn migrasi_gagal_tampil_dan_bisa_disahkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("data")).expect("data lama");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state");
+
+        crate::testutil::loloskan_penjaga();
+        let layout = Layout::with_home(&root, &home, &projects);
+        let mut engine = Larasan::open(layout).expect("buka engine");
+        // Migrasi berhasil: layar tidak muncul.
+        assert!(engine.migrasi_gagal().is_none(), "migrasi berhasil");
+
+        // Keadaan gagal: state lama masih di folder aplikasi, state baru tidak
+        // ada (mis. salinan state.json gagal). Layar harus muncul.
+        std::fs::create_dir_all(root.join("data")).expect("data lama lagi");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state lama");
+        std::fs::remove_file(engine.layout.state_file()).expect("state baru hilang");
+        let pesan = engine
+            .hitung_migrasi_gagal(&[])
+            .expect("kegagalan migrasi harus terlihat, bukan hanya catatan");
+        assert!(
+            pesan.contains(&root.join("data").display().to_string()),
+            "lokasi data lama harus disebut: {pesan}"
+        );
+        assert!(pesan.contains("default settings"), "{pesan}");
+
+        engine.migrasi_gagal = Some(pesan);
+        engine
+            .setujui_pengaturan_bawaan()
+            .expect("sahkan pengaturan bawaan");
+        assert!(
+            engine.migrasi_gagal().is_none(),
+            "setelah disahkan layar tidak muncul lagi"
+        );
+        assert!(
+            engine.layout.data().join("bawaan-disetujui").is_file(),
+            "pilihan pengguna harus tercatat"
+        );
+        assert!(
+            engine.hitung_migrasi_gagal(&[]).is_none(),
+            "pilihan yang sudah disahkan tidak boleh ditanyakan lagi"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tes_penunjuk_folder {
+    use super::*;
+
+    fn engine_di(dir: &Path) -> Larasan {
+        crate::testutil::loloskan_penjaga();
+        let layout = Layout::new(dir);
+        layout.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.join("hosts-uji"));
+        state.save(&layout.state_file()).expect("simpan state");
+        Larasan::open(layout).expect("buka engine")
+    }
+
+    #[test]
+    fn peringatan_onedrive_muncul_sekali_dan_bisa_disahkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("OneDrive/Documents/Larasan/www");
+        crate::testutil::loloskan_penjaga();
+        let layout = Layout::with_detail(&root, &home, &projects, true, None);
+        let mut engine = Larasan::open(layout).expect("buka engine");
+
+        let pesan = engine
+            .peringatan_onedrive()
+            .expect("folder proyek di OneDrive harus diberi tahu")
+            .to_string();
+        assert!(pesan.contains("OneDrive"), "{pesan}");
+        assert!(pesan.contains(".env"), "{pesan}");
+
+        engine.setujui_onedrive().expect("setujui");
+        assert!(
+            engine.peringatan_onedrive().is_none(),
+            "setelah dipilih, peringatan tidak muncul lagi"
+        );
+    }
+
+    #[test]
+    fn penunjuk_rusak_menahan_daftar_situs() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        crate::testutil::loloskan_penjaga();
+        let layout = Layout::with_detail(
+            &root,
+            &home,
+            &projects,
+            false,
+            Some("the data folder chosen in home.txt was not found (D:\\\\hilang)".to_string()),
+        );
+        let engine = Larasan::open(layout).expect("buka engine");
+        let pesan = engine
+            .migrasi_gagal()
+            .expect("penunjuk yang menunjuk folder hilang harus tampil di layar");
+        assert!(pesan.contains("not found"), "{pesan}");
+    }
+
+    #[test]
+    fn ukuran_data_lama_dan_folder_relatif_ditolak() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::write(engine.layout().data().join("state.json"), vec![0u8; 2048]).expect("state");
+        assert!(engine.ukuran_data_lama() >= 2048);
+        let err = engine
+            .pilih_folder_data("data-lain")
+            .expect_err("jalur relatif harus ditolak");
+        assert!(err.to_string().contains("absolute"), "{err}");
     }
 }
