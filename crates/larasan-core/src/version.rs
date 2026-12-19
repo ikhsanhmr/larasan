@@ -33,6 +33,37 @@ pub fn compare_versions(left: &str, right: &str) -> Ordering {
     Ordering::Equal
 }
 
+/// Perbandingan versi rilis: prarilis selalu di bawah rilis dengan nomor
+/// dasar yang sama.
+///
+/// `compare_versions` membandingkan kelompok angka saja, jadi "5.2.0-rc1"
+/// terbaca [5, 2, 0, 1] dan menang atas "5.2.0". Untuk daftar unduhan itu
+/// salah: pengguna akan melihat rilis uji di atas rilis stabil dengan nomor
+/// yang sama. Di sini akhiran setelah tanda hubung dianggap penanda prarilis.
+pub fn compare_rilis(left: &str, right: &str) -> Ordering {
+    let (dasar_kiri, prarilis_kiri) = pisah_prarilis(left);
+    let (dasar_kanan, prarilis_kanan) = pisah_prarilis(right);
+    match compare_versions(dasar_kiri, dasar_kanan) {
+        Ordering::Equal => match (prarilis_kiri, prarilis_kanan) {
+            (None, None) => Ordering::Equal,
+            // Yang tanpa akhiran adalah rilis, jadi lebih baru.
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            // Dua prarilis dengan dasar sama: urutan teksnya yang dipakai,
+            // supaya hasilnya tetap pasti.
+            (Some(a), Some(b)) => a.cmp(b),
+        },
+        lain => lain,
+    }
+}
+
+fn pisah_prarilis(versi: &str) -> (&str, Option<&str>) {
+    match versi.split_once('-') {
+        Some((dasar, sisa)) => (dasar, Some(sisa)),
+        None => (versi, None),
+    }
+}
+
 pub fn sort_versions(versions: &mut [String]) {
     versions.sort_by(|a, b| compare_versions(a, b));
 }
@@ -88,6 +119,21 @@ pub fn is_dir(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prarilis_di_bawah_rilis_dengan_nomor_dasar_sama() {
+        assert_eq!(compare_rilis("5.2.0", "5.2.0-rc1"), Ordering::Greater);
+        assert_eq!(compare_rilis("5.2.0-rc1", "5.2.0"), Ordering::Less);
+        assert_eq!(compare_rilis("5.2.3", "5.2.0-rc1"), Ordering::Greater);
+        assert_eq!(compare_rilis("5.2.3", "5.2.3"), Ordering::Equal);
+        let mut daftar = vec![
+            "5.2.0-rc1".to_string(),
+            "5.2.0".to_string(),
+            "5.2.3".to_string(),
+        ];
+        daftar.sort_by(|a, b| compare_rilis(b, a));
+        assert_eq!(daftar, vec!["5.2.3", "5.2.0", "5.2.0-rc1"]);
+    }
 
     #[test]
     fn perbandingan_numerik_bukan_alfabet() {

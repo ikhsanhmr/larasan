@@ -210,7 +210,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             Some("https://files.phpmyadmin.net/phpMyAdmin/{version}/phpMyAdmin-{version}-all-languages.zip.sha256"),
             InstallKind::Zip,
             Some("phpMyAdmin-{version}-all-languages"),
-            "Official phpMyAdmin release with its .sha256 file.",
+            "Official phpMyAdmin release from phpmyadmin.net. Larasan publishes it as the phpmyadmin.test site and writes config.inc.php for the running MariaDB; that file holds no credentials. Licence: GNU GPL version 2.",
         ),
     ]
 }
@@ -404,6 +404,30 @@ mod temuan_review {
         unique.sort();
         unique.dedup();
         assert_eq!(ids.len(), unique.len(), "id komponen ganda: {ids:?}");
+    }
+
+    #[test]
+    fn url_phpmyadmin_menunjuk_berkas_dan_checksum_resmi() {
+        let template = find_template("phpmyadmin").expect("phpmyadmin");
+        let component = resolve(&template, "5.2.3", None).expect("resolve");
+        assert_eq!(
+            component.url,
+            "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip"
+        );
+        assert_eq!(
+            component.checksum_url.as_deref(),
+            Some("https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip.sha256")
+        );
+        assert_eq!(
+            component.strip_prefix.as_deref(),
+            Some("phpMyAdmin-5.2.3-all-languages"),
+            "folder di dalam zip harus dilepas supaya index.php ada di akar folder versi"
+        );
+        assert!(
+            template.notes.contains("GNU GPL version 2"),
+            "lisensi harus disebut: {}",
+            template.notes
+        );
     }
 
     #[test]

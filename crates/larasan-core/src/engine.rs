@@ -809,6 +809,11 @@ impl Larasan {
         crate::composer::daftar_versi(&crate::download::CurlFetcher::system())
     }
 
+    /// Daftar versi phpMyAdmin yang bisa dipasang, dari halaman rilis resmi.
+    pub fn phpmyadmin_versions(&self) -> Result<Vec<crate::runtime::VersiRuntime>> {
+        crate::phpmyadmin::daftar_versi(&crate::download::CurlFetcher::system())
+    }
+
     /// Versi Composer yang akan dipakai Larasan, kalau ada yang terpasang.
     ///
     /// Dibaca dari folder komponen, bukan dari pengaturan: satu-satunya
@@ -3484,7 +3489,8 @@ impl Larasan {
     pub fn open_phpmyadmin(&mut self) -> Result<String> {
         let folder = crate::phpmyadmin::terpasang(&self.layout).ok_or_else(|| {
             Error::config(
-                "phpMyAdmin is not installed. Install it from Quick Add first.".to_string(),
+                "phpMyAdmin is not installed. Install it from Tools > Components... first."
+                    .to_string(),
             )
         })?;
         let mysql_menyala = self

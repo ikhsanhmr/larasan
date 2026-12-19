@@ -228,7 +228,9 @@ pub fn perintah(
     versi_php: Option<&str>,
 ) -> Result<(PathBuf, Vec<String>)> {
     let (_, composer) = berkas_terpasang(layout).ok_or_else(|| {
-        Error::config("Composer is not installed. Install it from Quick Add first.".to_string())
+        Error::config(
+            "Composer is not installed. Install it from Tools > Components... first.".to_string(),
+        )
     })?;
     if !situs.join("composer.json").is_file() {
         return Err(Error::config(format!(

@@ -1197,6 +1197,34 @@ const openPath = async (doc, labels) => {
       composerStatusText.includes("leave the checksum field empty"),
     (composerVersionInput ? composerVersionInput.value : "tidak ada kolom") + " / " +
       composerStatusText.slice(0, 120));
+
+  // phpMyAdmin: rilis dari phpmyadmin.net, 4.x tidak ditawarkan, prarilis
+  // disebut apa adanya.
+  const pmaRow = [...document.querySelectorAll("#panel-body .setup-name")]
+    .find((name) => name.textContent.includes("phpMyAdmin"))
+    ?.closest(".setup-row") ?? null;
+  const pmaDaftar = pmaRow
+    ? [...pmaRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Available versions")
+    : null;
+  if (pmaDaftar) {
+    pmaDaftar.click();
+    await wait(400);
+  }
+  const pmaTombol = [...(pmaRow?.querySelectorAll(".runtime-version") ?? [])];
+  ok("komponen: daftar versi phpMyAdmin dibaca dari phpmyadmin.net",
+    !!pmaDaftar && pmaTombol.map((b) => b.textContent).join(",") === "5.2.3,5.2.2,5.2.0-rc1",
+    pmaTombol.map((b) => b.textContent).join(",") || "tidak ada daftar");
+  if (pmaTombol[0]) {
+    pmaTombol[0].click();
+    await wait(200);
+  }
+  const pmaStatus = document.querySelector("#panel-body .panel-status")?.textContent ?? "";
+  const pmaVersionInput = pmaRow ? pmaRow.querySelector("input") : null;
+  ok("komponen: memilih phpMyAdmin mengisi versi dan menyebut checksum diambil dari vendornya",
+    !!pmaVersionInput && pmaVersionInput.value === "5.2.3" &&
+      pmaStatus.includes("leave the checksum field empty") &&
+      pmaStatus.includes("Database panel"),
+    (pmaVersionInput ? pmaVersionInput.value : "tidak ada kolom") + " / " + pmaStatus.slice(0, 140));
   document.getElementById("panel-close").click();
   await wait(150);
 
@@ -2502,7 +2530,7 @@ const openPath = async (doc, labels) => {
   const cfBanner = cfDoc.getElementById("banner").textContent;
   const cfStatus = cfDoc.querySelector("#panel-body .composer-status")?.textContent ?? "";
   ok("composer: penolakan backend tampil apa adanya dan statusnya jujur",
-    cfBanner.includes("Composer is not installed. Install it from Quick Add first.") &&
+    cfBanner.includes("Composer is not installed. Install it from Tools > Components... first.") &&
       cfStatus === "Composer install was not run.",
     cfBanner.slice(0, 90) + " / " + cfStatus);
   composerFailFrame.remove();
@@ -2794,7 +2822,7 @@ const openPath = async (doc, labels) => {
   }
   const pmaFailBanner = pmaFailDoc.getElementById("banner").textContent;
   ok("phpMyAdmin: penolakan backend tampil apa adanya",
-    pmaFailBanner.includes("phpMyAdmin is not installed. Install it from Quick Add first."),
+    pmaFailBanner.includes("phpMyAdmin is not installed. Install it from Tools > Components... first."),
     pmaFailBanner.slice(0, 110));
   pmaFailFrame.remove();
 

@@ -7061,12 +7061,26 @@ function openComponents(): void {
         // indeks resmi vendor, supaya pengguna tidak perlu mengetik nomor versi
         // dari ingatan. Memilih satu versi hanya mengisi kolom; pemasangannya
         // tetap lewat tombol Install yang sama.
-        const indeksVendor: Record<string, { sumber: string; pesan: string }> = {
-          node: { sumber: "nodejs.org", pesan: "Fill in the checksum, then press Install." },
-          python: { sumber: "python.org", pesan: "Fill in the checksum, then press Install." },
+        const indeksVendor: Record<string, { sumber: string; pesan: string; perintah: string }> = {
+          node: {
+            sumber: "nodejs.org",
+            pesan: "Fill in the checksum, then press Install.",
+            perintah: "runtime_versions",
+          },
+          python: {
+            sumber: "python.org",
+            pesan: "Fill in the checksum, then press Install.",
+            perintah: "runtime_versions",
+          },
           composer: {
             sumber: "getcomposer.org",
             pesan: "getcomposer.org publishes the SHA256 next to the phar, so leave the checksum field empty.",
+            perintah: "composer_versions",
+          },
+          phpmyadmin: {
+            sumber: "phpmyadmin.net",
+            pesan: "phpmyadmin.net publishes the SHA256 next to the zip, so leave the checksum field empty. After installing, open it from the Database panel.",
+            perintah: "phpmyadmin_versions",
           },
         };
         const indeks = indeksVendor[template.id];
@@ -7084,10 +7098,11 @@ function openComponents(): void {
             void (async () => {
               daftar.disabled = true;
               try {
-                const versi =
-                  template.id === "composer"
-                    ? await call<RuntimeVersion[]>("composer_versions", {})
-                    : await call<RuntimeVersion[]>("runtime_versions", { id: template.id });
+                // Perintah Node/Python butuh id, perintah Composer/phpMyAdmin
+                // tidak: argumen yang tidak dipakai tidak dikirim, supaya
+                // tidak bergantung pada perintah yang mau mengabaikannya.
+                const args = indeks.perintah === "runtime_versions" ? { id: template.id } : {};
+                const versi = await call<RuntimeVersion[]>(indeks.perintah, args);
                 list.innerHTML = "";
                 for (const satu of versi.slice(0, 12)) {
                   const pilih = document.createElement("button");

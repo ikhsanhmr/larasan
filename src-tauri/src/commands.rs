@@ -379,6 +379,14 @@ pub async fn composer_versions(
     state.with(|core| core.composer_versions().map_err(error_text))
 }
 
+/// Daftar versi phpMyAdmin yang bisa dipasang, dari phpmyadmin.net.
+#[tauri::command]
+pub async fn phpmyadmin_versions(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::runtime::VersiRuntime>, String> {
+    state.with(|core| core.phpmyadmin_versions().map_err(error_text))
+}
+
 /// Versi Composer yang akan dipakai, kalau ada yang terpasang.
 #[tauri::command]
 pub async fn composer_terpasang(state: State<'_, AppState>) -> Result<Option<String>, String> {

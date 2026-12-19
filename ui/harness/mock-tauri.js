@@ -381,6 +381,7 @@
         { id: "php", display: "PHP", homepage: "https://windows.php.net", url_template: "https://x/{v}.zip", checksum_url_template: "https://x/{v}.sha256", notes: "" },
         { id: "node", display: "Node.js", homepage: "https://nodejs.org", url_template: "https://nodejs.org/dist/v{v}/node-v{v}-win-x64.zip", checksum_url_template: "https://nodejs.org/dist/v{v}/SHASUMS256.txt", notes: "" },
         { id: "python", display: "Python (embeddable)", homepage: "https://www.python.org", url_template: "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip", checksum_url_template: null, notes: "" },
+        { id: "phpmyadmin", display: "phpMyAdmin", homepage: "https://www.phpmyadmin.net/downloads/", url_template: "https://files.phpmyadmin.net/phpMyAdmin/{v}/phpMyAdmin-{v}-all-languages.zip", checksum_url_template: "https://files.phpmyadmin.net/phpMyAdmin/{v}/phpMyAdmin-{v}-all-languages.zip.sha256", notes: "" },
         { id: "composer", display: "Composer", homepage: "https://getcomposer.org/download/", url_template: "https://getcomposer.org/download/{v}/composer.phar", checksum_url_template: "https://getcomposer.org/download/{v}/composer.phar.sha256sum", notes: "Official composer.phar, checksum from getcomposer.org." }
       ];
       if (cmd === "runtime_versions") {
@@ -403,6 +404,11 @@
         { versi: "2.8.4", url: "https://getcomposer.org/download/2.8.4/composer.phar", checksum_url: "https://getcomposer.org/download/2.8.4/composer.phar.sha256sum", saluran: "stable", catatan: "Needs PHP 7.2.5 or newer." },
         { versi: "2.7.9", url: "https://getcomposer.org/download/2.7.9/composer.phar", checksum_url: "https://getcomposer.org/download/2.7.9/composer.phar.sha256sum", saluran: "stable", catatan: "Needs PHP 7.2.5 or newer." },
         { versi: "2.9.0-RC1", url: "https://getcomposer.org/download/2.9.0-RC1/composer.phar", checksum_url: "https://getcomposer.org/download/2.9.0-RC1/composer.phar.sha256sum", saluran: "preview", catatan: "Preview channel: this is not the stable release. Needs PHP 7.2.5 or newer." }
+      ];
+      if (cmd === "phpmyadmin_versions") return [
+        { versi: "5.2.3", url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip", checksum_url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip.sha256", catatan: null },
+        { versi: "5.2.2", url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip", checksum_url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.2/phpMyAdmin-5.2.2-all-languages.zip.sha256", catatan: null },
+        { versi: "5.2.0-rc1", url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.0-rc1/phpMyAdmin-5.2.0-rc1-all-languages.zip", checksum_url: "https://files.phpmyadmin.net/phpMyAdmin/5.2.0-rc1/phpMyAdmin-5.2.0-rc1-all-languages.zip.sha256", catatan: "Pre-release: this is not the stable release." }
       ];
       if (cmd === "composer_terpasang") {
         return PARAMS.get("composerbelum") === "1" ? null : "2.8.4";
@@ -463,7 +469,7 @@
       }
       if (cmd === "profiles") return PROFILES;
       if (cmd === "composer_run") {
-        if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("composerfail") === "1") throw "Composer is not installed. Install it from Tools > Components... first.";
         if (PARAMS.get("composerjson") === "1") throw "C:\\laragon\\www\\laravel-app has no composer.json, so there is nothing to " + args.action;
         if (PARAMS.get("composerbad") === "1") {
           return { site: args.name, action: args.action, success: false, exit_code: 2, log_path: "C:\\larasan\\logs\\laravel-app.log", note_written: true };
@@ -471,7 +477,7 @@
         return { site: args.name, action: args.action, success: true, exit_code: 0, log_path: "C:\\larasan\\logs\\laravel-app.log", note_written: PARAMS.get("composernote") !== "0" };
       }
       if (cmd === "open_phpmyadmin") {
-        if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Quick Add first.";
+        if (PARAMS.get("pmafail") === "1") throw "phpMyAdmin is not installed. Install it from Tools > Components... first.";
         if (PARAMS.get("pmadbfail") === "1") throw "MariaDB is not running, so phpMyAdmin cannot connect. Start MariaDB first.";
         return "http://phpmyadmin.test";
       }
