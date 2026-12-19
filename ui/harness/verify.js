@@ -158,7 +158,16 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat") {
+    if (shoot === "galat") {
+      // Layar gagal buka apa adanya: tidak ada yang perlu diklik, halamannya
+      // sudah menampilkan kartu galat sejak snapshot pertama.
+      await wait(700);
+      const keluaran = document.getElementById("out");
+      keluaran.textContent = "[]";
+      keluaran.setAttribute("data-done", "1");
+      return;
+    }
     if (shoot === "layanan") {
       // Daftar layanan apa adanya, tanpa membuka detail situs: chip port tiap
       // layanan (termasuk PostgreSQL) hanya terlihat di sini.
@@ -3093,6 +3102,22 @@ const openPath = async (doc, labels) => {
       teksPindahLagi.includes("still in the data folder"),
     teksPindahLagi.slice(0, 160));
   moveFrame.remove();
+
+  // Galat izin folder data bukan soal berkas pengaturan: backend tidak
+  // mengizinkan pemulihan, jadi tombolnya tidak boleh muncul, dan pesan backend
+  // yang menyebut sebabnya tetap terbaca di blok Details.
+  const izinFrame = await frame("faildata=1&defaults=0");
+  const izinDoc = izinFrame.contentWindow.document;
+  await wait(500);
+  const izinButtons = [...izinDoc.querySelectorAll("#dashboard-error .dash-error-actions button")]
+    .map((node) => node.textContent);
+  ok("layar galat: galat izin tidak menawarkan pengaturan bawaan",
+    izinButtons.includes("Try again") && !izinButtons.includes("Start with default settings"),
+    izinButtons.join(","));
+  const izinDetails = izinDoc.querySelector("#dashboard-error details pre")?.textContent ?? "";
+  ok("layar galat: sebab galat izin tetap terbaca di Details",
+    izinDetails.includes("Access is denied"), izinDetails.slice(0, 160));
+  izinFrame.remove();
 
   // Build lama tanpa perintah itu: tidak ada tombol, dan tidak ada galat yang
   // bocor ke pengguna.

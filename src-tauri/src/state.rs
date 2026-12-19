@@ -53,10 +53,13 @@ pub struct AppState {
     core: Arc<Mutex<Option<Larasan>>>,
     startup_error: Arc<Mutex<Option<String>>>,
     startup_notes: Arc<Mutex<Vec<String>>>,
-    /// Galat pembukaan yang penyebabnya versi berkas state, bukan berkas rusak.
-    /// Untuk galat seperti ini tombol "mulai dengan pengaturan bawaan" tidak
-    /// ditawarkan: berkasnya benar, yang salah adalah versi aplikasinya.
-    schema_error: bool,
+    /// Apa yang boleh ditawarkan layar gagal buka untuk galat pembukaan ini.
+    ///
+    /// Tombol "mulai dengan pengaturan bawaan" hanya masuk akal kalau
+    /// berkasnya sendiri yang tidak terbaca. Untuk galat lain - izin folder
+    /// data, penunjuk folder yang rusak, berkas dari versi lebih baru - tombol
+    /// itu hanya menghilangkan pengaturan pengguna tanpa menyelesaikan masalah.
+    pemulihan: larasan_core::error::Pemulihan,
     /// Salinan lain memegang kunci instance. Selama ini terisi, semua aksi
     /// ditolak: jendela ini hanya boleh menampilkan penjelasan dan tombol
     /// menutup diri.
@@ -200,7 +203,7 @@ impl AppState {
                     core: Arc::new(Mutex::new(Some(core))),
                     startup_error: Arc::new(Mutex::new(None)),
                     startup_notes: Arc::new(Mutex::new(notes)),
-                    schema_error: false,
+                    pemulihan: larasan_core::error::Pemulihan::TidakAda,
                     konflik: Arc::new(Mutex::new(None)),
                     urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
                     sibuk: Arc::new(Activity::default()),
@@ -211,7 +214,7 @@ impl AppState {
                 core: Arc::new(Mutex::new(None)),
                 startup_error: Arc::new(Mutex::new(Some(err.to_string()))),
                 startup_notes: Arc::new(Mutex::new(Vec::new())),
-                schema_error: err.soal_schema(),
+                pemulihan: err.pemulihan(),
                 konflik: Arc::new(Mutex::new(None)),
                 urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
                 sibuk: Arc::new(Activity::default()),
@@ -233,7 +236,7 @@ impl AppState {
                 format!("Larasan is already running (process {}).", konflik.pid)
             }))),
             startup_notes: Arc::new(Mutex::new(Vec::new())),
-            schema_error: true,
+            pemulihan: larasan_core::error::Pemulihan::TidakAda,
             konflik: Arc::new(Mutex::new(Some(konflik))),
             urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
             sibuk: Arc::new(Activity::default()),
@@ -259,39 +262,57 @@ impl AppState {
     }
 
     /// Apakah pemulihan dengan pengaturan bawaan masuk akal ditawarkan.
+    ///
+    /// Hanya untuk galat yang memang soal berkas pengaturan: berkasnya tidak
+    /// terbaca. Galat izin folder data tidak berubah dengan mengganti nama
+    /// state.json, dan berkas dari versi lebih baru justru tidak boleh diganti.
     pub fn can_start_with_defaults(&self) -> bool {
-        !self.schema_error
+        self.pemulihan == larasan_core::error::Pemulihan::PengaturanBawaan
     }
 
     /// Mengganti nama state.json yang rusak lalu membuka Larasan dengan
     /// pengaturan bawaan. Berkas lama tidak dihapus, hanya diganti nama, jadi
     /// pengguna tetap bisa memeriksanya nanti.
     pub fn start_with_defaults(&self) -> Result<larasan_core::engine::Snapshot, DefaultsError> {
-        // Berkas state yang ditulis versi lebih baru bukan berkas rusak:
-        // mengganti namanya lalu mulai dari kosong akan menghapus pengaturan
-        // pengguna yang sebenarnya masih baik.
-        if self.schema_error {
-            return Err(DefaultsError::pesan(
-                "this state file was written by a newer Larasan, so it cannot be opened by this version. Install the newer Larasan instead of starting with default settings.",
-            ));
+        // Dua penjaga, bukan satu. Pertama: tombol ini hanya untuk galat yang
+        // memang soal berkas pengaturan. Berkas state yang ditulis versi lebih
+        // baru bukan berkas rusak, dan galat izin folder data tidak berubah
+        // dengan mengganti nama state.json.
+        match self.pemulihan {
+            larasan_core::error::Pemulihan::VersiLebihBaru => {
+                return Err(DefaultsError::pesan(
+                    "this state file was written by a newer Larasan, so it cannot be opened by this version. Install the newer Larasan instead of starting with default settings.",
+                ))
+            }
+            larasan_core::error::Pemulihan::TidakAda => {
+                return Err(DefaultsError::pesan(
+                    "this failure is not about the settings file, so starting with default settings would not fix it. The settings file was not touched.",
+                ))
+            }
+            larasan_core::error::Pemulihan::PengaturanBawaan => {}
         }
         let layout = Layout::discover().map_err(|err| DefaultsError::pesan(err.to_string()))?;
-        let pindah = larasan_core::state::State::quarantine(&layout.state_file())
-            .map_err(|err| DefaultsError::pesan(err.to_string()))?;
-        // Sesudah baris ini berkas pengguna sudah berpindah. Kegagalan membuka
-        // engine dilaporkan bersama nama berkas karantinanya.
-        let mut core = Larasan::open(layout).map_err(|err| DefaultsError {
-            message: err.to_string(),
-            quarantine: pindah
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .map(|nama| nama.to_string_lossy().to_string()),
+        // Kedua: berkas pengaturan baru dipindahkan setelah engine terbukti
+        // tidak bisa dibuka. Kalau ternyata bisa, tidak ada yang dipindah dan
+        // pengguna kembali ke pengaturannya.
+        let hasil = larasan_core::engine::buka_dengan_pengaturan_bawaan(layout).map_err(|gagal| {
+            DefaultsError {
+                message: gagal.galat.to_string(),
+                quarantine: gagal
+                    .dikarantina
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|nama| nama.to_string_lossy().to_string()),
+            }
         })?;
+        let pindah = hasil.dikarantina;
+        let mut core = hasil.engine;
         let mut notes: Vec<String> = core
             .cleanup_orphans()
             .into_iter()
             .map(|item| format!("stopped a leftover process from a previous session: {item}"))
             .collect();
+        notes.extend(hasil.catatan);
         if let Some(path) = pindah {
             notes.push(format!(
                 "the unreadable state file was renamed to {}",
