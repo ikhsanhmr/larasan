@@ -157,24 +157,30 @@ const openPath = async (doc, labels) => {
   // Mode tangkapan layar: buka satu keadaan, lalu berhenti. Peramban mengambil
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
-  if (new URLSearchParams(location.search).get("shoot") === "proses") {
+  const shoot = new URLSearchParams(location.search).get("shoot");
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel") {
     const nama = [...document.querySelectorAll("#site-list .site-name")]
       .find((node) => node.textContent.includes("laravel-app"));
     if (nama) {
       nama.click();
       await wait(900);
     }
-    const tombolLog = [...document.querySelectorAll("#panel-body .site-process .link-btn")]
-      .find((b) => b.textContent === "Log");
-    if (tombolLog) {
-      tombolLog.click();
-      await wait(700);
+    if (shoot === "proses") {
+      const tombolLog = [...document.querySelectorAll("#panel-body .site-process .link-btn")]
+        .find((b) => b.textContent === "Log");
+      if (tombolLog) {
+        tombolLog.click();
+        await wait(700);
+      }
     }
-    // Bagian Processes ada di bawah kartu-kartu, jadi digulir ke tampilan
-    // supaya gambarnya memperlihatkan yang ingin diperiksa.
-    const proses = document.querySelector("#panel-body .site-process-log:not(.hidden)");
-    if (proses) {
-      proses.scrollIntoView({ block: "center" });
+    // Bagian yang diperiksa digulir ke tengah, supaya gambarnya memperlihatkan
+    // bagian itu utuh dan bukan terpotong di tepi area gulir.
+    const target =
+      shoot === "proses"
+        ? document.querySelector("#panel-body .site-process-log:not(.hidden)")
+        : document.querySelector("#panel-body .ngrok-site")?.closest(".site-card") ?? null;
+    if (target) {
+      target.scrollIntoView({ block: "center" });
       await wait(400);
     }
     const outNode = document.getElementById("out");
@@ -3984,7 +3990,11 @@ server.listen(port, "127.0.0.1", () => {
     // dinaikkan secukupnya, bukan pemeriksaannya yang dikurangi.
     "--virtual-time-budget=360000",
     ...(process.env.SHOOT ? [`--screenshot=${process.env.SHOOT}`] : ["--dump-dom"]),
-    `http://127.0.0.1:${port}/index.html${process.env.SHOOT ? "?shoot=proses" : ""}`,
+    `http://127.0.0.1:${port}/index.html${
+      process.env.SHOOT
+        ? `?shoot=${process.env.SHOOT_VIEW || "proses"}${process.env.SHOOT_QUERY ? `&${process.env.SHOOT_QUERY}` : ""}`
+        : ""
+    }`,
   ]);
   let dom = "";
   child.stdout.on("data", (chunk) => {

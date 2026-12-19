@@ -3510,6 +3510,9 @@ function openSiteDetail(name: string): void {
         }
       })();
     });
+    // Tombol di kartu ini memakai gaya tombol yang sama dengan tombol lain di
+    // layar ini (panel-btn); tanpa itu keduanya tampil sebagai teks biasa.
+    publikTombol.classList.add("panel-btn");
     // Salin selalu membaca keadaan sekarang, bukan tautan yang tersimpan di
     // layar: tautan mati yang terkirim ke klien lebih mahal daripada satu
     // panggilan tambahan.
@@ -3539,6 +3542,7 @@ function openSiteDetail(name: string): void {
         }
       })();
     });
+    publikSalin.classList.add("panel-btn");
     const tampilkanPublik = (situs: string | null, url: string | null): void => {
       const iniSitusIni = situs === site.name;
       publikLink.classList.toggle("hidden", !(iniSitusIni && url));
