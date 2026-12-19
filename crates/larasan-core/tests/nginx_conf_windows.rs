@@ -38,12 +38,24 @@ fn folder_nginx() -> Option<PathBuf> {
 
 /// Menyiapkan folder kerja: layout Larasan tiruan, nginx.conf hasil generator,
 /// dan satu server block situs.
-fn siapkan(root: &Path, nginx: &Path) -> PathBuf {
+fn siapkan(root: &Path, nginx: &Path) -> (PathBuf, PathBuf) {
     // Jalur temp di Windows bisa berbentuk nama pendek (RUNNER~1). nginx
     // menggabungkan -p dan -c dengan caranya sendiri, dan pada bentuk pendek
     // itu berkas conf tidak ditemukan walau sudah ditulis. Jalur panjang
     // (canonical) dipakai supaya yang ditulis dan yang dibaca nginx sama.
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    //
+    // canonicalize hanya berhasil pada folder yang sudah ada, jadi foldernya
+    // dibuat lebih dulu; kalau tidak, jalur pendek yang dipakai lagi. Rust
+    // mengembalikan bentuk \\?\C:\... dan nginx tidak menerima awalan itu,
+    // jadi awalannya dibuang.
+    std::fs::create_dir_all(root).expect("folder akar");
+    let panjang = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let teks = panjang.to_string_lossy().to_string();
+    let teks = match teks.strip_prefix(r"\\?\") {
+        Some(sisa) => sisa.to_string(),
+        None => teks,
+    };
+    let root = PathBuf::from(teks);
     let root = root.as_path();
     let layout = Layout::new(root);
     layout.ensure().expect("folder layout");
@@ -81,7 +93,7 @@ fn siapkan(root: &Path, nginx: &Path) -> PathBuf {
         "nginx.conf hasil generator tidak ada di {} sesudah ditulis",
         conf.display()
     );
-    conf
+    (root.to_path_buf(), conf)
 }
 
 /// Menjalankan `nginx -t` terhadap satu berkas conf.
@@ -118,7 +130,7 @@ fn nginx_menerima_konfigurasi_hasil_generator() {
 
     let root = std::env::temp_dir().join(format!("larasan-nginx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let conf = siapkan(&root, &nginx);
+    let (root, conf) = siapkan(&root, &nginx);
 
     let (ok, keluaran) = periksa(&nginx, &root, &conf);
     assert!(
@@ -142,7 +154,7 @@ fn nginx_menolak_konfigurasi_yang_sengaja_dirusak() {
 
     let root = std::env::temp_dir().join(format!("larasan-nginx-rusak-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let conf = siapkan(&root, &nginx);
+    let (root, conf) = siapkan(&root, &nginx);
 
     // Direktif yang tidak ada di nginx, di dalam blok http, tempat server block
     // situs berada. Kalau nginx menerima ini, pemeriksaannya tidak berarti.
