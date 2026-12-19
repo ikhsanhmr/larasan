@@ -636,6 +636,73 @@ pub fn plan_restore(
     })
 }
 
+/// B-20: jalur pemulihan paksa untuk manifest yang tidak terbaca.
+///
+/// Berkas cadangan tetap utuh walau catatannya rusak, jadi pengguna harus bisa
+/// memulihkannya. Bedanya dengan `plan_restore`: di sini Larasan tidak bisa
+/// memastikan sendiri berkas itu milik database mana, jadi pengguna yang
+/// menyebutkannya, dan `confirmed` wajib true. Isi berkasnya tetap diperiksa
+/// (`verify_dump`), supaya berkas terpotong tetap ditolak.
+pub fn plan_restore_paksa(
+    layout: &Layout,
+    database: &str,
+    dump: &Path,
+    confirmed: bool,
+) -> Result<RestorePlan> {
+    if !confirmed {
+        return Err(Error::config(
+            "restoring a database overwrites its contents; confirm the database name explicitly first"
+                .to_string(),
+        ));
+    }
+    let database = validate_database(database)?;
+    let backups = layout.backups();
+    let kanonik_backups = std::fs::canonicalize(&backups).map_err(|e| Error::io(&backups, e))?;
+    let kanonik_dump = std::fs::canonicalize(dump).map_err(|e| Error::io(dump, e))?;
+    if !kanonik_dump.starts_with(&kanonik_backups) {
+        return Err(Error::config(format!(
+            "{} is not a Larasan backup file",
+            dump.display()
+        )));
+    }
+    if !kanonik_dump.is_file() {
+        return Err(Error::config(format!("{} is not a file", dump.display())));
+    }
+    verify_dump(&kanonik_dump)?;
+    Ok(RestorePlan {
+        database,
+        engine: ENGINE.to_string(),
+        dump: kanonik_dump,
+    })
+}
+
+/// Berkas `.sql` di folder cadangan yang tidak tercatat di manifest.
+///
+/// Dipakai saat manifest rusak: daftar biasa kosong, sedangkan berkasnya masih
+/// ada dan masih bisa dipulihkan lewat jalur paksa.
+pub fn berkas_tanpa_manifest(dir: &Path) -> Vec<(String, u64)> {
+    let mut hasil: Vec<(String, u64)> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return hasil;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".sql") || name.ends_with(".partial.sql") {
+            continue;
+        }
+        let ukuran = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        hasil.push((name, ukuran));
+    }
+    // Nama berkas memuat waktu pembuatannya, jadi urutan nama menurun sama
+    // dengan urutan terbaru dulu.
+    hasil.sort_by(|left, right| right.0.cmp(&left.0));
+    hasil
+}
+
 pub fn mysql_restore(
     layout: &Layout,
     mysql_root: &Path,
@@ -1137,6 +1204,64 @@ mod tests {
         std::fs::remove_file(manifest_path(&backups)).expect("hapus manifest");
         let (_, keadaan) = baca_manifest(&backups);
         assert_eq!(keadaan, ManifestState::Hilang);
+    }
+
+    /// B-20: manifest rusak tidak boleh membuat berkas cadangan jadi tidak bisa
+    /// dipulihkan sama sekali. Jalur paksa menerima berkas yang tidak tercatat,
+    /// asalkan pengguna mengonfirmasi nama database tujuan, dan tetap menolak
+    /// berkas terpotong.
+    #[test]
+    fn pemulihan_paksa_menerima_berkas_tanpa_manifest_dan_menolak_tanpa_konfirmasi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let backups = layout.backups();
+        std::fs::create_dir_all(&backups).expect("folder backup");
+        let dump = backups.join("mysql-blog-1700000000.sql");
+        std::fs::write(&dump, "-- MariaDB dump\nCREATE TABLE x();\n").expect("tulis dump");
+        std::fs::write(manifest_path(&backups), "{ entries: [ oops").expect("tulis manifest");
+
+        // Tanpa konfirmasi, jalur paksa menolak seperti jalur biasa.
+        let pesan = plan_restore_paksa(&layout, "blog", &dump, false)
+            .expect_err("tanpa konfirmasi harus ditolak")
+            .to_string();
+        assert!(
+            pesan.contains("confirm"),
+            "pesan harus meminta konfirmasi: {pesan}"
+        );
+
+        // Dengan konfirmasi, berkas yang tidak tercatat tetap bisa dipulihkan.
+        let plan = plan_restore_paksa(&layout, "blog", &dump, true).expect("jalur paksa");
+        assert_eq!(plan.database, "blog");
+        assert_eq!(plan.engine, ENGINE);
+        assert_eq!(plan.dump, std::fs::canonicalize(&dump).expect("kanonik"));
+
+        // Berkas di luar folder cadangan tetap ditolak.
+        let luar = dir.path().join("salinan.sql");
+        std::fs::write(&luar, "-- MariaDB dump\nCREATE TABLE x();\n").expect("tulis");
+        let pesan = plan_restore_paksa(&layout, "blog", &luar, true)
+            .expect_err("berkas di luar folder cadangan harus ditolak")
+            .to_string();
+        assert!(pesan.contains("not a Larasan backup file"), "{pesan}");
+
+        // Berkas kosong (dump terpotong) tetap ditolak, walau manifestnya rusak.
+        let kosong = backups.join("mysql-blog-1700000001.sql");
+        std::fs::write(&kosong, "").expect("tulis kosong");
+        assert!(
+            plan_restore_paksa(&layout, "blog", &kosong, true).is_err(),
+            "berkas kosong harus ditolak"
+        );
+
+        // Daftar berkas tanpa manifest menyebut kedua berkas dan tidak
+        // menawarkan berkas yang sedang ditulis (.partial.sql).
+        std::fs::write(backups.join("mysql-blog-1700000002.sql.partial.sql"), "x").expect("tulis");
+        let daftar = berkas_tanpa_manifest(&backups);
+        let nama: Vec<&str> = daftar.iter().map(|(nama, _)| nama.as_str()).collect();
+        assert_eq!(
+            nama,
+            vec!["mysql-blog-1700000001.sql", "mysql-blog-1700000000.sql"],
+            "daftar harus terbaru dulu dan tanpa berkas setengah jadi"
+        );
     }
 
     #[test]

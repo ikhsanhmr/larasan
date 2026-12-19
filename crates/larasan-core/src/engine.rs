@@ -3962,6 +3962,37 @@ impl Larasan {
         hasil
     }
 
+    /// Sebab manifest cadangan tidak terbaca, kalau memang rusak.
+    ///
+    /// B-20: pengguna perlu tahu bahwa yang rusak hanya catatannya, bukan
+    /// berkas cadangannya, dan bahwa pemulihan paksa masih tersedia.
+    pub fn manifest_cadangan_rusak(&self) -> Option<String> {
+        let dir = self.layout.backups();
+        match backup::baca_manifest(&dir).1 {
+            backup::ManifestState::Rusak(sebab) => Some(sebab),
+            _ => None,
+        }
+    }
+
+    /// Berkas `.sql` di folder cadangan, untuk jalur pemulihan paksa.
+    pub fn cadangan_tanpa_manifest(&self) -> Vec<(String, u64)> {
+        backup::berkas_tanpa_manifest(&self.layout.backups())
+    }
+
+    /// B-20: pemulihan paksa. Dipakai hanya saat manifest tidak terbaca;
+    /// pengguna menyebut sendiri database tujuannya, dan `confirmed` wajib
+    /// true. Cadangan pengaman sebelum menimpa tetap dijalankan seperti jalur
+    /// biasa.
+    pub fn restore_backup_paksa(
+        &mut self,
+        database: &str,
+        dump: &Path,
+        confirmed: bool,
+    ) -> Result<backup::RestoreReport> {
+        let plan = backup::plan_restore_paksa(&self.layout, database, dump, confirmed)?;
+        self.restore_dengan_rencana(plan)
+    }
+
     pub fn restore_backup(
         &mut self,
         engine: &str,
@@ -3970,6 +4001,17 @@ impl Larasan {
         confirmed: bool,
     ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore(&self.layout, engine, database, dump, confirmed)?;
+        self.restore_dengan_rencana(plan)
+    }
+
+    /// Sisa jalur restore sesudah rencananya sah: cadangan pengaman, lalu
+    /// penimpaan. Dipakai jalur biasa dan jalur paksa (B-20).
+    fn restore_dengan_rencana(
+        &mut self,
+        plan: backup::RestorePlan,
+    ) -> Result<backup::RestoreReport> {
+        let engine = plan.engine.clone();
+        let database = plan.database.clone();
         // Perintah restore disusun lebih dulu: kalau komponennya belum
         // terpasang, itu penyebab yang harus dilaporkan, bukan kegagalan
         // cadangan pengaman.
@@ -3980,7 +4022,7 @@ impl Larasan {
         // Cadangan pengaman wajib berhasil. Kalau gagal, restore dibatalkan:
         // menimpa isi database yang belum terselamatkan tidak bisa dibatalkan.
         let safety = self
-            .dump_command(engine, database)
+            .dump_command(&engine, &database)
             .and_then(|command| backup::run(&command))
             .map_err(|err| {
                 Error::process(format!(
