@@ -414,6 +414,60 @@ impl State {
         // atau bukan angka; dijepit di sini supaya antarmuka tidak pernah
         // terbuka dalam keadaan tidak bisa dipakai.
         self.settings.ui_zoom = jepit_zoom(self.settings.ui_zoom);
+        // Port 0 berarti "pilih sendiri" bagi sistem operasi: Apache lalu
+        // mendengarkan port acak, dan alamat yang diumumkan ke pengguna tidak
+        // pernah cocok. Nilai di luar jangkauan juga tidak mungkin dipakai,
+        // jadi keduanya dijatuhkan ke port bawaan dengan catatan.
+        let bawaan = Settings::default();
+        for (nama, nilai, aman) in [
+            ("HTTP", &mut self.settings.http_port, bawaan.http_port),
+            ("HTTPS", &mut self.settings.https_port, bawaan.https_port),
+            ("MySQL", &mut self.settings.mysql_port, bawaan.mysql_port),
+            (
+                "PHP FastCGI",
+                &mut self.settings.php_fastcgi_port,
+                bawaan.php_fastcgi_port,
+            ),
+        ] {
+            if *nilai == 0 {
+                self.load_notes.push(format!(
+                    "the {nama} port in the saved state is 0, which the system would fill with a random port, so Larasan uses {aman} until you set another one in Preferences"
+                ));
+                *nilai = aman;
+            }
+        }
+        // Jumlah cadangan 0 berarti cadangan tidak pernah disimpan, padahal
+        // fiturnya menyala di antarmuka. Satu adalah nilai terkecil yang masih
+        // berarti.
+        if self.settings.backup_keep == 0 {
+            self.load_notes.push(
+                "the number of database backups to keep was 0, so no backup would ever be kept; Larasan now keeps 1 until you change it in Preferences"
+                    .to_string(),
+            );
+            self.settings.backup_keep = 1;
+        }
+        // Nama web server selain apache dan nginx tidak bisa dinyalakan
+        // aplikasi ini. Dulu nilainya dipakai apa adanya, sehingga Start All
+        // gagal dengan pesan yang tidak menjelaskan apa pun.
+        let web = self.settings.web_server.trim().to_ascii_lowercase();
+        if web != "apache" && web != "nginx" {
+            self.load_notes.push(format!(
+                "the web server {:?} in the saved state is not one Larasan can start, so it uses \"apache\" until you choose another one in Preferences",
+                self.settings.web_server
+            ));
+            self.settings.web_server = "apache".to_string();
+        } else if web != self.settings.web_server {
+            self.settings.web_server = web;
+        }
+        // Profil yang kosong setelah migrasi berarti pengguna tidak punya
+        // pilihan profil sama sekali di antarmuka; profil bawaan dipulihkan
+        // tanpa catatan: ini pemulihan nilai bawaan, bukan nilai yang
+        // dijatuhkan karena tidak bisa dipakai.
+        if self.profiles.is_empty() {
+            for profile in crate::profiles::default_profiles() {
+                self.profiles.insert(profile.name.clone(), profile);
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
