@@ -870,19 +870,13 @@ impl Larasan {
             // bukan port yang dihindari. Inilah yang membuat vhost tidak perlu
             // ditulis ulang setiap kali versi aktif berganti.
             if let Some(port) = tersimpan {
-                // Port tersimpan dipakai lagi kalau belum dipegang versi lain,
-                // bukan port yang dihindari, dan tidak diambil program lain.
-                // Kalau FPM versi ini sendiri yang memegangnya, port itu tetap
-                // milik kita.
-                let milik_kita = self
-                    .manager
-                    .status(&format!("php-{versi}"))
-                    .map(|status| status.running)
-                    .unwrap_or(false);
-                if !dipakai.contains(&port)
-                    && !hindari.contains(&port)
-                    && (milik_kita || crate::ports::is_free(port))
-                {
+                // Port tersimpan dipakai lagi apa pun keadaan port itu saat ini.
+                // Dulu di sini ada pemeriksaan "masih bebas?": hasilnya port
+                // satu versi berpindah sendiri antar-jalankan, dan situs,
+                // konfigurasi FastCGI, serta pengaturan pengguna menunjuk nomor
+                // yang berubah. Port yang sedang dipakai program lain sekarang
+                // gagal dengan pesan yang menyebut pemiliknya, bukan dipindah.
+                if !dipakai.contains(&port) && !hindari.contains(&port) {
                     dipakai.push(port);
                     peta.insert(versi.clone(), port);
                     continue;
@@ -893,18 +887,6 @@ impl Larasan {
             dipakai.push(port);
             peta.insert(versi.clone(), port);
             if tersimpan != Some(port) {
-                if let Some(lama) = tersimpan {
-                    let pemilik = crate::ports::port_owner(lama);
-                    crate::cleanup::catat(
-                        &self.layout,
-                        &format!(
-                            "PHP {versi}: port {lama} is in use{}, so Larasan switched to {port}",
-                            pemilik
-                                .map(|pid| format!(" (PID {pid})"))
-                                .unwrap_or_default()
-                        ),
-                    );
-                }
                 self.state.set_php_fpm_port(versi, port);
                 berubah = true;
             }
@@ -934,10 +916,12 @@ impl Larasan {
     ) -> Result<u16> {
         let mut calon = dasar;
         for _ in 0..200 {
+            // Tanpa memeriksa apakah port itu sedang bebas: nomor yang sama
+            // harus diberikan pada keadaan yang sama, dan port yang dipakai
+            // program lain dilaporkan saat start, bukan dihindari diam-diam.
             if !hindari.contains(&calon)
                 && !terpakai.contains(&calon)
                 && !milik_terpasang.contains(&calon)
-                && crate::ports::is_free(calon)
             {
                 return Ok(calon);
             }
@@ -2984,11 +2968,26 @@ impl Larasan {
         // "php-<versi lama>"), jadi id lama tidak bisa dipakai lagi sesudahnya.
         let php_berjalan: Vec<String> = if id == "php" {
             let status = self.manager.statuses();
-            status
+            let menyala: Vec<String> = status
                 .iter()
                 .filter(|status| status.running)
                 .filter_map(|status| self.versi_dari_id_php(&status.id))
-                .collect()
+                .collect();
+            // Proses yang berjalan harus dihentikan sebelum id layanannya
+            // berubah: proses versi lama masih memegang port versi itu, dan
+            // port setiap versi sekarang TETAP (tidak dipindah saat dipakai).
+            // Tanpa penghentian ini, versi lama tidak bisa menyala lagi dengan
+            // id barunya karena portnya dipegang proses yang salah id.
+            let id_menyala: Vec<String> = status
+                .iter()
+                .filter(|status| status.running)
+                .filter(|status| self.versi_dari_id_php(&status.id).is_some())
+                .map(|status| status.id.clone())
+                .collect();
+            for layanan in id_menyala {
+                let _ = self.manager.stop(&layanan);
+            }
+            menyala
         } else {
             Vec::new()
         };
@@ -3021,6 +3020,10 @@ impl Larasan {
         // lain tetap dinyalakan.
         if id == "php" {
             let mut laporan = ActionReport::default();
+            // PHP tadinya menyala: versi aktif yang baru ikut dinyalakan,
+            // supaya mengganti versi aktif tidak mematikan PHP untuk situs yang
+            // mengikuti versi aktif.
+            let ada_yang_menyala = !php_berjalan.is_empty();
             for versi in php_berjalan {
                 let id_baru = self.id_layanan_php(&versi);
                 if self.manager.spec(&id_baru).is_none() {
@@ -3031,6 +3034,12 @@ impl Larasan {
                 match self.start_service(&id_baru) {
                     Ok(_) => laporan.started.push(id_baru),
                     Err(err) => laporan.failed.push(format!("{id_baru}: {err}")),
+                }
+            }
+            if ada_yang_menyala && self.manager.spec("php").is_some() {
+                match self.start_service("php") {
+                    Ok(_) => laporan.started.push("php".to_string()),
+                    Err(err) => laporan.failed.push(format!("php: {err}")),
                 }
             }
             self.catat_hasil_php(&laporan);
@@ -8420,8 +8429,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
     }
 
+    /// Port satu versi PHP ditentukan state, bukan hasil memindai port bebas.
+    /// Dulu port dipindah diam-diam kalau sedang dipakai program lain, dan
+    /// hasilnya port berpindah sendiri antar-jalankan.
     #[test]
-    fn port_versi_php_dipindah_kalau_sudah_dipakai_program_lain() {
+    fn port_versi_php_tetap_walau_sedang_dipakai_program_lain() {
         let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         for nama in ["blog", "toko"] {
@@ -8456,17 +8468,22 @@ mod tests {
         };
 
         engine.rebuild_specs();
-        let baru = engine
+        let sesudah = engine
             .state
             .php_fpm_port("8.2.20")
-            .expect("port pengganti harus tercatat");
-        assert_ne!(baru, lama, "port yang dipakai program lain harus dipindah");
-        let log = std::fs::read_to_string(engine.layout().logs().join("larasan.log")).expect("log");
-        assert!(
-            log.contains(&format!("port {lama} is in use"))
-                && log.contains(&format!("switched to {baru}")),
-            "perpindahan port harus tercatat: {log}"
+            .expect("port versi harus tetap tercatat");
+        assert_eq!(
+            sesudah, lama,
+            "port tersimpan tidak boleh dipindah walau sedang dipakai program lain"
         );
+        // Spesifikasi tetap memakai port tersimpan itu; kegagalan bind-nya
+        // dilaporkan oleh layanannya sendiri, bukan dengan memindah nomor.
+        let spec = engine
+            .specs_uji()
+            .into_iter()
+            .find(|spec| spec.id == "php-8.2.20")
+            .expect("spec versi itu harus ada");
+        assert_eq!(spec.ports[0], lama);
         drop(pendudukan);
     }
 
@@ -8538,6 +8555,10 @@ mod tests {
         }
         engine.state_mut().set_active("php", "8.2.20");
         engine.state_mut().set_active("php", "8.3.14");
+        // Port disiapkan uji ini sendiri, bukan hasil memindai port bebas:
+        // hasilnya harus sama di mesin mana pun.
+        engine.state_mut().set_php_fpm_port("8.2.20", 9112);
+        engine.state_mut().set_php_fpm_port("8.3.14", 9113);
         engine.set_site_php("toko", "8.2.20").expect("versi toko");
 
         // Start All menyalakan tepat spesifikasi yang dibangun di sini: satu
@@ -8572,6 +8593,13 @@ mod tests {
             .map(|spec| spec.ports[0])
             .collect();
         assert_eq!(port_sebelum, port_sesudah, "port tidak boleh berubah-ubah");
+        let mut urut = port_sebelum.clone();
+        urut.sort();
+        assert_eq!(
+            urut,
+            vec![9112, 9113],
+            "port harus berasal dari state yang disiapkan uji: {port_sebelum:?}"
+        );
         assert_eq!(
             port_sebelum.len(),
             2,
