@@ -1387,12 +1387,9 @@ impl Larasan {
         // B-23: datadir MariaDB harus diinisialisasi lebih dulu. Tanpa ini
         // mysqld berhenti dengan "Table 'mysql.plugin' doesn't exist", jadi
         // pada instalasi baru service database tidak pernah menyala.
-        let catatan_port = self.pastikan_port_bebas(id);
+        self.pastikan_port_bebas(id)?;
         self.ensure_database_initialised(id)?;
         let mut status = self.manager.start(id)?;
-        if let Some(note) = catatan_port {
-            status.detail = format!("{}; {note}", status.detail);
-        }
         if let Some(result) = self.prepare_database_access(id) {
             match result {
                 Ok(note) => status.detail = format!("{}; {note}", status.detail),
@@ -1502,7 +1499,7 @@ impl Larasan {
     /// port baru ke pengaturan dan ke konfigurasi service, lalu melaporkannya.
     /// Service yang sedang menyala tidak pernah diubah portnya: portnya memang
     /// sedang dipakai prosesnya sendiri.
-    fn pastikan_port_bebas(&mut self, id: &str) -> Option<String> {
+    fn pindahkan_port_bebas(&mut self, id: &str) -> Option<String> {
         if self
             .manager
             .status(id)
@@ -1545,6 +1542,48 @@ impl Larasan {
         ))
     }
 
+    /// Memastikan port web server atau database tidak dipegang program lain.
+    ///
+    /// Dulu port HTTP/MySQL dipindah diam-diam lalu disimpan, jadi alamat situs
+    /// pengguna berubah sendiri tanpa ia setujui. Sekarang start gagal dengan
+    /// kalimat yang menyebut port dan pemiliknya, plus dua jalan keluar; port
+    /// yang tersimpan tidak berubah. Pemindahan hanya terjadi kalau pengguna
+    /// menekan tombolnya (`pindahkan_port_bebas`).
+    fn pastikan_port_bebas(&mut self, id: &str) -> Result<()> {
+        if self
+            .manager
+            .status(id)
+            .map(|status| status.running)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let (label, port) = match id {
+            "apache" | "nginx" => ("HTTP", self.state.settings.http_port),
+            "mysql" => ("MySQL", self.state.settings.mysql_port),
+            _ => return Ok(()),
+        };
+        if crate::ports::is_free(port) {
+            return Ok(());
+        }
+        let pemilik = crate::ports::port_owner(port);
+        let nama = pemilik
+            .and_then(crate::platform::process_name)
+            .map(|nama| format!(" by {nama}"))
+            .unwrap_or_default();
+        let pid = pemilik
+            .map(|pid| format!(" (PID {pid})"))
+            .unwrap_or_default();
+        let setting = if id == "mysql" {
+            "MySQL port"
+        } else {
+            "HTTP port"
+        };
+        Err(Error::config(format!(
+            "{id} cannot start: its {label} port {port} is in use{nama}{pid}. Choose another {setting} in Preferences, or stop that program."
+        )))
+    }
+
     /// Memilih ulang port untuk web server dan database sekarang juga.
     ///
     /// Dipakai tombol "pilih port lain": hanya port yang benar-benar dipakai
@@ -1552,7 +1591,7 @@ impl Larasan {
     pub fn choose_free_ports(&mut self) -> Result<Vec<String>> {
         let mut catatan = Vec::new();
         for id in ["apache", "nginx", "mysql"] {
-            if let Some(note) = self.pastikan_port_bebas(id) {
+            if let Some(note) = self.pindahkan_port_bebas(id) {
                 catatan.push(note);
             }
         }
@@ -1571,12 +1610,9 @@ impl Larasan {
     }
 
     pub fn restart_service(&mut self, id: &str) -> Result<ServiceStatus> {
-        let catatan_port = self.pastikan_port_bebas(id);
+        self.pastikan_port_bebas(id)?;
         self.ensure_database_initialised(id)?;
-        let mut status = self.manager.restart(id)?;
-        if let Some(note) = catatan_port {
-            status.detail = format!("{}; {note}", status.detail);
-        }
+        let status = self.manager.restart(id)?;
         self.catat_keinginan(id, true);
         Ok(status)
     }
@@ -1786,11 +1822,12 @@ impl Larasan {
             if id == "apache" && !apache_siap {
                 continue;
             }
-            // Port yang dipegang program lain tidak pernah dipakai: Larasan
-            // pindah ke port bebas dan melaporkannya, bukan gagal setengah
-            // jalan lalu meninggalkan proses yatim.
-            if let Some(note) = self.pastikan_port_bebas(&id) {
-                report.notes.push(format!("{id}: {note}"));
+            // Port yang dipegang program lain: layanan ini dilaporkan gagal
+            // dengan alasannya, bukan dipindah ke port lain. Port yang berubah
+            // sendiri membuat alamat situs pengguna ikut berubah.
+            if let Err(err) = self.pastikan_port_bebas(&id) {
+                report.failed.push(format!("{id}: {err}"));
+                continue;
             }
             if let Err(err) = self.ensure_database_initialised(&id) {
                 report.failed.push(format!("{id}: {err}"));
@@ -8468,6 +8505,34 @@ mod tests {
             .join("php.ini");
         assert!(versi_ini.is_file(), "php.ini versi harus ada");
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
+    }
+
+    /// Port MySQL yang dipegang program lain: start gagal dengan penjelasan,
+    /// dan pengaturan port pengguna tidak diubah diam-diam.
+    #[test]
+    fn port_mysql_yang_dipakai_program_lain_gagal_dan_port_tidak_pindah() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let pendudukan = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("ikat port");
+        let port = pendudukan.local_addr().expect("alamat").port();
+        engine.state_mut().settings.mysql_port = port;
+
+        let pesan = engine
+            .start_service("mysql")
+            .expect_err("port yang dipakai program lain harus gagal")
+            .to_string();
+        assert!(pesan.contains(&format!("port {port}")), "{pesan}");
+        assert!(pesan.contains("is in use"), "{pesan}");
+        assert!(
+            pesan.contains("Preferences") && pesan.contains("stop that program"),
+            "dua jalan keluar harus disebut: {pesan}"
+        );
+        assert_eq!(
+            engine.settings().mysql_port,
+            port,
+            "port pengguna tidak boleh dipindah diam-diam"
+        );
+        drop(pendudukan);
     }
 
     /// Port versi PHP yang dipegang program lain: layanannya gagal dengan
