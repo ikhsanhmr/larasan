@@ -1,5 +1,6 @@
 //! State yang dibagi ke seluruh command Tauri.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use larasan_core::engine::Larasan;
@@ -64,6 +65,115 @@ pub struct AppState {
     /// berjalan di tugas latar, jadi urutan tugas bukan urutan klik; nomor ini
     /// yang membuat klik terakhir pengguna menang.
     urutan_layanan: Arc<Mutex<larasan_core::urutan::Urutan>>,
+    /// Pekerjaan panjang yang sedang berjalan, di luar service: backup,
+    /// restore, Composer, pemasangan komponen, dan pemindaian. Dipakai penjaga
+    /// pemasangan pembaruan.
+    ///
+    /// Dihitung dengan `AtomicUsize`, bukan lewat kunci `core`: perintah
+    /// panjang memegang kunci `core` selama bekerja, jadi penjaga yang membaca
+    /// lewat `with` akan menunggu pekerjaan itu selesai, bukan melihatnya
+    /// sedang berjalan.
+    sibuk: Arc<Activity>,
+    /// UI melaporkan apakah ada isian formulir yang belum dikirim. Pemasangan
+    /// menutup proses, jadi isian seperti itu harus disimpan dulu.
+    isian_belum_simpan: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Pekerjaan panjang yang menahan pemasangan pembaruan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kegiatan {
+    Backup,
+    Restore,
+    Composer,
+    Komponen,
+    Pindai,
+}
+
+impl Kegiatan {
+    /// Kalimat yang dibaca pengguna saat pemasangan ditahan.
+    pub fn alasan(self) -> &'static str {
+        match self {
+            Kegiatan::Backup => "a backup is still running",
+            Kegiatan::Restore => "a database restore is still running",
+            Kegiatan::Composer => "Composer is still running",
+            Kegiatan::Komponen => "a component is still being installed",
+            Kegiatan::Pindai => "a scan is still running",
+        }
+    }
+
+    fn slot(self) -> &'static str {
+        match self {
+            Kegiatan::Backup => "backup",
+            Kegiatan::Restore => "restore",
+            Kegiatan::Composer => "composer",
+            Kegiatan::Komponen => "component",
+            Kegiatan::Pindai => "scan",
+        }
+    }
+}
+
+/// Penghitung pekerjaan berjalan. Satu penghitung per jenis, supaya pesan yang
+/// dilihat pengguna menyebut pekerjaan yang benar-benar menahan pemasangan.
+#[derive(Default)]
+pub struct Activity {
+    backup: AtomicUsize,
+    restore: AtomicUsize,
+    composer: AtomicUsize,
+    komponen: AtomicUsize,
+    pindai: AtomicUsize,
+}
+
+impl Activity {
+    fn counter(&self, kegiatan: Kegiatan) -> &AtomicUsize {
+        match kegiatan {
+            Kegiatan::Backup => &self.backup,
+            Kegiatan::Restore => &self.restore,
+            Kegiatan::Composer => &self.composer,
+            Kegiatan::Komponen => &self.komponen,
+            Kegiatan::Pindai => &self.pindai,
+        }
+    }
+
+    fn mulai(&self, kegiatan: Kegiatan) {
+        self.counter(kegiatan).fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn selesai(&self, kegiatan: Kegiatan) {
+        // `saturating_sub` lewat `fetch_update`: penjaga yang dilepas dua kali
+        // tidak boleh membuat penghitung di bawah nol.
+        let counter = self.counter(kegiatan);
+        let _ = counter.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            Some(n.saturating_sub(1))
+        });
+    }
+
+    fn yang_berjalan(&self) -> Option<Kegiatan> {
+        for kegiatan in [
+            Kegiatan::Restore,
+            Kegiatan::Backup,
+            Kegiatan::Komponen,
+            Kegiatan::Composer,
+            Kegiatan::Pindai,
+        ] {
+            if self.counter(kegiatan).load(Ordering::SeqCst) > 0 {
+                return Some(kegiatan);
+            }
+        }
+        None
+    }
+}
+
+/// Pegangan satu pekerjaan berjalan. Melepas penghitung saat di-`drop`, jadi
+/// jalur galat dan `?` tidak perlu mengingatnya satu per satu.
+pub struct PenjagaKegiatan {
+    activity: Arc<Activity>,
+    kegiatan: Kegiatan,
+}
+
+impl Drop for PenjagaKegiatan {
+    fn drop(&mut self) {
+        self.activity.selesai(self.kegiatan);
+    }
 }
 
 impl AppState {
@@ -106,6 +216,8 @@ impl AppState {
                     schema_error: false,
                     konflik: Arc::new(Mutex::new(None)),
                     urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
+                    sibuk: Arc::new(Activity::default()),
+                    isian_belum_simpan: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 }
             }
             Err(err) => Self {
@@ -115,6 +227,8 @@ impl AppState {
                 schema_error: err.soal_schema(),
                 konflik: Arc::new(Mutex::new(None)),
                 urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
+                sibuk: Arc::new(Activity::default()),
+                isian_belum_simpan: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         }
     }
@@ -135,6 +249,8 @@ impl AppState {
             schema_error: true,
             konflik: Arc::new(Mutex::new(Some(konflik))),
             urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
+            sibuk: Arc::new(Activity::default()),
+            isian_belum_simpan: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -251,6 +367,52 @@ impl AppState {
     pub fn any_service_running(&self) -> bool {
         self.with(|core| Ok(core.service_statuses().iter().any(|status| status.running)))
             .unwrap_or(false)
+    }
+
+    /// Tandai satu pekerjaan panjang sedang berjalan. Penjaganya melepas
+    /// penghitung saat dilepas, termasuk saat perintahnya gagal di tengah.
+    pub fn mulai_kegiatan(&self, kegiatan: Kegiatan) -> PenjagaKegiatan {
+        self.sibuk.mulai(kegiatan);
+        PenjagaKegiatan {
+            activity: self.sibuk.clone(),
+            kegiatan,
+        }
+    }
+
+    /// Apakah ada isian formulir yang belum dikirim. Dilaporkan UI, karena
+    /// hanya UI yang tahu isi kolom.
+    pub fn set_isian_belum_simpan(&self, ada: bool) {
+        self.isian_belum_simpan.store(ada, Ordering::SeqCst);
+    }
+
+    pub fn ada_isian_belum_simpan(&self) -> bool {
+        self.isian_belum_simpan.load(Ordering::SeqCst)
+    }
+
+    /// Alasan pemasangan pembaruan harus ditahan sekarang, atau `None` kalau
+    /// aman. Satu tempat untuk semua syarat, dipakai pemasangan otomatis dan
+    /// pemasangan saat aplikasi ditutup.
+    ///
+    /// Pekerjaan panjang diperiksa lebih dulu, tanpa menyentuh kunci `core`:
+    /// perintah panjang memegang kunci itu selama bekerja.
+    pub fn alasan_menahan_pemasangan(&self) -> Option<String> {
+        if let Some(kegiatan) = self.sibuk.yang_berjalan() {
+            return Some(kegiatan.alasan().to_string());
+        }
+        if self.ada_isian_belum_simpan() {
+            return Some("there is unsaved input in the window".to_string());
+        }
+        if let Ok(layout) = self.layout() {
+            // Penanda restore yang tertinggal dari sesi sebelumnya juga berarti
+            // database mungkin belum utuh; jangan timpa dengan versi baru.
+            if larasan_core::backup::pending_restore(&layout).is_some() {
+                return Some("a database restore was left unfinished".to_string());
+            }
+        }
+        if self.any_service_running() {
+            return Some("services are still running".to_string());
+        }
+        None
     }
 
     pub fn stop_all_quietly(&self) {
