@@ -41,7 +41,12 @@ fn folder_nginx() -> Option<PathBuf> {
 fn siapkan(root: &Path, nginx: &Path) -> PathBuf {
     let layout = Layout::new(root);
     layout.ensure().expect("folder layout");
-    for folder in [layout.logs(), layout.www(), layout.vhost_dir(), layout.etc()] {
+    for folder in [
+        layout.logs(),
+        layout.www(),
+        layout.vhost_dir(),
+        layout.etc(),
+    ] {
         std::fs::create_dir_all(&folder).expect("folder layout");
     }
 
@@ -79,10 +84,11 @@ fn periksa(nginx: &Path, prefix: &Path, conf: &Path) -> (bool, String) {
         .expect("menjalankan nginx -t");
     let stdout = String::from_utf8_lossy(&keluaran.stdout).to_string();
     let stderr = String::from_utf8_lossy(&keluaran.stderr).to_string();
-    (
-        keluaran.status.success(),
-        format!("status: {:?}\nstdout: {stdout}\nstderr: {stderr}", keluaran.status),
-    )
+    let ringkas = format!(
+        "status: {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        keluaran.status
+    );
+    (keluaran.status.success(), ringkas)
 }
 
 #[test]
