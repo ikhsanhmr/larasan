@@ -90,6 +90,10 @@ pub struct ComponentView {
     pub id: String,
     pub display: String,
     pub installed: Vec<String>,
+    /// Versi yang foldernya ada di disk tetapi berkas programnya tidak. UI
+    /// menyebutnya apa adanya, bukan "Installed".
+    #[serde(default)]
+    pub tanpa_program: Vec<String>,
     pub active: Option<String>,
     /// SHA-256 yang akan dipakai Repair untuk versi aktif: yang tercatat saat
     /// versi itu dipasang, atau yang ditanam di aplikasi. UI memakainya untuk
@@ -322,6 +326,9 @@ impl Larasan {
         if let Some(pesan) = engine.pulihkan_cadangan_versi() {
             engine.state.load_notes.push(pesan);
         }
+        for pesan in engine.rekonsiliasi_versi_komponen() {
+            engine.state.load_notes.push(pesan);
+        }
         for catatan in &migrasi {
             crate::cleanup::catat(&engine.layout, catatan);
             engine.state.load_notes.push(catatan.clone());
@@ -351,6 +358,65 @@ impl Larasan {
             engine.state.load_notes.push(catatan);
         }
         Ok(engine)
+    }
+
+    /// Menyamakan catatan versi di state.json dengan isi disk saat aplikasi
+    /// dibuka.
+    ///
+    /// Dulu catatan ini tidak pernah disamakan dengan disk: state bisa menyebut
+    /// versi yang foldernya sudah tidak ada, dan bagian aplikasi yang membaca
+    /// state menjawab berbeda dari bagian yang memindai disk. Sekarang catatan
+    /// itu diperbaiki saat aplikasi dibuka, dan pengguna hanya diberi tahu
+    /// kalau ada versi tercatat yang hilang dari disk.
+    fn rekonsiliasi_versi_komponen(&mut self) -> Vec<String> {
+        let mut pesan: Vec<String> = Vec::new();
+        let ids: Vec<String> = self.state.components.keys().cloned().collect();
+        let mut berubah = false;
+        for id in ids {
+            let di_disk = version::installed_versions(&self.layout, &id).unwrap_or_default();
+            let Some(entry) = self.state.components.get_mut(&id) else {
+                continue;
+            };
+            let hilang: Vec<String> = entry
+                .versions
+                .iter()
+                .filter(|versi| !di_disk.iter().any(|ada| ada == *versi))
+                .cloned()
+                .collect();
+            entry
+                .versions
+                .retain(|versi| di_disk.iter().any(|ada| ada == versi));
+            for versi in &di_disk {
+                if !entry.versions.iter().any(|ada| ada == versi) {
+                    entry.versions.push(versi.clone());
+                }
+            }
+            version::sort_versions(&mut entry.versions);
+            let aktif_hilang = entry
+                .active
+                .as_deref()
+                .map(|aktif| !entry.versions.iter().any(|versi| versi == aktif))
+                .unwrap_or(false);
+            if aktif_hilang {
+                entry.active = entry.versions.last().cloned();
+            }
+            if !hilang.is_empty() {
+                berubah = true;
+                pesan.push(format!(
+                    "the saved component list was out of date: {} {} is no longer on disk, so the list was corrected",
+                    id,
+                    hilang.join(", ")
+                ));
+            }
+        }
+        if berubah {
+            if let Err(err) = self.state.save(&self.layout.state_file()) {
+                pesan.push(format!(
+                    "the corrected component list could not be saved: {err}"
+                ));
+            }
+        }
+        pesan
     }
 
     /// Menyesuaikan entri autostart dengan niat pengguna yang tersimpan.
@@ -553,10 +619,96 @@ impl Larasan {
         self.manager.cleanup_orphans()
     }
 
+    /// Versi aktif satu komponen menurut DISK, bukan menurut state.json.
+    ///
+    /// Dulu versi aktif dibaca dari state saja. Kalau state tidak mencatatnya
+    /// (berkas state baru dibuat sesudah folder data dipindahkan, atau sesudah
+    /// "start with default settings"), folder komponen tetap ada di disk tetapi
+    /// dianggap tidak terpasang: panel Components dan layar awal menulis
+    /// "Installed", sementara bilah status menulis "not installed" dan daftar
+    /// layanan kosong. Sekarang folder di disk yang menentukan, dengan versi
+    /// pilihan pengguna sebagai awalan.
+    fn versi_aktif_disk(&self, id: &str) -> Option<String> {
+        let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+        let tercatat = self.state.component(id);
+        // Versi yang foldernya ada tetapi berkas programnya tidak (pemasangan
+        // terputus, folder disalin sebagian) bukan versi yang bisa dipakai.
+        // Versi lengkap dipilih lebih dulu; kalau tidak ada satu pun, versi
+        // yang foldernya ada tetap dikembalikan supaya pesannya bisa menyebut
+        // "foldernya ada, programnya tidak ditemukan" alih-alih "not
+        // installed".
+        let lengkap = self.versi_lengkap(&di_disk, id);
+        if let Some(versi) = version::resolve_active(&lengkap, tercatat.active.as_deref()) {
+            return Some(versi.to_string());
+        }
+        version::resolve_active(&di_disk, tercatat.active.as_deref()).map(|versi| versi.to_string())
+    }
+
+    /// Berkas program yang menandai satu komponen benar-benar terpasang.
+    /// Komponen tanpa berkas penanda tunggal mengembalikan `None`.
+    fn program_komponen(id: &str) -> Option<&'static str> {
+        match id {
+            "apache" => Some("bin/httpd.exe"),
+            "nginx" => Some("nginx.exe"),
+            "php" => Some("php-cgi.exe"),
+            "mariadb" => Some("bin/mysqld.exe"),
+            "ngrok" => Some("ngrok.exe"),
+            "composer" => Some("composer.phar"),
+            _ => None,
+        }
+    }
+
+    /// Menyaring versi di disk menjadi yang berkas programnya benar-benar ada.
+    fn versi_lengkap(&self, di_disk: &[String], id: &str) -> Vec<String> {
+        let Some(program) = Self::program_komponen(id) else {
+            return di_disk.to_vec();
+        };
+        di_disk
+            .iter()
+            .filter(|versi| {
+                self.layout
+                    .component_version_dir(id, versi)
+                    .join(program)
+                    .is_file()
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Versi yang foldernya ada di disk tetapi berkas programnya tidak, untuk
+    /// komponen yang punya berkas penanda.
+    fn program_hilang(&self, id: &str, label: &str) -> Option<String> {
+        let program = Self::program_komponen(id)?;
+        let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+        let versi = version::resolve_active(&di_disk, self.state.component(id).active.as_deref())?;
+        if self
+            .versi_lengkap(&di_disk, id)
+            .iter()
+            .any(|ada| ada == versi)
+        {
+            return None;
+        }
+        Some(format!(
+            "{label} {versi} is on disk, but {program} was not found in that folder"
+        ))
+    }
+
+    /// Satu kalimat untuk komponen yang tidak bisa dipakai. Dua keadaan yang
+    /// berbeda bagi pengguna tidak boleh berbunyi sama: folder versi yang ada
+    /// tanpa programnya bukan "not installed".
+    fn catatan_komponen_mati(&self, id: &str, label: &str, ekor: &str) -> String {
+        if let Some(pesan) = self.program_hilang(id, label) {
+            return format!("{pesan}{ekor}");
+        }
+        format!("{label} is not installed{ekor}")
+    }
+
     fn component_exe(&self, id: &str, relative: &str) -> Option<PathBuf> {
-        let component = self.state.component(id);
-        let active = version::resolve_active(&component.versions, component.active.as_deref())?;
-        let path = self.layout.component_version_dir(id, active).join(relative);
+        let active = self.versi_aktif_disk(id)?;
+        let path = self
+            .layout
+            .component_version_dir(id, &active)
+            .join(relative);
         if path.exists() {
             Some(path)
         } else {
@@ -586,9 +738,8 @@ impl Larasan {
     }
 
     fn active_dir(&self, id: &str) -> Option<PathBuf> {
-        let component = self.state.component(id);
-        let active = version::resolve_active(&component.versions, component.active.as_deref())?;
-        Some(self.layout.component_version_dir(id, active))
+        let active = self.versi_aktif_disk(id)?;
+        Some(self.layout.component_version_dir(id, &active))
     }
 
     /// Menyusun ulang daftar service dari komponen yang benar-benar terpasang.
@@ -922,8 +1073,10 @@ impl Larasan {
         };
         let web_spec = match web_exe {
             None => {
-                notes.push(format!(
-                    "{web_id} is not installed, so the web server cannot start yet"
+                notes.push(self.catatan_komponen_mati(
+                    web_id,
+                    web_id,
+                    ", so the web server cannot start yet",
                 ));
                 None
             }
@@ -1051,7 +1204,7 @@ impl Larasan {
                     );
                 }
             }
-            None => notes.push("PHP is not installed".to_string()),
+            None => notes.push(self.catatan_komponen_mati("php", "PHP", "")),
         }
 
         match self.component_exe("mariadb", "bin/mysqld.exe") {
@@ -1068,7 +1221,7 @@ impl Larasan {
                         .patient(),
                 );
             }
-            None => notes.push("MariaDB is not installed".to_string()),
+            None => notes.push(self.catatan_komponen_mati("mariadb", "MariaDB", "")),
         }
 
         for entry in self.custom_services() {
@@ -3013,13 +3166,29 @@ impl Larasan {
     }
 
     /// Komponen yang belum punya satu versi pun terpasang.
+    /// Komponen yang belum bisa dipakai. Ukurannya sama dengan bagian lain
+    /// aplikasi: berkas programnya ada di disk. Folder versi tanpa program
+    /// termasuk belum bisa dipakai, dan `komponen_tanpa_program` menyebutnya
+    /// supaya UI bisa membedakan dua keadaan itu.
     pub fn missing_components(&self) -> Vec<String> {
         ["apache", "php", "mariadb"]
             .iter()
             .filter(|id| {
-                version::installed_versions(&self.layout, id)
-                    .map(|list| list.is_empty())
-                    .unwrap_or(true)
+                let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+                self.versi_lengkap(&di_disk, id).is_empty()
+            })
+            .map(|id| id.to_string())
+            .collect()
+    }
+
+    /// Komponen yang folder versinya ada di disk tetapi berkas programnya
+    /// tidak ditemukan.
+    pub fn komponen_tanpa_program(&self) -> Vec<String> {
+        ["apache", "php", "mariadb"]
+            .iter()
+            .filter(|id| {
+                let di_disk = version::installed_versions(&self.layout, id).unwrap_or_default();
+                !di_disk.is_empty() && self.versi_lengkap(&di_disk, id).is_empty()
             })
             .map(|id| id.to_string())
             .collect()
@@ -3106,8 +3275,14 @@ impl Larasan {
         let mut views: Vec<ComponentView> = Vec::new();
         for template in crate::catalog::templates() {
             let component = self.state.component(&template.id);
-            let installed =
+            let di_disk =
                 version::installed_versions(&self.layout, &template.id).unwrap_or_default();
+            let installed = self.versi_lengkap(&di_disk, &template.id);
+            let tanpa_program: Vec<String> = di_disk
+                .iter()
+                .filter(|versi| !installed.iter().any(|ada| ada == *versi))
+                .cloned()
+                .collect();
             let active = version::resolve_active(&installed, component.active.as_deref())
                 .map(|value| value.to_string());
             let repair_checksum = active
@@ -3129,6 +3304,7 @@ impl Larasan {
                 id: template.id.clone(),
                 display: template.display.clone(),
                 installed,
+                tanpa_program,
                 active,
                 repair_checksum,
                 ports,
@@ -7641,6 +7817,187 @@ mod tests {
         std::fs::create_dir_all(&toko).expect("mkdir");
         std::fs::write(toko.join("index.php"), "<?php").expect("index");
         assert!(engine.site_services("toko").expect("daftar").is_empty());
+    }
+
+    /// Cacat dari tangkapan layar 0.1.15: komponen ada di disk, state.json
+    /// tidak mencatatnya (state baru dibuat sesudah folder data dipindahkan),
+    /// sehingga layar awal menulis "Installed" sementara bilah status menulis
+    /// "not installed" dan daftar layanan kosong.
+    ///
+    /// Satu sumber kebenaran: folder di disk. Uji ini menuntut keduanya
+    /// sepakat, dan tidak ada kalimat "not installed" untuk komponen yang
+    /// berkasnya ada.
+    #[test]
+    fn komponen_di_disk_tetapi_tidak_tercatat_di_state_tetap_terpasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Folder komponen ada, state tidak mencatat satu pun.
+        for (id, versi, relative) in [
+            ("apache", "2.4.72", "bin/httpd.exe"),
+            ("php", "8.4.29", "php-cgi.exe"),
+            ("mariadb", "11.4.4", "bin/mysqld.exe"),
+        ] {
+            let exe = engine
+                .layout()
+                .component_version_dir(id, versi)
+                .join(relative);
+            std::fs::create_dir_all(exe.parent().expect("folder")).expect("folder komponen");
+            std::fs::write(&exe, "").expect("tulis exe");
+        }
+        assert!(
+            engine.state.component("apache").versions.is_empty(),
+            "prasyarat: state tidak mencatat versi apa pun"
+        );
+
+        // Panel Components dan layar awal membaca dari sini.
+        let tampil = engine.components();
+        let apache = tampil
+            .iter()
+            .find(|item| item.id == "apache")
+            .expect("apache");
+        assert_eq!(
+            apache.installed,
+            vec!["2.4.72".to_string()],
+            "komponen di disk harus terlihat terpasang"
+        );
+        assert_eq!(apache.active.as_deref(), Some("2.4.72"));
+
+        // Bilah status membaca dari sini: tidak boleh bertentangan. Versi aktif
+        // yang sama harus ditemukan dari disk, termasuk oleh pencari berkas
+        // program yang dipakai penyusunan daftar layanan.
+        assert!(
+            engine.component_exe("apache", "bin/httpd.exe").is_some(),
+            "httpd.exe harus ditemukan dari disk"
+        );
+        assert!(
+            engine.component_exe("php", "php-cgi.exe").is_some(),
+            "php-cgi.exe harus ditemukan dari disk"
+        );
+        let snap = engine.snapshot();
+        let ids: Vec<&str> = snap.services.iter().map(|item| item.id.as_str()).collect();
+        assert!(
+            ids.contains(&"mysql"),
+            "layanan yang komponennya lengkap harus terdaftar: {ids:?}"
+        );
+        let catatan = snap.notes.join(" | ");
+        for salah in [
+            "apache is not installed",
+            "PHP is not installed",
+            "MariaDB is not installed",
+        ] {
+            assert!(
+                !catatan.contains(salah),
+                "bilah status tidak boleh menyebut \"{salah}\" saat berkasnya ada: {catatan}"
+            );
+        }
+    }
+
+    /// Cacat layar 0.1.15: folder versi ada tetapi berkas programnya tidak.
+    /// Keadaan ini berbeda dari "not installed" dan harus berbunyi apa adanya,
+    /// karena sesudah paket bawaan dipasang justru inilah yang paling mungkin
+    /// terjadi (folder dibuat, ekstraksi terputus).
+    #[test]
+    fn folder_versi_tanpa_program_disebut_apa_adanya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for (id, versi, sisa) in [
+            ("apache", "2.4.72", "conf/httpd.conf"),
+            ("php", "8.4.29", "php.ini"),
+            ("mariadb", "11.4.4", "bin/my.ini"),
+        ] {
+            let berkas = engine.layout().component_version_dir(id, versi).join(sisa);
+            std::fs::create_dir_all(berkas.parent().expect("folder")).expect("folder versi");
+            std::fs::write(&berkas, "").expect("tulis berkas");
+        }
+
+        // Panel Components: tidak boleh menyebutnya terpasang, tetapi versinya
+        // tetap tercatat sebagai folder tanpa program.
+        let tampil = engine.components();
+        for (id, versi) in [
+            ("apache", "2.4.72"),
+            ("php", "8.4.29"),
+            ("mariadb", "11.4.4"),
+        ] {
+            let item = tampil
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap_or_else(|| panic!("{id}"));
+            assert!(
+                item.installed.is_empty(),
+                "{id} tanpa program tidak boleh terlihat terpasang: {:?}",
+                item.installed
+            );
+            assert_eq!(
+                item.tanpa_program,
+                vec![versi.to_string()],
+                "{id}: folder versi tanpa program harus tercatat"
+            );
+        }
+
+        // Bilah status menyebut keadaannya, bukan "not installed".
+        let catatan = engine.snapshot().notes.join(" | ");
+        for (label, berkas) in [
+            ("apache 2.4.72", "bin/httpd.exe"),
+            ("PHP 8.4.29", "php-cgi.exe"),
+            ("MariaDB 11.4.4", "bin/mysqld.exe"),
+        ] {
+            let diharap = format!("{label} is on disk, but {berkas} was not found in that folder");
+            assert!(
+                catatan.contains(&diharap),
+                "catatan harus menyebut \"{diharap}\": {catatan}"
+            );
+        }
+        for salah in ["PHP is not installed", "MariaDB is not installed"] {
+            assert!(
+                !catatan.contains(salah),
+                "folder versi yang ada tidak boleh disebut \"{salah}\": {catatan}"
+            );
+        }
+    }
+
+    /// Catatan versi di state.json yang berkasnya sudah tidak ada di disk
+    /// diperbaiki saat aplikasi dibuka, bukan dibiarkan menjadi jawaban kedua
+    /// yang berbeda dari panel.
+    #[test]
+    fn catatan_versi_state_di_disk_diperbaiki_saat_dibuka() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Disk hanya punya 2.4.72.
+        let exe = engine
+            .layout()
+            .component_version_dir("apache", "2.4.72")
+            .join("bin/httpd.exe");
+        std::fs::create_dir_all(exe.parent().expect("folder")).expect("folder");
+        std::fs::write(&exe, "").expect("tulis exe");
+        // State menyebut versi lama yang foldernya tidak ada.
+        let catatan = engine
+            .state_mut()
+            .components
+            .entry("apache".into())
+            .or_default();
+        catatan.versions = vec!["2.4.60".to_string()];
+        catatan.active = Some("2.4.60".to_string());
+        let layout = engine.layout().clone();
+        engine.save().expect("simpan state");
+        drop(engine);
+
+        let mut dibuka = Larasan::open(layout).expect("buka ulang");
+        let apache = dibuka.state().component("apache");
+        assert_eq!(
+            apache.versions,
+            vec!["2.4.72".to_string()],
+            "versi yang tidak ada di disk harus dibuang, yang ada harus dicatat"
+        );
+        assert_eq!(
+            apache.active.as_deref(),
+            Some("2.4.72"),
+            "versi aktif harus menunjuk versi yang ada di disk"
+        );
+        let catatan = dibuka.snapshot().notes.join(" | ");
+        assert!(
+            catatan.contains("no longer on disk"),
+            "pengguna harus diberi tahu catatannya diperbaiki: {catatan}"
+        );
     }
 
     /// B-23: blok hosts lama tanpa penutup harus diberitahukan ke pengguna,

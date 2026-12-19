@@ -58,6 +58,8 @@ type ComponentView = {
   id: string;
   display: string;
   installed: string[];
+  /** Versi yang foldernya ada di disk tetapi berkas programnya tidak. */
+  tanpa_program?: string[];
   active: string | null;
   repair_checksum: string | null;
   ports?: Record<string, number> | null;
@@ -2348,14 +2350,24 @@ function renderFirstRun(container: HTMLElement): void {
     list.appendChild(item);
   };
 
+  // Folder versi yang ada tanpa berkas programnya bukan "Installed" dan bukan
+  // "not installed": pengguna perlu tahu mana yang harus diperbaiki.
+  const tanpaProgram = (id: string): string =>
+    components.find((item) => item.id === id)?.tanpa_program?.[0] ?? "";
   const webVersion = active(webServer);
+  const webHilang = tanpaProgram(webServer);
   step(webVersion !== "", `Pick a web server (${webLabel})`, webVersion !== ""
     ? `Installed: ${webLabel} ${webVersion}`
-    : "Not installed yet. Preferences chooses Apache or Nginx.", actionButton("Preferences", openSettings));
+    : webHilang !== ""
+      ? `Version ${webHilang} is on disk, but its program was not found. Reinstall it in Components.`
+      : "Not installed yet. Preferences chooses Apache or Nginx.", actionButton("Preferences", openSettings));
   const phpVersion = active("php");
+  const phpHilang = tanpaProgram("php");
   step(phpVersion !== "", "Choose a PHP version", phpVersion !== ""
     ? `Installed: PHP ${phpVersion}`
-    : "Not installed yet. Components installs PHP.", actionButton("Components", () => void openComponents()));
+    : phpHilang !== ""
+      ? `Version ${phpHilang} is on disk, but its program was not found. Reinstall it in Components.`
+      : "Not installed yet. Components installs PHP.", actionButton("Components", () => void openComponents()));
   step(false, "Create your first site", "Larasan creates the folder, writes the vhost and hosts entry, and opens it.", actionButton("+ New site", openNewSite));
 
   box.append(logo, title, intro, list);
@@ -6272,6 +6284,8 @@ type SetupItem = {
 
 type SetupPlan = {
   missing: string[];
+  /** Komponen yang folder versinya ada tetapi programnya tidak ditemukan. */
+  tanpa_program?: string[];
   items: SetupItem[];
   system_php: string | null;
   error: string | null;
@@ -6423,7 +6437,11 @@ function openSetup(): void {
         name.textContent = `${item.display} ${item.version}`;
         const state = document.createElement("span");
         state.className = "setup-state";
-        state.textContent = next.missing.includes(item.id) ? "not installed" : "installed";
+        state.textContent = next.missing.includes(item.id)
+          ? (next.tanpa_program ?? []).includes(item.id)
+            ? "version folder present, program not found"
+            : "not installed"
+          : "installed";
         line.append(name, state);
         list.appendChild(line);
       }
