@@ -130,6 +130,10 @@ type SyncReport = {
   skipped_folders?: string[];
   reloaded?: "apache" | "nginx" | null;
   reload_skipped?: "not-running" | "not-installed" | "unchanged" | null;
+  // t8: httpd.conf dipaksa mendengarkan 127.0.0.1 saja. Engine mengirim ini
+  // supaya paksaan itu tidak diam-diam: pengguna yang ingin membuka situsnya
+  // dari HP perlu tahu kenapa tidak bisa.
+  listen_loopback_forced?: boolean;
 };
 type Extension = { name: string; enabled: boolean };
 
@@ -372,6 +376,10 @@ function syncReportText(report: SyncReport): string {
     text = `${files}, ${hosts}. No site configuration changed, so ${server} was left running`;
   } else {
     text = `${files}, ${hosts}`;
+  }
+  if (report.listen_loopback_forced === true) {
+    text +=
+      ". Apache listens on 127.0.0.1 only, so your sites are reachable from this computer and not from other devices on your network";
   }
 
   if (skipped.length > 0) {
