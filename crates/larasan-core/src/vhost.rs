@@ -461,14 +461,31 @@ pub fn write_vhosts(
     // ke pemanggil supaya bisa ditampilkan dan dicatat.
     let mut cadangan: Vec<PathBuf> = Vec::new();
 
+    // Satu langkah untuk kedua web server: kalau satu berkas gagal ditulis,
+    // semua yang sudah ditulis di putaran ini dikembalikan ke isi sebelumnya.
+    // Tanpa itu Apache bisa memakai vhost baru sementara Nginx masih yang lama,
+    // dan pengguna melihat situs jalan di satu server tapi tidak di server lain
+    // tanpa sebab yang jelas.
+    let mut sebelumnya: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
     for (name, content) in &desired {
         let path = dir.join(name);
-        let (berubah, salinan) = write_if_changed_dengan_cadangan(&path, content, &layout.data())?;
-        changed |= berubah;
-        if let Some(salinan) = salinan {
-            cadangan.push(salinan);
+        let lama = std::fs::read(&path).ok();
+        match write_if_changed_dengan_cadangan(&path, content, &layout.data()) {
+            Ok((berubah, salinan)) => {
+                if berubah {
+                    sebelumnya.push((path.clone(), lama));
+                }
+                changed |= berubah;
+                if let Some(salinan) = salinan {
+                    cadangan.push(salinan);
+                }
+                written.push(path);
+            }
+            Err(err) => {
+                pulihkan_vhost(&sebelumnya);
+                return Err(err);
+            }
         }
-        written.push(path);
     }
 
     // Berkas milik Larasan yang situsnya sudah tidak ada ikut dihapus, dan itu
@@ -823,6 +840,24 @@ pub fn patch_nginx_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
 /// Suntingan pengguna pada vhost buatan Larasan dulu hilang tanpa jejak. Sekarang
 /// isi lama disalin ke `<data>/vhost-backup/<tanggal-jam>/<nama>` sebelum ditimpa, dan jalurnya
 /// dilaporkan supaya pengguna bisa mengambil kembali suntingannya.
+/// Mengembalikan berkas vhost ke isi sebelum sinkronisasi ini.
+///
+/// Berkas yang tadinya tidak ada dihapus lagi, berkas yang tadinya ada ditulis
+/// kembali apa adanya. Kegagalan saat memulihkan tidak dilaporkan terpisah
+/// supaya galat aslinya tidak tertutupi: yang masih bisa dipulihkan, dipulihkan.
+fn pulihkan_vhost(daftar: &[(PathBuf, Option<Vec<u8>>)]) {
+    for (path, lama) in daftar.iter().rev() {
+        match lama {
+            Some(isi) => {
+                let _ = crate::paths::write_atomic(path, isi);
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// Folder cadangan vhost untuk satu cap waktu: `<data>/vhost-backup/<tanggal>/`.
 pub fn folder_cadangan(data: &std::path::Path, tanggal: &str) -> PathBuf {
     data.join("vhost-backup").join(tanggal)
@@ -1012,6 +1047,31 @@ mod tests {
 
     /// B-24: berkas vhost buatan pengguna tidak dihapus oleh sinkronisasi.
     /// Uji ini merah kalau syarat penanda dicabut.
+    /// Sinkronisasi apache+nginx satu langkah: kalau berkas kedua gagal
+    /// ditulis, berkas pertama yang sudah ditimpa dikembalikan.
+    #[test]
+    fn sinkronisasi_gagal_mengembalikan_berkas_yang_sudah_ditulis() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let vdir = layout.vhost_dir();
+        std::fs::create_dir_all(&vdir).expect("folder vhost");
+        let apache = vdir.join("apache-a.conf");
+        let lama = format!("{PENANDA_LARASAN}\n# vhost apache lama\n");
+        std::fs::write(&apache, &lama).expect("tulis vhost apache lama");
+        // Nama berkas nginx dibuat sebagai FOLDER, jadi penulisannya pasti
+        // gagal. Urutan BTreeMap menulis apache lebih dulu, jadi apache sudah
+        // tertimpa saat nginx gagal.
+        std::fs::create_dir_all(vdir.join("nginx-a.conf")).expect("folder nginx");
+
+        let hasil = write_vhosts(&[site_uji("a")], &Settings::default(), &layout);
+        assert!(hasil.is_err(), "sinkronisasi harus gagal, bukan diam-diam");
+        assert_eq!(
+            std::fs::read_to_string(&apache).expect("baca apache"),
+            lama,
+            "apache harus dikembalikan ke isi sebelum sinkronisasi"
+        );
+    }
+
     /// Cadangan vhost pindah ke folder data, bukan ke sebelah berkasnya.
     #[test]
     fn cadangan_vhost_ditulis_ke_folder_data() {
