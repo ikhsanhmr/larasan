@@ -172,6 +172,31 @@ for (const [theme, vars] of Object.entries(themeVars())) {
   });
 }
 
+// Kolom pencarian yang dinonaktifkan harus terlihat nonaktif, bukan hanya
+// membawa atribut disabled. Pada layar galat F4 atributnya sudah terpasang,
+// tetapi latarnya identik dengan keadaan aktif, jadi pengguna mengetik di
+// kotak yang tidak melakukan apa pun.
+test("kolom pencarian nonaktif terlihat berbeda di setiap tema", () => {
+  const rule = ruleBody(".site-search input:disabled");
+  assert.match(rule.background ?? "", /var\(--input-off-bg\)/, "latar nonaktif harus lewat --input-off-bg");
+  assert.match(rule.color ?? "", /var\(--muted\)/, "teks nonaktif harus memakai --muted");
+  const failures: string[] = [];
+  for (const [theme, vars] of Object.entries(themeVars())) {
+    const resolved = resolveVars(vars);
+    const off = resolved["--input-off-bg"];
+    assert.ok(off, `tema ${theme} tidak punya --input-off-bg`);
+    const latar = contrast(off, resolved["--input-bg"]);
+    const teks = contrast(resolved["--muted"], off);
+    if (latar + 1e-9 < 1.2) {
+      failures.push(`${theme}: latar nonaktif ${off} lawan aktif ${resolved["--input-bg"]} = ${latar.toFixed(2)} < 1.2`);
+    }
+    if (teks + 1e-9 < 4.5) {
+      failures.push(`${theme}: teks nonaktif ${resolved["--muted"]} di ${off} = ${teks.toFixed(2)} < 4.5`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
 test("warna komponen hanya lewat variabel tema", () => {
   const colourProperties = new Set([
     "color",

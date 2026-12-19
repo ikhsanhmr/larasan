@@ -40,6 +40,9 @@
   --menu-sep: #e5e5e5;
 
   --input-bg: #ffffff;
+  /* Latar kolom isian yang dinonaktifkan. Dibedakan dari --input-bg
+     supaya keadaan mati terbaca dari warna, bukan hanya dari atribut. */
+  --input-off-bg: #e5e5e5;
   --control-border: #d0d0d0;
 
   --btn-bg: #fdfdfd;
@@ -128,6 +131,7 @@ html[data-theme="dark"] {
   --menu-sep: #3c4149;
 
   --input-bg: #2b2f35;
+  --input-off-bg: #1c1f24;
   --control-border: #3c4149;
 
   --btn-bg: #2b2f35;
@@ -204,6 +208,7 @@ html[data-theme="blue"] {
   --menu-sep: #d3e2f2;
 
   --input-bg: #ffffff;
+  --input-off-bg: #d3e1f0;
   --control-border: #b9d3ef;
 
   --btn-bg: #f6fafd;
@@ -419,6 +424,18 @@ html, body {
   border: 1px solid var(--control-border); border-radius: 4px;
   background: var(--input-bg); color: var(--fg);
 }
+/* Kolom pencarian yang tidak bisa dipakai harus terlihat tidak bisa dipakai.
+   Atribut disabled saja tidak cukup: tanpa gaya, kotaknya tampak sama persis
+   dengan kotak yang aktif, dan pengguna akan mengetik di kotak yang tidak
+   melakukan apa pun. */
+.site-search input:disabled {
+  background: var(--input-off-bg);
+  color: var(--muted);
+  border-color: var(--btn-border);
+  cursor: default;
+}
+.site-search input:disabled::placeholder { color: var(--muted); opacity: 1; }
+
 /* Kepala bagian: satu label kecil dan satu aksi, bukan kotak. */
 .section-head {
   display: flex;

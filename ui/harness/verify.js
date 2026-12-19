@@ -105,6 +105,12 @@ const checks = String.raw`
 const results = [];
 const flush = () => { const node = document.getElementById("out"); if (node) node.textContent = JSON.stringify(results); };
 const ok = (name, pass, detail) => { results.push({ name, pass: !!pass, detail: detail === undefined ? "" : String(detail) }); flush(); };
+const kanalWarna = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+const warnaRgb = (teks) => { const m = /rgba?\(([^)]+)\)/.exec(teks); if (!m) return null; return m[1].split(",").map((n) => parseFloat(n)).slice(0, 3); };
+const kontrasWarna = (a, b) => { const pa = warnaRgb(a); const pb = warnaRgb(b); if (!pa || !pb) return 0;
+  const la = 0.2126 * kanalWarna(pa[0]) + 0.7152 * kanalWarna(pa[1]) + 0.0722 * kanalWarna(pa[2]);
+  const lb = 0.2126 * kanalWarna(pb[0]) + 0.7152 * kanalWarna(pb[1]) + 0.0722 * kanalWarna(pb[2]);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const click = (id) => document.getElementById(id).click();
 const item = (label) => [...document.querySelectorAll("#menu .menu-item")].find((n) => n.querySelector(".label")?.textContent === label);
@@ -3082,6 +3088,23 @@ const openPath = async (doc, labels) => {
         f4Sync.title === "Larasan has no data loaded yet" && f4Cari.title === "Larasan has no data loaded yet",
       "sync " + (f4Sync ? f4Sync.disabled : "?") + ", baru " + (f4Baru ? f4Baru.disabled : "?") +
         ", cari " + (f4Cari ? f4Cari.disabled : "?") + ", judul " + (f4Sync ? f4Sync.title : "?"));
+    // Disabled harus terlihat, bukan hanya terpasang: kotak pencarian yang
+    // tampak sama dengan kotak aktif membuat pengguna mengetik di kotak yang
+    // tidak melakukan apa-apa.
+    // Dibandingkan di dokumen dan tema yang sama: keadaan nonaktif dibaca,
+    // lalu atributnya dilepas sebentar dan dibaca lagi, lalu dikembalikan.
+    const gayaCari = f4Frame.contentWindow.getComputedStyle(f4Cari);
+    const nonaktif = { bg: gayaCari.backgroundColor, warna: gayaCari.color };
+    f4Cari.disabled = false;
+    const gayaAktif = f4Frame.contentWindow.getComputedStyle(f4Cari);
+    const aktif = { bg: gayaAktif.backgroundColor, warna: gayaAktif.color };
+    f4Cari.disabled = true;
+    const rasioLatar = kontrasWarna(nonaktif.bg, aktif.bg);
+    const rasioTeks = kontrasWarna(nonaktif.warna, nonaktif.bg);
+    ok("layar galat: kotak Search yang nonaktif terlihat berbeda dari yang aktif",
+      rasioLatar >= 1.2 && rasioTeks >= 4.5,
+      "latar " + nonaktif.bg + " lawan " + aktif.bg + " = " + rasioLatar.toFixed(2) + ":1 (min 1,2); " +
+        "teks " + nonaktif.warna + " di " + nonaktif.bg + " = " + rasioTeks.toFixed(2) + ":1 (min 4,5)");
     const lebarKartu = Math.round(f4Doc.getElementById("dashboard-error").getBoundingClientRect().width);
     ok("layar galat: kartu galat selebar 720 px, bukan 560",
       lebarKartu > 560 && lebarKartu <= 720, "lebar " + lebarKartu);
