@@ -11570,7 +11570,7 @@ mod tests {
 
         let dump = backup::mysql_dump(&layout, &settings, &root, "blog");
         assert!(
-            dump.program.to_string_lossy().ends_with("mysqldump"),
+            nama_berkas_sama(&dump.program, "mysqldump"),
             "program dump harus mysqldump: {}",
             dump.program.display()
         );
@@ -11597,7 +11597,7 @@ mod tests {
         };
         let restore = backup::mysql_restore(&layout, &root, &settings, &plan);
         assert!(
-            restore.program.to_string_lossy().ends_with("mysql"),
+            nama_berkas_sama(&restore.program, "mysql"),
             "program restore harus mysql: {}",
             restore.program.display()
         );
@@ -11613,6 +11613,88 @@ mod tests {
             restore.dump, dump.dest,
             "restore harus membaca dump yang diminta"
         );
+    }
+
+    /// Apakah nama berkas program ini adalah nama komponen yang dimaksud.
+    ///
+    /// Ekstensinya mengikuti aturan platform (`platform::exe_name`), bukan
+    /// potongan teks: di Windows berkasnya `mysqldump.exe`, dan perbandingan
+    /// "berakhir dengan mysqldump" selalu salah di sana.
+    fn nama_berkas_sama(program: &std::path::Path, nama: &str) -> bool {
+        let harapan = crate::platform::exe_name(nama);
+        let ekstensi = harapan.strip_prefix(nama).unwrap_or("").to_string();
+        nama_berkas_sama_dengan_ekstensi(program, nama, &ekstensi)
+    }
+
+    /// Sama seperti di atas, dengan ekstensi yang disebut langsung.
+    ///
+    /// Dipisah supaya kedua bentuk nama (tanpa ekstensi dan dengan `.exe`)
+    /// bisa diuji di sistem mana pun, bukan hanya di sistem yang memakai
+    /// bentuk itu.
+    fn nama_berkas_sama_dengan_ekstensi(
+        program: &std::path::Path,
+        nama: &str,
+        ekstensi: &str,
+    ) -> bool {
+        let Some(berkas) = program
+            .file_name()
+            .map(|berkas| berkas.to_string_lossy().to_string())
+        else {
+            return false;
+        };
+        let harapan = format!("{nama}{ekstensi}");
+        // Di Windows nama berkas tidak membedakan huruf besar-kecil.
+        let sama = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        let stem = program
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_default();
+        sama(&berkas, &harapan) && sama(&stem, nama)
+    }
+
+    /// Pembanding nama program harus benar untuk kedua bentuk nama: tanpa
+    /// ekstensi (Linux) dan dengan ekstensi (Windows).
+    ///
+    /// Jalur Windows-nya sendiri diverifikasi CI; di sini yang dibuktikan
+    /// adalah pembandingnya, dengan kedua bentuk nama dimasukkan langsung.
+    #[test]
+    fn pembanding_nama_program_menerima_kedua_bentuk_nama() {
+        use std::path::Path;
+        assert!(nama_berkas_sama(Path::new("/x/bin/mysqldump"), "mysqldump"));
+        assert!(nama_berkas_sama(Path::new("/x/bin/mysql"), "mysql"));
+        assert!(!nama_berkas_sama(Path::new("/x/bin/mysqldump"), "mysql"));
+        // Bentuk Windows, diuji di sistem mana pun lewat ekstensi eksplisit.
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/mysqldump.exe"),
+            "mysqldump",
+            ".exe"
+        ));
+        assert!(nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/mysql.exe"),
+            "mysql",
+            ".exe"
+        ));
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/mysql.exe"),
+            "mysqldump",
+            ".exe"
+        ));
+        // Nama yang hanya berakhiran sama tidak boleh lolos.
+        assert!(!nama_berkas_sama(
+            Path::new("/x/bin/notmysqldump"),
+            "mysqldump"
+        ));
+        assert!(!nama_berkas_sama_dengan_ekstensi(
+            Path::new("C:/x/bin/notmysqldump.exe"),
+            "mysqldump",
+            ".exe"
+        ));
     }
 
     /// Laporan restore hanya boleh menyebut berkas cadangan pengaman yang
