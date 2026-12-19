@@ -295,16 +295,17 @@ impl AppState {
         // Kedua: berkas pengaturan baru dipindahkan setelah engine terbukti
         // tidak bisa dibuka. Kalau ternyata bisa, tidak ada yang dipindah dan
         // pengguna kembali ke pengaturannya.
-        let hasil = larasan_core::engine::buka_dengan_pengaturan_bawaan(layout).map_err(|gagal| {
-            DefaultsError {
-                message: gagal.galat.to_string(),
-                quarantine: gagal
-                    .dikarantina
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .map(|nama| nama.to_string_lossy().to_string()),
-            }
-        })?;
+        let hasil =
+            larasan_core::engine::buka_dengan_pengaturan_bawaan(layout).map_err(|gagal| {
+                DefaultsError {
+                    message: gagal.galat.to_string(),
+                    quarantine: gagal
+                        .dikarantina
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .map(|nama| nama.to_string_lossy().to_string()),
+                }
+            })?;
         let pindah = hasil.dikarantina;
         let mut core = hasil.engine;
         let mut notes: Vec<String> = core

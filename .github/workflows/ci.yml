@@ -85,8 +85,43 @@ jobs:
           if (-not (Test-Path (Join-Path $root.FullName "nginx.exe"))) { throw "paket nginx tidak berisi nginx.exe di $($root.FullName)" }
           "LARASAN_NGINX_ROOT=$($root.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # Uji perilaku nginx (blok HTTPS menyajikan jalur dalam lewat index.php)
+      # hanya berjalan kalau nginx ada di mesin uji. Tanpa nginx ia DILEWATI
+      # dan tetap terbaca hijau, jadi di job Linux nginx dipasang di sini dan
+      # langkah sesudah Tes membuktikan ujinya benar-benar jalan.
+      - name: Pasang nginx untuk uji perilaku (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx
+          jalur="$(command -v nginx || true)"
+          if [ -z "$jalur" ]; then
+            echo "::error::nginx tidak terpasang, jadi uji perilaku nginx akan dilewati. Uji yang dilewati tidak diterima di CI."
+            exit 1
+          fi
+          echo "LARASAN_NGINX=$jalur" >> "$GITHUB_ENV"
+          "$jalur" -v
+
       - name: Tes
         run: cargo test -p larasan-core
+
+      # Bukti uji perilaku nginx dijalankan, bukan dilewati: uji itu mencetak
+      # "dilewati: nginx tidak ada" kalau nginx tidak ketemu, dan pesan itu
+      # yang dicari di sini. Baris hasil ujinya ikut tercetak di log.
+      - name: Uji perilaku nginx harus jalan, bukan dilewati
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p larasan-core --lib nginx_https -- --nocapture 2>&1 | tee "$RUNNER_TEMP/uji-nginx-perilaku.log"
+          if grep -q "dilewati: nginx tidak ada" "$RUNNER_TEMP/uji-nginx-perilaku.log"; then
+            echo "::error::uji perilaku nginx DILEWATI walau LARASAN_NGINX=$LARASAN_NGINX. Uji yang dilewati terbaca hijau."
+            exit 1
+          fi
+          if ! grep -Eq "^test nginx_https_menyajikan_jalur_dalam_lewat_index_php \.\.\. ok$" "$RUNNER_TEMP/uji-nginx-perilaku.log"; then
+            echo "::error::baris hasil uji perilaku nginx tidak ada di log; ujinya mungkin tidak dijalankan."
+            exit 1
+          fi
 
       # Checksum yang ditanam di aplikasi dibuktikan terhadap arsip vendor
       # yang asli. Kalau vendor mengganti arsipnya, tes ini merah.
