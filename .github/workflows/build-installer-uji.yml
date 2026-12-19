@@ -110,6 +110,57 @@ jobs:
           }
 
 
+      # Bukti dua butir yang sebelumnya hanya diperiksa di mesin pengembang:
+      # tiga ExecWait di hook copot (dengan penjaganya) dan teks halaman
+      # konfirmasi copot. Langkah ini mencetak barisnya dari berkas yang benar-
+      # benar dikompilasi ke ringkasan jalannya alur kerja, supaya bisa dibaca
+      # tanpa membuka log mentah. Ia membaca teks, bukan menjalankan installer.
+      - name: Bukti ExecWait hook dan teks halaman konfirmasi copot
+        shell: pwsh
+        run: |
+          $nsi = Get-ChildItem -Recurse -Path "src-tauri/target" -Filter installer.nsi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsi) { Write-Error "installer.nsi hasil generate tidak ditemukan; dua butir ini tidak bisa dibuktikan"; exit 1 }
+          $isi = Get-Content $nsi.FullName -Raw
+          $baris = @()
+          $baris += "Berkas NSIS hasil generate: $($nsi.FullName)"
+          $baris += ""
+          $baris += "== MUI_UNCONFIRMPAGE_TEXT_TOP di installer.nsi hasil generate"
+          $def = @(($isi -split "`n") | Where-Object { $_ -match "MUI_UNCONFIRMPAGE_TEXT_TOP" })
+          if ($def.Count -eq 0) { $baris += "TIDAK ADA: installer.nsi hasil generate tidak memuat MUI_UNCONFIRMPAGE_TEXT_TOP" }
+          foreach ($d in $def) { $baris += $d.Trim() }
+          $baris += ""
+          $baris += "== ExecWait di installer.nsi hasil generate"
+          $exec = @(($isi -split "`n") | Where-Object { $_ -match "ExecWait" })
+          if ($exec.Count -eq 0) { $baris += "tidak ada baris ExecWait di installer.nsi hasil generate" }
+          foreach ($e in $exec) { $baris += $e.Trim() }
+          $baris += ""
+          $baris += "== Hook copot yang dimuat installer.nsi"
+          $inc = @(($isi -split "`n") | Where-Object { $_ -match "installer-hooks\.nsh" })
+          if ($inc.Count -eq 0) { $baris += "TIDAK ADA: installer.nsi hasil generate tidak memuat installer-hooks.nsh" }
+          foreach ($i in $inc) { $baris += "include: $($i.Trim())" }
+          # Hook dimuat lewat !include, jadi baris ExecWait milik hook ada di
+          # berkas .nsh, bukan di .nsi. Keduanya dicetak dengan sumbernya.
+          $nsh = Get-ChildItem -Recurse -Path "src-tauri" -Filter installer-hooks.nsh -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsh) {
+            $baris += "TIDAK ADA: installer-hooks.nsh tidak ditemukan"
+          } else {
+            $baris += ""
+            $baris += "== ExecWait dan penjaganya di $($nsh.FullName)"
+            $h = Get-Content $nsh.FullName
+            for ($k = 0; $k -lt $h.Count; $k++) {
+              if ($h[$k] -match "ExecWait") {
+                $mulai = [Math]::Max(0, $k - 3)
+                $akhir = [Math]::Min($h.Count - 1, $k + 1)
+                $baris += "--- ExecWait baris $($k + 1)"
+                for ($j = $mulai; $j -le $akhir; $j++) { $baris += ("{0,4}: {1}" -f ($j + 1), $h[$j]) }
+              }
+            }
+          }
+          $baris += ""
+          $baris += "Bukti ini dibaca dari teks berkas yang dikompilasi, bukan dari installer yang dijalankan."
+          $baris | ForEach-Object { Write-Host $_ }
+          $baris | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
+
       # Halaman lisensi: `bundle.licenseFile` kosong membuat templat NSIS
       # melewati halaman lisensi sama sekali. Langkah ini membuktikan skrip NSIS
       # hasil generate benar-benar memasang halaman itu dan menunjuk berkas
