@@ -99,7 +99,17 @@ fn siapkan(root: &Path, nginx: &Path) -> (PathBuf, PathBuf) {
     let templat = nginx.join("conf").join("nginx.conf");
     let teks = std::fs::read_to_string(&templat).expect("nginx.conf bawaan paket");
 
-    let settings = Settings::default();
+    // nginx -t ikut MENGIKAT soket listen-nya, bukan hanya membaca berkas. Di
+    // runner Windows port 80 kadang masuk rentang yang dicadangkan sistem,
+    // sehingga nginx berhenti dengan "bind() to 127.0.0.1:80 failed (10013:
+    // An attempt was made to access a socket in a way forbidden by its access
+    // permissions)" - itu soal port mesin, bukan soal isi conf. Port tinggi
+    // dipakai supaya yang diuji tetap conf hasil generator.
+    let settings = Settings {
+        http_port: 18080,
+        https_port: 18443,
+        ..Settings::default()
+    };
     let conf_isi = patch_nginx_conf(&teks, &settings, &layout);
 
     // Server block situs, termasuk blok HTTPS kalau sertifikatnya ada.
