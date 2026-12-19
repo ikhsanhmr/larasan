@@ -140,6 +140,13 @@ type Extension = { name: string; enabled: boolean };
 
 // Satu berkas backup yang tercatat di manifest Larasan (data/backups/manifest.json).
 // `path` dikirim engine supaya UI tidak menyusun jalur sendiri.
+// B-20: keadaan manifest cadangan yang tidak terbaca, beserta berkas .sql yang
+// masih ada di folder cadangan.
+type ManifestCadanganView = {
+  sebab: string;
+  berkas: BackupEntry[];
+};
+
 type BackupEntry = {
   file: string;
   path: string;
@@ -991,7 +998,14 @@ function segarkanPanelTerbuka(): void {
     if (kotak && catatanSitus) {
       catatanSitus.text = kotak.value;
     }
-    panelSegarkan?.();
+    // C23: keadaan dibaca ulang lebih dulu. Membangun ulang panel dari snapshot
+    // lama hanya mengubah cap waktunya, sedangkan isinya tetap keadaan saat
+    // panel dibuka.
+    void refresh()
+      .catch(() => undefined)
+      .then(() => {
+        panelSegarkan?.();
+      });
   }
 }
 
@@ -4815,8 +4829,102 @@ function openDatabase(): void {
     list.className = "setup-list";
     body.append(heading, status, list);
 
+    // B-20: pemulihan paksa. Tombol menyebut berkasnya, dan dialog menyebut
+    // berkas serta meminta nama database tujuan SEBELUM apa pun dijalankan;
+    // tanpa nama database, pemulihan tidak berjalan.
+    const renderRusak = (rusak: ManifestCadanganView): void => {
+      list.innerHTML = "";
+      status.textContent =
+        `Larasan cannot read the backup manifest: ${rusak.sebab}. ` +
+        "The backup files themselves are intact. Restore one by naming the database it belongs to; Larasan checks the file before it overwrites anything.";
+      if (rusak.berkas.length === 0) {
+        const kosong = document.createElement("p");
+        kosong.className = "panel-note";
+        kosong.textContent =
+          "There are no .sql files in data/backups either, so there is nothing to restore from here.";
+        list.appendChild(kosong);
+        return;
+      }
+      for (const berkas of rusak.berkas) {
+        const row = document.createElement("div");
+        row.className = "setup-row";
+        const nama = document.createElement("span");
+        nama.className = "setup-state";
+        nama.textContent = `${berkas.file} · ${formatBytes(berkas.byte_size ?? 0)}`;
+        const actions = document.createElement("span");
+        actions.className = "setup-actions";
+        const paksa = actionButton("Restore anyway...", () => {
+          void (async () => {
+            const answer = await askForm(
+              "Restore without the manifest",
+              [
+                {
+                  key: "database",
+                  label: "Database this file belongs to",
+                  hint:
+                    `Restoring ${berkas.file} overwrites the current contents of the database you name here. ` +
+                    "Larasan cannot read the manifest, so it cannot tell which database that is; the file itself is checked before anything is overwritten. " +
+                    "The current contents are saved to a new backup first, and the restored data cannot be undone.",
+                  validate: (raw: string) => {
+                    const tujuan = raw.trim();
+                    if (tujuan === "") {
+                      return "Type the database name. Without it Larasan cannot tell what to overwrite.";
+                    }
+                    if (!/^[A-Za-z0-9_]+$/.test(tujuan)) {
+                      return "Use letters, digits and underscores only.";
+                    }
+                    return null;
+                  },
+                },
+              ],
+              "Restore anyway",
+            );
+            if (answer === null) {
+              return;
+            }
+            const database = String(answer.database ?? "").trim();
+            paksa.disabled = true;
+            try {
+              const report = await call<RestoreReport>("restore_database_paksa", {
+                database,
+                dump: berkas.path,
+                confirmed: true,
+              });
+              const adaUkuran =
+                typeof report.safety_bytes === "number" && report.safety_bytes > 0;
+              const safety =
+                report.safety_backup && adaUkuran
+                  ? `The previous contents are saved in ${report.safety_backup} (${formatBytes(report.safety_bytes ?? 0)}).`
+                  : "Larasan could not confirm a safety backup, so check the database before relying on it.";
+              banner(
+                `Restored ${report.database} from ${fileName(report.dump)}. ${safety}`,
+                "success",
+                report.dump,
+              );
+              if (panelIs("Database")) {
+                await load();
+              }
+            } catch {
+              // call() sudah menampilkan galatnya apa adanya.
+              paksa.disabled = false;
+            }
+          })();
+        });
+        actions.appendChild(paksa);
+        row.append(nama, actions);
+        list.appendChild(row);
+      }
+    };
+
     const load = async (): Promise<void> => {
       try {
+        // B-20: manifest rusak membuat daftar biasa kosong, padahal berkasnya
+        // utuh. Tawarkan jalur paksa, bukan "belum ada backup".
+        const rusak = await invoke<ManifestCadanganView | null>("manifest_cadangan");
+        if (rusak && rusak.sebab) {
+          renderRusak(rusak);
+          return;
+        }
         const entries = await invoke<BackupEntry[]>("list_backups");
         render(Array.isArray(entries) ? entries : []);
       } catch (error) {
@@ -5313,10 +5421,20 @@ let fatalRetry: "retry" | "defaults" | null = null;
 /// changed" salah, dan yang benar adalah menyebut ke mana berkasnya pergi.
 type JalurGalat = "buka" | "bawaan";
 
+/// L4: jalur yang sedang berlaku untuk kartu galat.
+///
+/// Sesudah pengguna menekan Start with default settings, refresh() berikutnya
+/// bisa gagal lagi dan memanggil renderFatalError tanpa jalur. Tanpa penanda
+/// ini kartu itu kembali memakai kalimat jalur "buka", sehingga nama berkas
+/// karantina hanya tersisa di banner. Penanda dilepas begitu data berhasil
+/// dibaca lagi.
+let jalurFatal: JalurGalat = "buka";
+let karantinaFatal: string | null = null;
+
 function renderFatalError(
   message: string,
-  jalur: JalurGalat = "buka",
-  karantina: string | null = null,
+  jalur: JalurGalat = jalurFatal,
+  karantina: string | null = karantinaFatal,
 ): void {
   snapshot = null;
   stopLogTimer();
@@ -5412,6 +5530,8 @@ function renderFatalError(
             typeof isi === "object" && isi !== null && typeof isi.quarantine === "string"
               ? isi.quarantine
               : null;
+          jalurFatal = "bawaan";
+          karantinaFatal = karantina;
           renderFatalError(pesan, "bawaan", karantina);
         })
         .finally(() => {
@@ -5453,6 +5573,9 @@ function renderFatalError(
 
 function renderSnapshot(next: Snapshot): void {
   snapshot = next;
+  // Data terbaca lagi: kartu galat jalur bawaan tidak berlaku lagi.
+  jalurFatal = "buka";
+  karantinaFatal = null;
   el("dashboard-error").classList.add("hidden");
   setActionsEnabled(true);
   applyTheme(next.settings.theme);

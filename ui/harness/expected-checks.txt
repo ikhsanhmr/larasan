@@ -267,3 +267,8 @@ spanduk Administrator tidak menutupi baris situs pada tiga ukuran
 detail situs: menyebut waktu pemeriksaan dan menyegarkan diri saat jendela fokus
 Catatan: penyegaran panel mempertahankan ketikan dan tidak membaca ulang berkasnya
 layanan: selama menyalakan, banner menyebut pekerjaannya lalu hilang sesudah selesai
+Database: manifest rusak menawarkan pemulihan paksa dan menyebut berkasnya
+Database: pemulihan paksa menyebut berkas dan database tujuan sebelum berjalan
+Preferences: select memakai lebar yang sama
+jendela: tepi pengubah ukuran tidak menutupi tombol minimize dan Close
+layar galat: kalimat karantina bertahan sesudah penyegaran yang gagal lagi

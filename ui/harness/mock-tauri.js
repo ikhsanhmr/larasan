@@ -178,6 +178,7 @@
   const PROC_RUNNING = { web: true, worker: false };
   let SAVED = null;
   let SNAP_CALLS = 0;
+  let SNAP_MATI = 0;
   // Jeda singkat supaya keadaan "sedang bekerja" pada tombol bisa diperiksa.
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -193,6 +194,13 @@
         const theme = PARAMS.get("theme");
         if (theme) snap.settings.theme = theme;
         if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
+        // matiberikut=1: MariaDB mati pada snapshot KEDUA dan sesudahnya, seperti
+        // layanan yang berhenti di belakang panel yang sedang terbuka (C23).
+        if (PARAMS.get("matiberikut") === "1") {
+          if (SNAP_MATI++ > 0) {
+            snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: false, pid: null, detail: "stopped" } : s);
+          }
+        }
         if (PARAMS.get("norun") === "1") snap.services = snap.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));
         // Keterangan per layanan seperti yang dikirim backend: satu baris siap
         // tampil yang menjelaskan keadaan layanan itu.
@@ -447,6 +455,26 @@
         if (PARAMS.get("notesfail") === "1") throw "the notes are 1258291 bytes, more than the 1048576 byte limit";
         NOTES_TEXT = String(args.text ?? "");
         return null;
+      }
+      if (cmd === "manifest_cadangan") {
+        // B-20: manifest rusak, berkas cadangannya utuh.
+        if (PARAMS.get("manifestrusak") !== "1") return null;
+        return {
+          sebab: "expected value at line 1 column 2",
+          berkas: [
+            { file: "mysql-blog-1700000300.sql", path: "C:\\laragon\\data\\backups\\mysql-blog-1700000300.sql", engine: "mysql", database: "", created_at: 0, byte_size: 4096 },
+            { file: "mysql-blog-1700000200.sql", path: "C:\\laragon\\data\\backups\\mysql-blog-1700000200.sql", engine: "mysql", database: "", created_at: 0, byte_size: 2048 },
+          ],
+        };
+      }
+      if (cmd === "restore_database_paksa") {
+        return {
+          database: args.database,
+          engine: "mysql",
+          dump: args.dump,
+          safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000400.sql",
+          safety_bytes: 3072,
+        };
       }
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";

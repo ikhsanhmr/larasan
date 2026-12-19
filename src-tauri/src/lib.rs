@@ -219,6 +219,8 @@ pub fn run() -> Result<(), String> {
             commands::backup_now,
             commands::list_backups,
             commands::restore_database,
+            commands::manifest_cadangan,
+            commands::restore_database_paksa,
             commands::ngrok_set_token,
             commands::ngrok_start,
             commands::ngrok_stop,

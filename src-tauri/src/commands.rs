@@ -480,6 +480,62 @@ pub async fn restore_database(
     })
 }
 
+/// Keadaan manifest cadangan yang tidak terbaca, beserta berkas `.sql` yang
+/// ada di folder cadangan.
+///
+/// B-20: saat manifest rusak daftar biasa kosong, dan pengguna hanya melihat
+/// "belum ada backup" padahal berkasnya utuh. Perintah ini memberi tahu sebab
+/// kerusakannya dan berkas mana saja yang masih bisa dipulihkan lewat jalur
+/// paksa.
+#[derive(serde::Serialize)]
+pub struct ManifestCadanganView {
+    pub sebab: String,
+    pub berkas: Vec<BackupItem>,
+}
+
+#[tauri::command]
+pub async fn manifest_cadangan(
+    state: State<'_, AppState>,
+) -> Result<Option<ManifestCadanganView>, String> {
+    state.with(|core| {
+        let Some(sebab) = core.manifest_cadangan_rusak() else {
+            return Ok(None);
+        };
+        let dir = core.layout().backups();
+        let berkas = core
+            .cadangan_tanpa_manifest()
+            .into_iter()
+            .map(|(file, byte_size)| BackupItem {
+                path: dir.join(&file).to_string_lossy().to_string(),
+                file,
+                engine: larasan_core::backup::ENGINE.to_string(),
+                // Nama database tidak tercatat: itulah sebabnya pengguna yang
+                // menyebutkannya di jalur paksa.
+                database: String::new(),
+                created_at: 0,
+                byte_size,
+            })
+            .collect();
+        Ok(Some(ManifestCadanganView { sebab, berkas }))
+    })
+}
+
+/// Pemulihan paksa saat manifest tidak terbaca. Pengguna menyebut sendiri
+/// database tujuannya, dan `confirmed` wajib true. Isi berkasnya tetap
+/// diverifikasi di larasan-core, jadi berkas terpotong ditolak.
+#[tauri::command]
+pub async fn restore_database_paksa(
+    database: String,
+    dump: String,
+    confirmed: bool,
+    state: State<'_, AppState>,
+) -> Result<RestoreReport, String> {
+    state.with(|core| {
+        core.restore_backup_paksa(&database, std::path::Path::new(&dump), confirmed)
+            .map_err(error_text)
+    })
+}
+
 /// Apakah Larasan ikut dijalankan saat pengguna masuk. Dibaca dari sistem,
 /// bukan dari state, supaya centang di Preferences mencerminkan kenyataan.
 #[tauri::command]

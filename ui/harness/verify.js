@@ -672,6 +672,54 @@ const openPath = async (doc, labels) => {
     emptyText.includes("There are no backups in data/backups yet") && !emptyButton, emptyText.slice(0, 160));
   emptyFrame.remove();
 
+  // B-20: manifest rusak tidak boleh berhenti di "belum ada backup". Berkasnya
+  // utuh, dan pemulihan paksa menuntut nama database tujuan SEBELUM berjalan.
+  const rusakFrame = await frame("manifestrusak=1");
+  const rusakDoc = rusakFrame.contentWindow.document;
+  await openPath(rusakDoc, ["Tools", "Database..."]);
+  await wait(500);
+  const rusakStatus = [...rusakDoc.querySelectorAll("#panel-body .panel-note")]
+    .map((n) => n.textContent).join(" | ");
+  const paksaTombol = [...rusakDoc.querySelectorAll("#panel-body .link-btn")]
+    .find((b) => b.textContent === "Restore anyway...");
+  const paksaBaris = [...rusakDoc.querySelectorAll("#panel-body .setup-state")]
+    .map((n) => n.textContent).join(" | ");
+  ok("Database: manifest rusak menawarkan pemulihan paksa dan menyebut berkasnya",
+    !!paksaTombol && rusakStatus.includes("cannot read the backup manifest") &&
+      rusakStatus.includes("intact") && paksaBaris.includes("mysql-blog-1700000300.sql"),
+    (paksaTombol ? "tombol ada" : "tombol tidak ada") + " / " + paksaBaris.slice(0, 90));
+  let paksaHint = "";
+  let paksaTanpaNama = -1;
+  let paksaArgs = null;
+  if (paksaTombol) {
+    paksaTombol.click();
+    await wait(350);
+    const dialog = rusakDoc.getElementById("dialog");
+    const hint = rusakDoc.querySelector("#dialog-body .panel-note");
+    paksaHint = dialog && dialog.open && hint ? hint.textContent : "";
+    // Menekan tombol dialog tanpa nama database tidak boleh menjalankan apa pun.
+    rusakDoc.getElementById("dialog-form").requestSubmit();
+    await wait(300);
+    paksaTanpaNama = rusakFrame.contentWindow.__CALLS__
+      .filter((panggilan) => panggilan.cmd === "restore_database_paksa").length;
+    const input = rusakDoc.querySelector("#dialog-body input");
+    if (input) {
+      input.value = "blog";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    rusakDoc.getElementById("dialog-form").requestSubmit();
+    await wait(600);
+    const panggilan = rusakFrame.contentWindow.__CALLS__
+      .filter((item) => item.cmd === "restore_database_paksa").pop();
+    paksaArgs = panggilan ? panggilan.args : null;
+  }
+  ok("Database: pemulihan paksa menyebut berkas dan database tujuan sebelum berjalan",
+    paksaHint.includes("mysql-blog-1700000300.sql") && paksaHint.includes("database you name here") &&
+      paksaTanpaNama === 0 && paksaArgs !== null && paksaArgs.database === "blog" &&
+      paksaArgs.confirmed === true && String(paksaArgs.dump).endsWith("mysql-blog-1700000300.sql"),
+    paksaHint.slice(0, 100) + " / tanpa nama: " + String(paksaTanpaNama) + " / " + JSON.stringify(paksaArgs));
+  rusakFrame.remove();
+
   const noneFrame = await frame("cleannone=1");
   const noneDoc = noneFrame.contentWindow.document;
   noneDoc.getElementById("btn-preferences").click();
@@ -2515,6 +2563,15 @@ const openPath = async (doc, labels) => {
     teksPindah.includes("still in the data folder") &&
       !teksPindah.includes("nothing was changed"),
     teksPindah.slice(0, 200));
+  // L4 jalur 2 (lanjutan): refresh() berikutnya gagal lagi tanpa menyebut
+  // jalur, dan kartunya tidak boleh kembali ke kalimat jalur "buka".
+  mDoc.defaultView.dispatchEvent(new mDoc.defaultView.Event("focus"));
+  await wait(700);
+  const teksPindahLagi = mDoc.querySelector("#dashboard-error > p")?.textContent ?? "";
+  ok("layar galat: kalimat karantina bertahan sesudah penyegaran yang gagal lagi",
+    teksPindahLagi.includes("state.json.corrupt-20261219-101500") &&
+      teksPindahLagi.includes("still in the data folder"),
+    teksPindahLagi.slice(0, 160));
   moveFrame.remove();
 
   // Build lama tanpa perintah itu: tidak ada tombol, dan tidak ada galat yang
@@ -2525,6 +2582,34 @@ const openPath = async (doc, labels) => {
   const ncButtons = [...ncDoc.querySelectorAll("#dashboard-error .dash-error-actions button")]
     .map((node) => node.textContent);
   const ncBanner = ncDoc.getElementById("banner");
+  // C24: semua select di satu panel memakai lebar yang sama.
+  const pilihFrame = await frame("");
+  const pilihDoc = pilihFrame.contentWindow.document;
+  pilihDoc.getElementById("btn-preferences").click();
+  await wait(500);
+  const lebarSelect = [...pilihDoc.querySelectorAll("#panel-body select")]
+    .map((node) => Math.round(node.getBoundingClientRect().width));
+  ok("Preferences: select memakai lebar yang sama",
+    lebarSelect.length >= 2 && Math.max(...lebarSelect) - Math.min(...lebarSelect) <= 1,
+    lebarSelect.join(" | "));
+
+  // C08: tepi pengubah ukuran tidak menutupi tombol jendela.
+  const tumpang = [];
+  const tombolJendela = [...pilihDoc.querySelectorAll(".win-btn")].map((node) => node.getBoundingClientRect());
+  for (const tepi of [...pilihDoc.querySelectorAll(".resize-edge")]) {
+    const r = tepi.getBoundingClientRect();
+    for (const t of tombolJendela) {
+      const lebar = Math.min(r.right, t.right) - Math.max(r.left, t.left);
+      const tinggi = Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top);
+      if (lebar > 0 && tinggi > 0) {
+        tumpang.push(tepi.className + " " + Math.round(lebar) + "x" + Math.round(tinggi));
+      }
+    }
+  }
+  ok("jendela: tepi pengubah ukuran tidak menutupi tombol minimize dan Close",
+    tumpang.length === 0, tumpang.join(", ") || "tidak ada irisan");
+  lebarFrame.remove();
+
   ok("layar galat: perintah yang tidak ada di build lama tidak menampilkan tombol atau galat",
     !ncButtons.includes("Start with default settings") && ncBanner.hidden && ncBanner.textContent.trim() === "",
     ncButtons.join(",") + " / banner: " + (ncBanner.hidden ? "tersembunyi" : ncBanner.textContent.slice(0, 60)));

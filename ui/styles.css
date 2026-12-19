@@ -739,6 +739,9 @@ button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default;
    Port HTTP dan Port HTTPS tampil 279 px sementara Port MySQL dan Port PHP
    FastCGI 1147 px di panel yang sama, karena keduanya memakai baris penuh. */
 .panel-body .field input[type="number"] { width: 100%; max-width: 160px; }
+/* C24: select juga isian. Tanpa aturan ini Web server tampil 319 px dan Theme
+   1307 px di panel yang sama, padahal keduanya select. */
+.panel-body select { width: 100%; max-width: 160px; }
 .field-label { font-size: 12px; color: var(--muted); }
 .field-value { font-size: 13px; color: var(--fg); }
 .panel-body label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -1272,12 +1275,15 @@ select:focus-visible,
   z-index: 60;
   background: transparent;
 }
-.resize-edge.n { top: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
-.resize-edge.s { bottom: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+/* C08: tepi tidak boleh menutupi tombol jendela. Tepi atas dan sudut atas
+   diberi jarak dari tombol minimize/maximize/Close; sudut juga menjauh 6 px
+   dari sudut jendela, karena tombol Close duduk tepat di sana. */
+.resize-edge.n { top: 0; left: 12px; right: 116px; height: 4px; cursor: ns-resize; }
+.resize-edge.s { bottom: 0; left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
 .resize-edge.e { top: 8px; bottom: 8px; right: 0; width: 4px; cursor: ew-resize; }
 .resize-edge.w { top: 8px; bottom: 8px; left: 0; width: 4px; cursor: ew-resize; }
-.resize-edge.ne { top: 0; right: 0; width: 8px; height: 8px; cursor: nesw-resize; }
-.resize-edge.nw { top: 0; left: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+.resize-edge.ne { top: 34px; right: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+.resize-edge.nw { top: 6px; left: 6px; width: 8px; height: 8px; cursor: nwse-resize; }
 .resize-edge.se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: nwse-resize; }
 .resize-edge.sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
 
