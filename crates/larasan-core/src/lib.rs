@@ -204,6 +204,42 @@ pub(crate) mod testutil {
         }
     }
 
+    /// Membuat folder benar-benar bisa ditulisi pengguna lain.
+    ///
+    /// Dipakai uji penjaga ACL: folder yang harus DITOLAK adalah folder yang
+    /// terbukti bisa ditulis grup Users. Tanpa ini, folder uji di runner hanya
+    /// mewarisi ACL %TEMP% milik pengguna sendiri, jadi penjaganya benar
+    /// meloloskan dan ujinya gagal karena keadaannya tidak pernah disiapkan.
+    #[cfg(windows)]
+    pub(crate) fn longgarkan_acl(folder: &Path) {
+        use std::process::Command;
+
+        let icacls = std::path::PathBuf::from(
+            std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string()),
+        )
+        .join("System32")
+        .join("icacls.exe");
+        // SID grup Users, bukan namanya: "Users" diterjemahkan di Windows
+        // berbahasa lain. M = modify, cukup untuk menaruh berkas.
+        let keluaran = Command::new(&icacls)
+            .arg(folder)
+            .arg("/grant")
+            .arg("*S-1-5-32-545:(OI)(CI)M")
+            .output()
+            .expect("jalankan icacls");
+        assert!(
+            keluaran.status.success(),
+            "icacls gagal melonggarkan ACL {}: {}",
+            folder.display(),
+            String::from_utf8_lossy(&keluaran.stderr).trim()
+        );
+        assert!(
+            masih_longgar(folder),
+            "folder uji harus benar-benar bisa ditulis pengguna lain: {}",
+            folder.display()
+        );
+    }
+
     /// Menyisakan Administrator dan SYSTEM saja yang bisa menulis.
     #[cfg(windows)]
     pub(crate) fn sempitkan_acl(folder: &Path) {

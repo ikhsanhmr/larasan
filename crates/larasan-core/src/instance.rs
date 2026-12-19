@@ -312,37 +312,60 @@ fn buat_kunci_baru(path: &Path, isi: &str) -> std::io::Result<std::fs::File> {
         std::process::id()
     ));
     let _ = std::fs::remove_file(&sementara);
-    {
-        let mut berkas = buat_berkas_eksklusif(&sementara)?;
-        berkas.write_all(isi.as_bytes())?;
-        berkas.sync_all()?;
-    }
+
+    // SATU handle saja, dari pembuatan sampai aplikasi ditutup. Handle berkas
+    // sementara dipakai juga sebagai kunci: hard link membuat nama kedua untuk
+    // berkas yang sama, jadi selama handle ini terbuka, berkas kunci juga
+    // terkunci eksklusif. Versi sebelumnya membuka berkas kunci sekali lagi
+    // sesudah hard link; di Windows pembukaan kedua itu gagal atau meninggalkan
+    // handle yang tidak pernah ditutup, dan kegagalannya salah dilaporkan
+    // sebagai "dipegang program lain".
+    let mut berkas = buat_berkas_sementara(&sementara)?;
+    berkas.write_all(isi.as_bytes())?;
+    berkas.sync_all()?;
     match std::fs::hard_link(&sementara, path) {
-        Ok(()) => {}
+        Ok(()) => {
+            // Nama sementara dihapus; berkasnya tetap hidup karena handle kita
+            // masih terbuka, dan nama kunci menunjuk berkas yang sama.
+            let _ = std::fs::remove_file(&sementara);
+            Ok(berkas)
+        }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             let _ = std::fs::remove_file(&sementara);
-            return Err(err);
+            Err(err)
         }
         Err(_) => {
-            // Sistem berkas tanpa hard link (mis. FAT32): berkas dibuat
+            // Sistem berkas tanpa hard link (mis. FAT32): berkas kunci dibuat
             // langsung, dan isinya ditulis sebelum handle ditutup.
+            drop(berkas);
             let _ = std::fs::remove_file(&sementara);
             let mut berkas = buat_berkas_eksklusif(path)?;
             berkas.write_all(isi.as_bytes())?;
             berkas.sync_all()?;
-            return Ok(berkas);
+            Ok(berkas)
         }
     }
-    let _ = std::fs::remove_file(&sementara);
-    match buka_kunci_eksklusif(path) {
-        Ok(handle) => Ok(handle),
-        Err(err) => {
-            // Berkasnya sudah kita terbitkan tapi tidak bisa dibuka: jangan
-            // tinggalkan kunci yang tidak dipegang siapa pun.
-            let _ = std::fs::remove_file(path);
-            Err(err)
-        }
-    }
+}
+
+/// Berkas sementara yang namanya boleh dihapus walau handle-nya masih terbuka.
+///
+/// Hanya berbagi DELETE, tidak berbagi baca dan tulis: proses lain tetap tidak
+/// bisa membuka berkas ini, dan karena hard link menunjuk berkas yang sama,
+/// berkas kunci juga tetap terkunci eksklusif.
+#[cfg(windows)]
+fn buat_berkas_sementara(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn buat_berkas_sementara(path: &Path) -> std::io::Result<std::fs::File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 /// Membuat berkas baru dan langsung memegangnya secara eksklusif. Di Windows
@@ -574,13 +597,10 @@ mod tests {
         let dir = temp_dir("lengkap");
         let path = dir.join("larasan.lock");
         let kunci = InstanceLock::acquire(&path).expect("kunci baru");
-        let isi = std::fs::read_to_string(&path).expect("baca kunci");
-        let baris_pertama = isi.lines().next().unwrap_or_default();
-        assert_eq!(
-            baris_pertama.trim().parse::<u32>().ok(),
-            Some(kunci.pid()),
-            "berkas kunci harus langsung berisi PID: {isi:?}"
-        );
+        // Berkas kunci sengaja TIDAK dibaca di sini: pemegangnya membukanya
+        // dengan share_mode(0), jadi membacanya dari proses yang sama pun gagal
+        // di Windows (os error 32). Yang dibuktikan: tidak ada berkas sementara
+        // yang tertinggal, dan acquire kedua mengenali pemegang sah.
         let sisa: Vec<String> = std::fs::read_dir(&dir)
             .expect("baca folder")
             .flatten()
@@ -591,7 +611,17 @@ mod tests {
             sisa.is_empty(),
             "tidak boleh ada berkas sementara: {sisa:?}"
         );
+        match InstanceLock::acquire(&path) {
+            Err(LockError::AlreadyRunning(pid)) => {
+                assert_eq!(pid, kunci.pid(), "PID pemegang sah harus disebut");
+            }
+            other => panic!("acquire kedua harus AlreadyRunning, bukan {other:?}"),
+        }
+        // Di luar Windows tidak ada share_mode, jadi isinya bisa dibaca.
+        #[cfg(not(windows))]
+        assert_eq!(read_pid(&path), Some(kunci.pid()));
         drop(kunci);
+        assert!(!path.exists(), "berkas kunci harus hilang saat dilepas");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

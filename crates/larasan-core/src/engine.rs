@@ -9454,12 +9454,19 @@ mod tests_baru {
         let folder = tempfile::tempdir().expect("tempdir");
         let longgar = folder.path().join("larasan");
         std::fs::create_dir_all(&longgar).expect("folder");
-        crate::testutil::sempitkan_acl(&longgar);
+        // Keadaan yang harus ditolak harus benar-benar disiapkan: folder ini
+        // dibuat bisa ditulisi grup Users. Sebelumnya uji ini justru
+        // MENYEMPITKAN ACL-nya, jadi penjaga meloloskan folder yang memang aman
+        // dan ujinya gagal karena keadaannya tidak pernah ada.
+        crate::testutil::longgarkan_acl(&longgar);
         let layout = Layout::new(&longgar);
         // Folder harus lengkap sebelum penjaga diperiksa: tanpa ini penjaga
         // berhenti lebih dulu karena folder yang belum ada tidak bisa
         // diresolusi, dan yang diuji jadi bukan penolakan hak akses.
         layout.ensure().expect("layout");
+        // ensure() membuat subfolder baru yang mewarisi ACL induknya, jadi
+        // folder yang diperiksa tetap terbuka. Dipastikan lagi sesudahnya.
+        crate::testutil::longgarkan_acl(&longgar);
         let mut catatan = Vec::new();
         let hasil = periksa_folder_aman_dengan(&layout, &mut catatan, true, false);
         let pesan = match hasil {
