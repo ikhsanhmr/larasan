@@ -250,8 +250,11 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     // dilaporkan di catatan sinkronisasi.
     let tls = site.tls && crate::ssl::cert_aktif(layout, &site.name);
     if site.paused {
+        // Penanda Larasan wajib ada di baris pertama: berkas vhost tanpa
+        // penanda dianggap milik pengguna dan tidak pernah dibersihkan saat
+        // situsnya dihapus.
         return format!(
-            "# {} dijeda lewat Larasan, virtual host tidak aktif\n",
+            "{PENANDA_LARASAN}\n# {} dijeda lewat Larasan, virtual host tidak aktif\n",
             site.name
         );
     }
@@ -276,9 +279,12 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     out.push_str("        Require all granted\n");
     out.push_str("    </Directory>\n");
     out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
-    if tls {
-        out.push_str("    Header always set Strict-Transport-Security \"max-age=31536000\"\n");
-    }
+    // Sengaja tanpa Strict-Transport-Security di mana pun. Keputusan pemilik
+    // 2026-12-20: HSTS setahun pada domain .test bisa mengunci pengguna dari
+    // http:// setelah sertifikat situs dihapus, dan itu kerusakan yang tidak
+    // bisa ia batalkan sendiri. Header yang dulu ditulis di blok HTTP juga
+    // diabaikan peramban (HSTS hanya berlaku dari HTTPS), jadi menulisnya di
+    // sana hanya membuat kode seolah-olah Larasan memasang HSTS.
     if site.php {
         out.push_str(&apache_php_block(php_port_situs(site, settings), "    "));
         out.push_str("    DirectoryIndex index.php index.html\n");
@@ -303,13 +309,44 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
             "    ServerName {}\n",
             site.hostname(&settings.tld)
         ));
+        // Alias www harus ada di kedua blok: tanpa itu www.<situs> lewat HTTPS
+        // dilayani virtual host lain yang kebetulan lebih dulu, sehingga
+        // pengguna melihat situs yang salah.
+        out.push_str(&format!(
+            "    ServerAlias www.{}\n",
+            site.hostname(&settings.tld)
+        ));
         out.push_str(&format!("    DocumentRoot \"{root}\"\n"));
+        // Aturan folder yang sama dengan blok HTTP. Tanpa blok ini, berkas
+        // httpd.conf bawaan (<Directory ".../htdocs"> dengan AllowOverride
+        // None) yang berlaku: .htaccess diabaikan, jadi tautan permanen
+        // WordPress/Laravel mati di HTTPS, dan DirectoryIndex index.php hilang
+        // sehingga alamat "/" menampilkan daftar berkas, bukan halaman depan.
+        out.push_str(&format!("    <Directory \"{root}\">\n"));
+        out.push_str("        Options FollowSymLinks\n");
+        out.push_str("        AllowOverride All\n");
+        out.push_str("        Require all granted\n");
+        out.push_str("    </Directory>\n");
+        out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
         out.push_str("    SSLEngine on\n");
         out.push_str(&format!("    SSLCertificateFile \"{cert}\"\n"));
         out.push_str(&format!("    SSLCertificateKeyFile \"{key}\"\n"));
         if site.php {
             out.push_str(&apache_php_block(php_port_situs(site, settings), "    "));
+            out.push_str("    DirectoryIndex index.php index.html\n");
+        } else {
+            out.push_str("    DirectoryIndex index.html index.htm\n");
         }
+        // Log situs juga untuk permintaan HTTPS: tanpa ini, permintaan HTTPS
+        // hanya tercatat di log utama Apache dan tidak di log situsnya.
+        out.push_str(&format!(
+            "    ErrorLog \"{logs}/{}-error.log\"\n",
+            site.name
+        ));
+        out.push_str(&format!(
+            "    CustomLog \"{logs}/{}-access.log\" combined\n",
+            site.name
+        ));
         out.push_str("</VirtualHost>\n");
     }
     out
@@ -320,8 +357,11 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
     // membuat nginx menolak menyala. Situsnya turun ke HTTP biasa.
     let tls = site.tls && crate::ssl::cert_aktif(layout, &site.name);
     if site.paused {
+        // Sama seperti Apache: penanda di baris pertama membuat berkas ini
+        // dikenali sebagai milik Larasan dan ikut dibersihkan saat situsnya
+        // dihapus.
         return format!(
-            "# {} dijeda lewat Larasan, server block tidak aktif\n",
+            "{PENANDA_LARASAN}\n# {} dijeda lewat Larasan, server block tidak aktif\n",
             site.name
         );
     }
@@ -349,7 +389,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
     out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
     out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
     if site.php {
-        out.push_str("    location ~ \\.php$ {\n");
+        out.push_str("    location ~ \\.php(/|$) {\n");
         out.push_str(&format!(
             "        fastcgi_pass 127.0.0.1:{};\n",
             php_port_situs(site, settings)
@@ -358,8 +398,13 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         // B-08: fastcgi_params disalin ke etc/nginx oleh engine, dan include
         // relatif diselesaikan terhadap folder nginx.conf.
         out.push_str("        include fastcgi_params;\n");
-        out.push_str("        try_files $fastcgi_script_name =404;\n");
+        // Penjaga berkas skrip, BUKAN try_files. try_files di dalam location
+        // php menulis ulang $uri menjadi nama skrip dan mengosongkan
+        // $fastcgi_path_info, sehingga /index.php/artikel/1 sampai ke PHP
+        // dengan PATH_INFO kosong (diukur di nginx 1.18: try_files membuat
+        // PATH_INFO kosong, if (!-f ...) tidak).
         out.push_str("        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n");
+        out.push_str("        if (!-f $document_root$fastcgi_script_name) { return 404; }\n");
         out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
         out.push_str("        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n");
         out.push_str("    }\n");
@@ -374,22 +419,37 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             "    listen 127.0.0.1:{} ssl;\n",
             settings.https_port
         ));
+        // Alias www harus ada di blok HTTPS juga: tanpa itu
+        // https://www.<situs> dilayani server block lain yang kebetulan lebih
+        // dulu, sehingga pengguna melihat situs yang salah di alamat www.
         out.push_str(&format!(
-            "    server_name {};\n",
+            "    server_name {} www.{};\n",
+            site.hostname(&settings.tld),
             site.hostname(&settings.tld)
         ));
         out.push_str(&format!("    root \"{root}\";\n"));
         out.push_str(&format!("    ssl_certificate \"{cert}\";\n"));
         out.push_str(&format!("    ssl_certificate_key \"{key}\";\n"));
         out.push_str("    index index.php index.html index.htm;\n");
+        // Log situs dan header keamanan harus ada di blok HTTPS juga: tanpa
+        // access_log, permintaan HTTPS tidak pernah tercatat di log situsnya.
+        out.push_str(&format!(
+            "    access_log \"{logs}/{}-access.log\";\n",
+            site.name
+        ));
+        out.push_str(&format!(
+            "    error_log \"{logs}/{}-error.log\";\n",
+            site.name
+        ));
         // Blok HTTPS harus menyajikan halaman dengan cara yang sama seperti
         // blok HTTP. Tanpa try_files, jalur dalam yang tidak punya berkas
         // fisik dijawab 404 hanya pada situs HTTPS, padahal situs HTTP yang
         // sama menyajikannya lewat index.php: halaman depan tampil, lalu
         // memuat ulang di /artikel/1 memberi 404.
         out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
+        out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
         if site.php {
-            out.push_str("    location ~ \\.php$ {\n");
+            out.push_str("    location ~ \\.php(/|$) {\n");
             out.push_str(&format!(
                 "        fastcgi_pass 127.0.0.1:{};\n",
                 php_port_situs(site, settings)
@@ -398,11 +458,13 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             // conf, sehingga nginx menolak start. Pakai path absolut.
             out.push_str("        fastcgi_index index.php;\n");
             out.push_str("        include fastcgi_params;\n");
-            out.push_str("        try_files $fastcgi_script_name =404;\n");
             // Path info dipisah seperti di blok HTTP: tanpa ini URL yang
             // memuat path setelah .php (/index.php/artikel/1) diperlakukan
             // berbeda oleh blok HTTPS dan blok HTTP untuk situs yang sama.
+            // Penjaganya if (!-f ...), bukan try_files, karena try_files
+            // mengosongkan $fastcgi_path_info.
             out.push_str("        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n");
+            out.push_str("        if (!-f $document_root$fastcgi_script_name) { return 404; }\n");
             out.push_str("        fastcgi_param PATH_INFO $fastcgi_path_info;\n");
             out.push_str(
                 "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
@@ -1058,6 +1120,176 @@ mod tests {
         Layout::new(dir)
     }
 
+    /// Sertifikat uji yang benar-benar terbaca `ssl::cert_aktif`: isi DER yang
+    /// sama di berkas sertifikat dan kuncinya.
+    fn pasang_sertifikat(layout: &Layout, nama: &str) {
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder sertifikat");
+        let badan = "BwcH".repeat(32);
+        std::fs::write(
+            layout.cert_dir().join(format!("{nama}.pem")),
+            format!("-----BEGIN CERTIFICATE-----\n{badan}\n-----END CERTIFICATE-----\n"),
+        )
+        .expect("cert");
+        std::fs::write(
+            layout.cert_dir().join(format!("{nama}-key.pem")),
+            format!("-----BEGIN PRIVATE KEY-----\n{badan}\n-----END PRIVATE KEY-----\n"),
+        )
+        .expect("key");
+    }
+
+    /// Tidak ada blok yang boleh memasang HSTS.
+    ///
+    /// Keputusan pemilik 2026-12-20: HSTS setahun pada domain .test bisa
+    /// mengunci pengguna dari http:// setelah sertifikat situs dihapus, dan
+    /// HSTS yang dikirim lewat HTTP memang diabaikan peramban. Jadi header itu
+    /// tidak ditulis di blok mana pun, termasuk blok HTTPS.
+    #[test]
+    fn tidak_ada_blok_yang_memasang_hsts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        for (nama, teks) in [
+            ("apache", apache_vhost(&site, &settings, &layout)),
+            ("nginx", nginx_server(&site, &settings, &layout)),
+        ] {
+            assert!(
+                !teks.contains("Strict-Transport-Security"),
+                "{nama} tidak boleh memasang HSTS: {teks}"
+            );
+        }
+    }
+
+    /// Blok HTTPS nginx harus membawa header keamanan dan log situs yang sama
+    /// dengan blok HTTP. Tanpa itu situs yang dibuka lewat HTTPS tidak punya
+    /// nosniff, dan permintaan HTTPS-nya tidak tercatat di log situs.
+    #[test]
+    fn nginx_https_membawa_header_dan_log_seperti_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        let teks = nginx_server(&site, &settings, &layout);
+        assert!(
+            teks.contains("ssl_certificate"),
+            "prasyarat: blok HTTPS ada: {teks}"
+        );
+        assert_eq!(
+            teks.matches("X-Content-Type-Options").count(),
+            2,
+            "header nosniff harus ada di blok HTTP dan HTTPS: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-access.log").count(),
+            2,
+            "access_log situs harus ada di kedua blok: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-error.log").count(),
+            2,
+            "error_log situs harus ada di kedua blok: {teks}"
+        );
+        assert_eq!(
+            teks.matches("server_name blog.test www.blog.test;").count(),
+            2,
+            "alias www harus ada di blok HTTP dan HTTPS: {teks}"
+        );
+    }
+
+    /// Virtual host HTTPS Apache harus memakai aturan folder, DirectoryIndex,
+    /// header, dan log yang sama dengan blok HTTP-nya.
+    ///
+    /// Tanpa `<Directory>` di blok HTTPS, berkas httpd.conf bawaan
+    /// (`AllowOverride None`) yang berlaku: .htaccess diabaikan, jadi tautan
+    /// permanen WordPress/Laravel mati hanya pada situs HTTPS. Tanpa
+    /// DirectoryIndex, alamat "/" menampilkan daftar berkas alih-alih
+    /// index.php.
+    #[test]
+    fn apache_https_membawa_aturan_folder_dan_index_seperti_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        let teks = apache_vhost(&site, &settings, &layout);
+        assert!(
+            teks.contains("SSLEngine on"),
+            "prasyarat: vhost HTTPS ada: {teks}"
+        );
+        assert_eq!(
+            teks.matches("AllowOverride All").count(),
+            2,
+            "blok Directory harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("DirectoryIndex").count(),
+            2,
+            "DirectoryIndex harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("X-Content-Type-Options").count(),
+            2,
+            "header nosniff harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("ServerAlias www.").count(),
+            2,
+            "alias www harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-error.log").count(),
+            2,
+            "ErrorLog situs harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-access.log").count(),
+            2,
+            "CustomLog situs harus ada di kedua vhost: {teks}"
+        );
+    }
+
+    /// Berkas vhost situs yang dijeda tetap ditulis dengan penanda Larasan.
+    ///
+    /// Penanda itu yang membuat berkasnya dikenali sebagai milik Larasan, jadi
+    /// tanpa penanda berkas vhost situs yang dihapus tidak pernah dibersihkan
+    /// dan menumpuk di folder vhost selamanya.
+    #[test]
+    fn vhost_situs_dijeda_berpenanda_dan_ikut_dibersihkan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("toko");
+        site.paused = true;
+        write_vhosts(&[site], &settings, &layout).expect("tulis vhost");
+        let apache = layout.vhost_dir().join("apache-toko.conf");
+        let nginx = layout.vhost_dir().join("nginx-toko.conf");
+        for path in [&apache, &nginx] {
+            let isi = std::fs::read_to_string(path).expect("vhost situs dijeda");
+            assert!(
+                isi.starts_with(PENANDA_LARASAN),
+                "berkas vhost situs dijeda harus berpenanda Larasan: {isi}"
+            );
+        }
+        let (_, changed, _) = write_vhosts(&[], &settings, &layout).expect("sinkronisasi");
+        assert!(
+            changed,
+            "menghapus situs harus dilaporkan sebagai perubahan"
+        );
+        assert!(
+            !apache.exists(),
+            "vhost Apache situs yang dihapus harus hilang"
+        );
+        assert!(
+            !nginx.exists(),
+            "vhost nginx situs yang dihapus harus hilang"
+        );
+    }
+
     #[test]
     fn nama_proyek_divalidasi() {
         assert_eq!(validate_name("Blog").expect("valid"), "blog");
@@ -1428,16 +1660,34 @@ mod tests {
         assert!(conf.contains("X-Content-Type-Options"));
     }
 
+    /// Penjaga skrip php harus if (!-f ...), bukan try_files.
+    ///
+    /// Diukur di nginx 1.18: try_files di dalam location php menulis ulang
+    /// $uri menjadi nama skrip dan mengosongkan $fastcgi_path_info, sehingga
+    /// /index.php/artikel/1 sampai ke PHP dengan PATH_INFO kosong. Dengan
+    /// if (!-f ...) PATH_INFO berisi /artikel/1 dan berkas .php yang tidak ada
+    /// tetap dijawab 404 oleh nginx.
     #[test]
-    fn nginx_php_memakai_try_files_dan_path_info() {
+    fn nginx_php_memakai_path_info_dan_penjaga_berkas() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = layout_for(dir.path());
         let settings = Settings::default();
         let site = Site::new("blog", dir.path().join("www").join("blog"));
         let conf = nginx_server(&site, &settings, &layout);
-        assert!(conf.contains("try_files $fastcgi_script_name =404;"));
+        assert!(
+            conf.contains("location ~ \\.php(/|$) {"),
+            "location php harus cocok juga untuk /index.php/jalur: {conf}"
+        );
+        assert!(
+            conf.contains("if (!-f $document_root$fastcgi_script_name) { return 404; }"),
+            "penjaga berkas skrip harus ada: {conf}"
+        );
+        assert!(
+            !conf.contains("try_files $fastcgi_script_name"),
+            "try_files di location php mengosongkan PATH_INFO: {conf}"
+        );
         assert!(conf.contains("fastcgi_split_path_info"));
-        assert!(conf.contains("PATH_INFO"));
+        assert!(conf.contains("fastcgi_param PATH_INFO $fastcgi_path_info;"));
     }
 
     #[test]
@@ -1851,11 +2101,13 @@ mod tests {
             "blok HTTP dan HTTPS sama-sama harus punya try_files di location /: {conf}"
         );
         assert!(
-            blok_https.contains("try_files $fastcgi_script_name =404;"),
-            "location php di blok HTTPS harus punya try_files: {blok_https}"
+            blok_https.contains("if (!-f $document_root$fastcgi_script_name) { return 404; }"),
+            "location php di blok HTTPS harus punya penjaga berkas: {blok_https}"
         );
         assert!(
-            conf.matches("try_files $fastcgi_script_name =404;").count() == 2,
+            conf.matches("if (!-f $document_root$fastcgi_script_name) { return 404; }")
+                .count()
+                == 2,
             "location php di kedua blok harus sama: {conf}"
         );
 
@@ -1867,7 +2119,7 @@ mod tests {
             let mut hasil: Vec<String> = Vec::new();
             let mut di_dalam = false;
             for baris in teks.lines() {
-                if baris.trim() == "location ~ \\.php$ {" {
+                if baris.trim() == "location ~ \\.php(/|$) {" {
                     di_dalam = true;
                 }
                 if di_dalam {
