@@ -110,6 +110,39 @@ jobs:
           }
 
 
+      # Halaman lisensi: `bundle.licenseFile` kosong membuat templat NSIS
+      # melewati halaman lisensi sama sekali. Langkah ini membuktikan skrip NSIS
+      # hasil generate benar-benar memasang halaman itu dan menunjuk berkas
+      # lisensinya, bukan hanya bahwa tauri.conf.json memuat medannya.
+      - name: Bukti halaman lisensi ikut dikompilasi
+        shell: pwsh
+        run: |
+          $nsi = Get-ChildItem -Recurse -Path "src-tauri/target" -Filter installer.nsi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsi) { Write-Error "installer.nsi hasil generate tidak ditemukan; halaman lisensi tidak bisa dibuktikan"; exit 1 }
+          $isi = Get-Content $nsi.FullName -Raw
+          if ($isi -notmatch "MUI_PAGE_LICENSE") {
+            Write-Error "Skrip NSIS hasil generate TIDAK memasang halaman lisensi (MUI_PAGE_LICENSE tidak ada)"
+            exit 1
+          }
+          Write-Host "Skrip NSIS hasil generate memasang halaman lisensi (MUI_PAGE_LICENSE): OK"
+          if ($isi -notmatch "LICENSE-BUNDLED\.txt") {
+            Write-Error "Skrip NSIS hasil generate tidak menunjuk LICENSE-BUNDLED.txt"
+            exit 1
+          }
+          Write-Host "Skrip NSIS hasil generate menunjuk LICENSE-BUNDLED.txt: OK"
+          $setup = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle/nsis" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { Write-Error "setup.exe NSIS tidak ditemukan"; exit 1 }
+          Write-Host "Installer NSIS: $($setup.FullName) ($($setup.Length) byte)"
+          # MUI_PAGE_LICENSE menyematkan isi berkas lisensi ke dalam installer, jadi
+          # teksnya yang dicari di dalam .exe, bukan berkas terpisah.
+          $teks = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($setup.FullName))
+          $ketemu = 0
+          foreach ($pola in @("PHP License", "Apache License", "GNU General Public License")) {
+            if ($teks.Contains($pola)) { Write-Host "Teks lisensi '$pola' ditemukan di dalam installer"; $ketemu++ }
+            else { Write-Host "Teks lisensi '$pola' tidak ditemukan di dalam installer (isi installer terkompresi)" }
+          }
+          if ($ketemu -eq 0) { Write-Host "Tidak ada teks lisensi yang terbaca langsung di dalam .exe; halaman lisensi tetap dibuktikan oleh MUI_PAGE_LICENSE di atas." }
+
       # Bukti pasang, bukan hanya bukti kompilasi: installer dijalankan senyap
       # lalu hasilnya diperiksa.
       # P4: pemasangan di atas versi lama. Ini satu-satunya cara membuktikan
