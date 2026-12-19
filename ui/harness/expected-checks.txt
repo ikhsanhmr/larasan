@@ -263,3 +263,4 @@ layar galat: jalur buka menyatakan tidak ada yang berubah
 layar galat: tidak ada kalimat yang mendorong penghapusan berkas
 layar galat: jalur pemulihan menyebut nama berkas karantina
 layar galat: jalur pemulihan tidak mengaku tidak ada yang berubah
+spanduk Administrator tidak menutupi baris situs pada tiga ukuran

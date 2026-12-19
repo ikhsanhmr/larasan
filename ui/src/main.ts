@@ -282,7 +282,10 @@ type BannerKind = "info" | "success" | "error";
 // di atas banner, bukan menutupinya.
 function syncBannerSpace(): void {
   const node = document.getElementById("banner");
-  const height = !node || node.hidden ? 0 : node.getBoundingClientRect().height + 6;
+  // Tinggi spanduk ditambah jarak bawahnya (12 px, lihat .banner di
+  // styles.css) dan sedikit kelonggaran. Tanpa jarak bawah itu, di jendela
+  // kecil baris terakhir masih tertutup beberapa piksel.
+  const height = !node || node.hidden ? 0 : node.getBoundingClientRect().height + 12 + 6;
   document.documentElement.style.setProperty("--banner-space", `${Math.round(height)}px`);
 }
 

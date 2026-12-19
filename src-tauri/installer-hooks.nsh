@@ -61,9 +61,12 @@
     ${OrIf} $R0 < 3
       DetailPrint "Larasan: $INSTDIR is not a Larasan install folder, so no files were removed."
     ${Else}
-      RMDir /r "$INSTDIR\bin"
-      RMDir /r "$INSTDIR\etc"
-      RMDir "$INSTDIR"
+      ; Seluruh folder pemasangan, bukan hanya berkas versi ini: pemasangan di
+      ; atas versi lama meninggalkan berkas versi lama yang tidak dikenal
+      ; uninstaller baru, dan folder pemasangannya tetap ada sesudah copot.
+      ; Data pengguna ada di luar folder ini (Documents\Larasan dan
+      ; %APPDATA%\Larasan), jadi tidak ada yang hilang.
+      RMDir /r "$INSTDIR"
     ${EndIf}
   ${EndIf}
 !macroend

@@ -1372,6 +1372,65 @@ const openPath = async (doc, labels) => {
     f.remove();
   }
 
+  // Spanduk Administrator menutupi baris situs: diukur pada tiga ukuran yang
+  // dilaporkan penguji. Setelah digulir penuh, baris terakhir harus berada di
+  // atas spanduk, bukan di bawahnya.
+  {
+    const ukuran = [
+      { nama: "860x528 (100%)", w: 860, h: 528 },
+      { nama: "853x480 (150%)", w: 569, h: 320 },
+      { nama: "640x360 (200%)", w: 320, h: 180 },
+    ];
+    const hasil = [];
+    for (const ukuranIni of ukuran) {
+      const f = document.createElement("iframe");
+      f.width = ukuranIni.w;
+      f.height = ukuranIni.h;
+      f.src = location.pathname + "?sites=12";
+      document.body.appendChild(f);
+      await new Promise((resolve) => { f.onload = resolve; });
+      await wait(700);
+      const d = f.contentWindow.document;
+      const app = d.querySelector(".app");
+      const baris = [...d.querySelectorAll("#site-list .site-row")];
+      const terakhir = baris[baris.length - 1];
+      let penggeser = terakhir ? terakhir.parentElement : null;
+      while (penggeser && penggeser !== app && !(() => {
+        const st = f.contentWindow.getComputedStyle(penggeser);
+        return penggeser.scrollHeight > penggeser.clientHeight &&
+          (st.overflowY === "auto" || st.overflowY === "scroll");
+      })()) {
+        penggeser = penggeser.parentElement;
+      }
+      if (penggeser) {
+        penggeser.scrollTop = penggeser.scrollHeight;
+      }
+      await wait(150);
+      const spanduk = d.getElementById("banner");
+      const kotakSpanduk = spanduk && !spanduk.hidden ? spanduk.getBoundingClientRect() : null;
+      const kotakBaris = terakhir ? terakhir.getBoundingClientRect() : null;
+      const tumpang = kotakSpanduk && kotakBaris
+        ? Math.max(0, Math.round(kotakBaris.bottom - kotakSpanduk.top))
+        : 0;
+      const gaya = penggeser ? f.contentWindow.getComputedStyle(penggeser) : null;
+      hasil.push({
+        nama: ukuranIni.nama,
+        tumpang,
+        spasi: f.contentWindow.getComputedStyle(d.documentElement).getPropertyValue("--banner-space").trim(),
+        wadah: penggeser ? penggeser.className : "tidak ada",
+        pad: gaya ? gaya.paddingBottom : "-",
+        tinggiSpanduk: kotakSpanduk ? Math.round(kotakSpanduk.height) : 0,
+      });
+      f.remove();
+    }
+    ok("spanduk Administrator tidak menutupi baris situs pada tiga ukuran",
+      hasil.every((item) => item.tumpang <= 0),
+      hasil
+        .map((item) => item.nama + ": " + item.tumpang + "px, spasi " + item.spasi +
+          ", wadah " + item.wadah + ", pad " + item.pad + ", spanduk " + item.tinggiSpanduk)
+        .join(" | "));
+  }
+
   // Tombol maximize harus berubah menjadi Restore saat jendela maximize, juga
   // saat maximize datang dari luar tombol ini (klik ganda bilah judul atau
   // tombol restore bawaan Windows).

@@ -62,18 +62,26 @@ fn copot_membersihkan_kunci_registry_dan_berkas_program() {
         hooks.contains("\"Installer Language\""),
         "nilai Installer Language harus ikut dihapus"
     );
+    // Seluruh folder pemasangan dihapus, bukan hanya bin/: pemasangan di atas
+    // versi lama meninggalkan berkas versi lama yang tidak dikenal uninstaller
+    // baru, dan folder pemasangannya tetap ada sesudah copot.
     assert!(
-        hooks.contains("RMDir /r \"$INSTDIR\\bin\""),
-        "folder program bin harus ikut dibersihkan"
+        hooks.contains("RMDir /r \"$INSTDIR\""),
+        "seluruh folder pemasangan harus dibersihkan"
+    );
+    assert!(
+        !hooks.contains("RMDir /r \"$INSTDIR\\bin\""),
+        "cukup satu RMDir untuk seluruh folder, bukan per subfolder"
     );
     assert!(
         !hooks.contains("RMDir /r \"$PROFILE") && !hooks.contains("Delete \"$PROFILE"),
         "hook tidak boleh menghapus folder proyek pengguna"
     );
-    // Cadangan vhost sekarang ada di folder data, jadi etc/ boleh dihapus.
+    // Cadangan vhost sekarang ada di folder data, jadi etc/ ikut terhapus
+    // bersama seluruh folder pemasangan.
     assert!(
-        hooks.contains("RMDir /r \"$INSTDIR\\etc\""),
-        "etc/ harus ikut dibersihkan karena cadangan vhost ada di folder data"
+        hooks.contains("RMDir /r \"$INSTDIR\""),
+        "etc/ ikut terhapus bersama folder pemasangan; cadangan vhost ada di folder data"
     );
     assert!(
         hooks.contains("vhost-backup"),
