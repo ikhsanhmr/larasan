@@ -68,6 +68,23 @@ jobs:
           if (-not (Test-Path (Join-Path $root "bin\httpd.exe"))) { throw "paket Apache tidak berisi bin\httpd.exe di $root" }
           "LARASAN_APACHE_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # Paket nginx untuk Windows, sama seperti Apache: diunduh di runner, lalu
+      # uji nginx_conf_windows memakai nginx -t terhadap conf hasil generator.
+      - name: Siapkan paket nginx (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = "https://nginx.org/download/nginx-1.27.4.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "nginx.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "nginx"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          curl.exe -fsSL --retry 2 -o $zip $url
+          if (-not (Test-Path $zip)) { throw "unduhan paket nginx gagal: $url" }
+          tar.exe -xf $zip -C $dir
+          $root = Get-ChildItem -Path $dir -Directory | Select-Object -First 1
+          if (-not (Test-Path (Join-Path $root.FullName "nginx.exe"))) { throw "paket nginx tidak berisi nginx.exe di $($root.FullName)" }
+          "LARASAN_NGINX_ROOT=$($root.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Tes
         run: cargo test -p larasan-core
 
@@ -86,6 +103,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: cargo test -p larasan-core --test apache_conf_windows -- --nocapture
+
+      # nginx sungguhan, bukan tiruan: nginx -t dijalankan terhadap nginx.conf
+      # dan server block situs hasil generator. Kalau nginx menolak satu
+      # direktif, semua situs mati, jadi ini pemeriksaan yang sepadan.
+      - name: nginx menerima konfigurasi hasil generator
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cargo test -p larasan-core --test nginx_conf_windows -- --nocapture
 
       # Kode yang hanya dikompilasi di Windows tidak pernah dinilai clippy oleh
       # langkah di atas. Target Windows dikompilasi dari Linux supaya lint yang
