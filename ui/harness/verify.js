@@ -1998,6 +1998,39 @@ const openPath = async (doc, labels) => {
   window.dispatchEvent(new Event("focus"));
   await wait(200);
   const jamKedua = jamDiperiksa();
+  // C23: penyegaran harus menampilkan KEADAAN BARU, bukan hanya cap waktu baru.
+  // Panel dibuka saat PHP hidup, PHP dimatikan di belakangnya, lalu jendela
+  // kembali fokus. Teks panel tanpa baris cap waktu harus berubah dan memuat
+  // tanda bahwa layanannya mati.
+  const panelMatiFrame = await frame("phpmaticheck=1");
+  const panelMatiDoc = panelMatiFrame.contentWindow.document;
+  const namaSitusMati = panelMatiDoc.querySelector("#site-list .site-name");
+  if (namaSitusMati) {
+    namaSitusMati.click();
+    await wait(500);
+  }
+  const isiPanelTanpaCap = () => {
+    const isi = panelMatiDoc.querySelector("#panel-body");
+    if (!isi) {
+      return "";
+    }
+    const salinan = isi.cloneNode(true);
+    salinan.querySelectorAll(".site-detail-checked").forEach((node) => node.remove());
+    return salinan.textContent;
+  };
+  const teksPanelSebelum = isiPanelTanpaCap();
+  // PHP dimatikan SEKARANG, di belakang panel yang sudah terbuka.
+  panelMatiDoc.defaultView.__MATIKAN_PHP__ = true;
+  panelMatiDoc.defaultView.dispatchEvent(new panelMatiDoc.defaultView.Event("focus"));
+  await wait(1400);
+  const teksPanelSesudah = isiPanelTanpaCap();
+  ok("detail situs: penyegaran menampilkan keadaan baru, bukan hanya cap waktu",
+    teksPanelSebelum.length > 0 && teksPanelSebelum !== teksPanelSesudah &&
+      /PHP is stopped/i.test(teksPanelSesudah) && !/PHP is stopped/i.test(teksPanelSebelum),
+    "berubah: " + String(teksPanelSebelum !== teksPanelSesudah) + " / sesudah: " +
+      (teksPanelSesudah.match(/PHP is stopped[^.]*/) || ["tidak ada tanda mati"])[0].slice(0, 70));
+  panelMatiFrame.remove();
+
   ok("detail situs: menyebut waktu pemeriksaan dan menyegarkan diri saat jendela fokus",
     jamPertama.startsWith("Checked at ") && jamKedua.startsWith("Checked at ") && jamPertama !== jamKedua,
     jamPertama + " -> " + jamKedua);
