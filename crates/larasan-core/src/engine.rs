@@ -6489,6 +6489,11 @@ mod tests {
     /// Dipakai untuk membuktikan repair tidak menyentuh data pengguna.
     type SidikJari = Vec<(String, u64)>;
 
+    /// Jalur relatif untuk sidik jari, selalu dengan pemisah "/".
+    fn sidik_relatif(relatif: &std::path::Path) -> String {
+        relatif.to_string_lossy().replace('\\', "/")
+    }
+
     fn sidik_jari(dir: &std::path::Path) -> SidikJari {
         fn jalan(dir: &std::path::Path, akar: &std::path::Path, hasil: &mut Vec<(String, u64)>) {
             let Ok(isi) = std::fs::read_dir(dir) else {
@@ -6500,11 +6505,13 @@ mod tests {
                 if satu.is_dir() {
                     jalan(&satu, akar, hasil);
                 } else if let Ok(meta) = satu.metadata() {
-                    let relatif = satu
-                        .strip_prefix(akar)
-                        .unwrap_or(&satu)
-                        .to_string_lossy()
-                        .to_string();
+                    // Pemisah jalur diseragamkan jadi "/": di Windows
+                    // `to_string_lossy` memberi "unduhan\\arsip.zip", dan
+                    // perbandingan dengan "unduhan/" di uji ini jadi meleset
+                    // hanya karena sistem operasinya berbeda. Sidik jari yang
+                    // bergantung pada pemisah jalur membuat uji hijau di Linux
+                    // dan merah di Windows untuk keadaan yang sama.
+                    let relatif = sidik_relatif(satu.strip_prefix(akar).unwrap_or(&satu));
                     hasil.push((relatif, meta.len()));
                 }
             }
@@ -6512,6 +6519,36 @@ mod tests {
         let mut hasil = Vec::new();
         jalan(dir, dir, &mut hasil);
         hasil
+    }
+
+    /// Sidik jari folder data harus memakai pemisah "/" di semua sistem.
+    ///
+    /// Uji repair membandingkan sidik jari sebelum dan sesudah; kalau
+    /// pemisahnya mengikuti sistem operasi, filter "unduhan/" tidak cocok di
+    /// Windows dan uji yang sama jadi merah di sana walau tidak ada yang
+    /// berubah pada data pengguna.
+    #[test]
+    fn sidik_jari_memakai_pemisah_jalur_yang_sama_di_semua_sistem() {
+        let dir = crate::testutil::tempdir_aman();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join("unduhan")).expect("folder");
+        std::fs::write(data.join("unduhan").join("arsip.zip"), "isi").expect("berkas");
+        std::fs::write(data.join("mysql.frm"), "tabel").expect("berkas");
+        let sidik = sidik_jari(&data);
+        let jalur: Vec<&String> = sidik.iter().map(|(jalur, _)| jalur).collect();
+        assert!(
+            jalur.iter().all(|satu| !satu.contains('\\')),
+            "sidik jari tidak boleh memuat pemisah jalur Windows: {jalur:?}"
+        );
+        assert!(
+            jalur.contains(&&"unduhan/arsip.zip".to_string()),
+            "jalur relatif harus bentuk yang sama di semua sistem: {jalur:?}"
+        );
+        // Bentuk Windows dinormalkan juga, supaya perilakunya bisa diuji di Linux.
+        assert_eq!(
+            sidik_relatif(std::path::Path::new("unduhan\\arsip.zip")),
+            "unduhan/arsip.zip"
+        );
     }
 
     /// Menyiapkan data pengguna yang tidak boleh tersentuh repair: satu situs di
