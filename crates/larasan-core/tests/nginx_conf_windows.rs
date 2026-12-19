@@ -39,6 +39,12 @@ fn folder_nginx() -> Option<PathBuf> {
 /// Menyiapkan folder kerja: layout Larasan tiruan, nginx.conf hasil generator,
 /// dan satu server block situs.
 fn siapkan(root: &Path, nginx: &Path) -> PathBuf {
+    // Jalur temp di Windows bisa berbentuk nama pendek (RUNNER~1). nginx
+    // menggabungkan -p dan -c dengan caranya sendiri, dan pada bentuk pendek
+    // itu berkas conf tidak ditemukan walau sudah ditulis. Jalur panjang
+    // (canonical) dipakai supaya yang ditulis dan yang dibaca nginx sama.
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = root.as_path();
     let layout = Layout::new(root);
     layout.ensure().expect("folder layout");
     for folder in [
@@ -68,6 +74,13 @@ fn siapkan(root: &Path, nginx: &Path) -> PathBuf {
 
     let conf = layout.etc().join("nginx.conf");
     std::fs::write(&conf, conf_isi).expect("tulis nginx.conf");
+    // Kalau berkas ini tidak ada, kegagalan nginx bukan soal isi conf. Pesannya
+    // harus membedakan keduanya.
+    assert!(
+        conf.is_file(),
+        "nginx.conf hasil generator tidak ada di {} sesudah ditulis",
+        conf.display()
+    );
     conf
 }
 
