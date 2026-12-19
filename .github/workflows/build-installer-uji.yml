@@ -144,11 +144,20 @@ jobs:
           foreach ($a in $akar) { if (Test-Path $a) { $entri += Get-ChildItem $a -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like "$produk*" } } }
           if (-not $entri) { Write-Error "tidak ada entri uninstaller; tidak bisa mencopot"; exit 1 }
           $folder = (Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA $produk) -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
-          $perintah = $entri[0].QuietUninstallString
-          if (-not $perintah) { $perintah = $entri[0].UninstallString }
-          Write-Host "perintah copot: $perintah"
+          # QuietUninstallString biasanya SUDAH memuat /S; menambahkan /S lagi
+          # bisa menggagalkan pencopotan atau memunculkan dialog. Jadi kalau ada,
+          # perintahnya dipakai apa adanya; kalau tidak, UninstallString + /S.
+          if ($entri[0].QuietUninstallString) {
+            $perintah = $entri[0].QuietUninstallString
+            $argumen = @()
+            Write-Host "memakai QuietUninstallString apa adanya: $perintah"
+          } else {
+            $perintah = $entri[0].UninstallString
+            $argumen = @("/S")
+            Write-Host "memakai UninstallString + /S: $perintah"
+          }
           $exeCopot = ($perintah -replace '^"([^"]+)".*$','$1') -replace '^(\S+\.exe).*$','$1'
-          $p = Start-Process -FilePath $exeCopot -ArgumentList "/S" -Wait -PassThru
+          $p = Start-Process -FilePath $exeCopot -ArgumentList $argumen -Wait -PassThru
           Write-Host "kode keluar copot: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { Write-Error "copot senyap gagal dengan kode $($p.ExitCode)"; exit 1 }
           Start-Sleep -Seconds 8
