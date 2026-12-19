@@ -8577,7 +8577,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
     }
 
-
     /// Sesudah folder data berpindah, blok hosts untuk folder lama harus
     /// dibersihkan. Dulu blok itu ditinggal, jadi satu hostname punya dua baris
     /// (satu dari folder lama, satu dari folder baru).
