@@ -735,20 +735,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Butir 8: proses LAIN yang masih hidup tetap menahan kunci. Dulu kunci
-    /// diambil alih hanya karena nama prosesnya bukan Larasan, dan itu membuat
-    /// dua salinan Larasan bisa memakai folder data yang sama.
+    /// Butir 8: proses LAIN yang masih hidup tetap menahan kunci, dan kunci
+    /// baru boleh diambil alih setelah pemegangnya benar-benar mati.
+    ///
+    /// Pemegangnya proses anak yang dijalankan tes ini sendiri, jadi "hidup"
+    /// dan "mati" dibuktikan tes itu, bukan diasumsikan dari keadaan mesin.
     #[test]
     fn pid_proses_lain_yang_hidup_tetap_menahan_kunci() {
-        // PID 1 selalu ada di Linux. Namanya bukan Larasan, tetapi prosesnya
-        // hidup, jadi kuncinya belum bebas.
         let dir = temp_dir("pidlain");
         let path = dir.join("larasan.lock");
-        std::fs::write(&path, "1\n").expect("tulis kunci");
+        let mut anak = anak_yang_hidup();
+        let pid_anak = anak.id();
+        assert!(
+            crate::platform::pid_alive(pid_anak),
+            "proses anak harus hidup sebelum kunci diuji"
+        );
+        tulis_kunci(&path, pid_anak, None);
+
         match InstanceLock::acquire(&path) {
-            Err(LockError::AlreadyRunning(pid)) => assert_eq!(pid, 1),
+            Err(LockError::AlreadyRunning(pid)) => assert_eq!(pid, pid_anak),
             other => panic!("kunci harus ditahan pemegang yang hidup, bukan {other:?}"),
         }
+
+        // Pemegangnya dimatikan: sekarang kunci boleh diambil alih.
+        let _ = anak.kill();
+        let _ = anak.wait();
+        let kunci = InstanceLock::acquire(&path)
+            .expect("kunci harus bisa diambil sesudah pemegangnya mati");
+        assert_eq!(kunci.pid(), std::process::id());
+        drop(kunci);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -783,6 +798,35 @@ mod tests {
         let pid = child.id();
         let _ = child.wait();
         pid
+    }
+
+    /// Proses anak yang benar-benar HIDUP sampai tes mematikannya.
+    ///
+    /// Uji pemegang kunci tidak boleh bergantung pada proses milik mesin (PID 1
+    /// hidup di Linux, tetapi di Windows PID 1 tidak ada), karena keadaan itu
+    /// berbeda antar sistem dan antar runner. Anak ini dijalankan tes sendiri,
+    /// jadi kesimpulan "hidup" bisa dibuktikan tes itu juga.
+    fn anak_yang_hidup() -> std::process::Child {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new("cmd");
+            // ping dipakai sebagai penunggu: ada di semua Windows, tidak butuh
+            // konsol, dan tidak menyentuh berkas apa pun.
+            command.args(["/C", "ping -n 60 127.0.0.1 > NUL"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "sleep 60"]);
+            command
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("jalankan proses anak yang hidup")
     }
 
     fn tulis_kunci(path: &Path, pid: u32, exe: Option<&Path>) {
