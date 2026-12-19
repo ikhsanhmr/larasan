@@ -1067,7 +1067,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn program_nama_saja_ditemukan_lewat_path_komponen() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = Layout::new(dir.path());
         layout.ensure().expect("ensure");
@@ -1075,17 +1074,27 @@ mod tests {
         std::fs::create_dir_all(&bin).expect("folder komponen");
         // Nama yang tidak ada di PATH mesin uji, supaya yang diuji benar-benar
         // PATH milik spec dan bukan PATH mesin.
+        //
+        // Simpul ke program yang sudah ada, bukan skrip yang baru ditulis di
+        // sini: berkas yang masih terbuka untuk ditulis tidak bisa dieksekusi
+        // selama ada proses lain di crate ini yang sedang fork, dan uji lain
+        // menyalakan proses secara paralel. Gejalanya "Text file busy (os error
+        // 26)", dan ujinya gagal bukan karena produknya salah. Simpul tidak
+        // pernah dibuka untuk ditulis, jadi tidak ada jendela balapan.
         let node = bin.join("larasan-uji-node");
-        std::fs::write(&node, "#!/bin/sh\nexit 0\n").expect("tulis biner");
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::os::unix::fs::symlink("/bin/sleep", &node).expect("simpul ke /bin/sleep");
 
         let mut manager = ServiceManager::new(layout.clone());
+        // Argumen dipakai supaya prosesnya benar-benar menyala sesaat: yang
+        // diuji adalah programnya ditemukan, dan `/bin/sleep` tanpa argumen
+        // langsung selesai sebelum statusnya sempat dibaca.
         let spec = ServiceSpec::new(
             "situs:web",
             "web (situs)",
             "larasan-uji-node",
             layout.root(),
         )
+        .arg("30")
         .env("PATH", bin.to_string_lossy().to_string());
         manager.register(spec);
         manager
