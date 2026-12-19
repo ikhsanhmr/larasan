@@ -9275,13 +9275,22 @@ mod tests_baru {
             .unwrap_or(0);
         let folder = std::path::PathBuf::from(format!("{akar_drive}\\"))
             .join(format!("larasan-uji-{}-{unik}", std::process::id()));
+        // Folder di akar drive dibersihkan lewat penjaga, jadi ia tetap hilang
+        // walau assertion gagal di tengah: runner CI dipakai berulang, dan
+        // folder sisa di C:\ akan menumpuk di sana.
+        struct BersihkanDiAkar(std::path::PathBuf);
+        impl Drop for BersihkanDiAkar {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _bersih = BersihkanDiAkar(folder.clone());
         std::fs::create_dir_all(&folder).expect("folder di akar drive");
         crate::testutil::sempitkan_acl(&folder);
         let layout = Layout::new(&folder);
         layout.ensure().expect("layout");
         let mut catatan = Vec::new();
         let hasil = periksa_folder_aman_dengan(&layout, &mut catatan, true, false);
-        let _ = std::fs::remove_dir_all(&folder);
         hasil.expect("folder yang ACL-nya sudah sempit harus diterima penjaga");
         assert!(
             catatan.is_empty(),
