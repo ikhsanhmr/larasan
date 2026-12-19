@@ -1020,14 +1020,21 @@ const openPath = async (doc, labels) => {
   s2Name.value = "Bad Name";
   s2Name.dispatchEvent(new Event("input", { bubbles: true }));
   await wait(80);
-  ok("situs baru: nama tidak sah menahan tombol", document.getElementById("dialog-ok").disabled === true,
+  // C09: tombol memang tidak dinonaktifkan. Yang menahan pembuatan situs adalah
+  // validasi aplikasi saat tombol ditekan, dan pesannya tampil di kolomnya.
+  const s2CallsSebelumNamaSalah = window.__CALLS__.length;
+  document.getElementById("dialog-form").requestSubmit();
+  await wait(120);
+  ok("situs baru: nama tidak sah ditolak validasi aplikasi",
+    document.getElementById("dialog-ok").disabled === false &&
+      window.__CALLS__.length === s2CallsSebelumNamaSalah &&
+      s2Dialog.open === true,
     s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "");
   s2Name.value = "laravel-app";
   s2Name.dispatchEvent(new Event("input", { bubbles: true }));
   await wait(80);
   ok("situs baru: nama yang sudah dipakai ditolak",
-    document.getElementById("dialog-ok").disabled === true &&
-      (s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "").includes("already exists"),
+    (s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "").includes("already exists"),
     s2Name.closest(".dialog-row").querySelector(".field-error")?.textContent ?? "");
   s2Name.value = "toko-online";
   s2Name.dispatchEvent(new Event("input", { bubbles: true }));
