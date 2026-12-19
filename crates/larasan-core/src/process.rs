@@ -1431,14 +1431,43 @@ mod tests {
         layout.ensure().expect("ensure");
         let mut manager = ServiceManager::new(layout.clone());
 
+        // Prosesnya dipanggil langsung, bukan lewat shell: `/bin/sh -c
+        // "sleep 30"` bisa berubah menjadi proses bernama "sleep" karena sh
+        // mengeksekusi perintah terakhirnya sendiri. Nama proses itulah yang
+        // dibandingkan pembersihan, jadi uji ini merah sesekali hanya karena
+        // shell memilih untuk exec. Program langsung membuat namanya tetap.
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn");
+        #[cfg(windows)]
         let mut child = spawn_sleeper();
         let pid = child.id();
+        // Tunggu sampai prosesnya benar-benar sudah menjalankan programnya.
+        // Sesaat setelah spawn, nama proses masih milik induknya (sebelum
+        // exec), dan pembersihan membandingkan nama itu. Tanpa penantian ini
+        // ujinya merah sesekali hanya karena pembacaan terjadi terlalu cepat,
+        // terutama saat uji lain di crate ini berjalan paralel.
+        let nama_harapan = if cfg!(windows) { "cmd.exe" } else { "sleep" };
+        let batas = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let nama = crate::platform::process_name(pid).unwrap_or_default();
+            if nama.eq_ignore_ascii_case(nama_harapan) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < batas,
+                "proses uji tidak pernah bernama {nama_harapan}, nama terakhir: {nama:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         // Port yang benar-benar terpakai, supaya syarat "masih memegang port"
         // terpenuhi seperti pada kasus nyata.
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
         #[cfg(unix)]
-        let program = "/bin/sh";
+        let program = "/bin/sleep";
         #[cfg(windows)]
         let program = windows_shell();
         let spec = ServiceSpec::new("uji", "Uji", program, layout.root()).port(port);
