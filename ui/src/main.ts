@@ -37,6 +37,8 @@ type SiteView = {
   tls: boolean;
   php: boolean;
   php_masalah?: string | null;
+  /** Satu kalimat kalau sertifikat situs ini sudah kedaluwarsa. */
+  tls_masalah?: string | null;
   document_root?: string | null;
   document_root_path?: string;
   butuh_htaccess?: boolean;
@@ -45,6 +47,18 @@ type SiteView = {
 // Kalimat masalah PHP satu situs, atau null kalau tidak ada. Backend lama
 // belum mengirim field ini: tidak ada field, null, dan string kosong semuanya
 // berarti sehat, dan tidak ada apa pun yang ditampilkan.
+// Kalimat sertifikat kedaluwarsa satu situs, atau null. Situs seperti ini
+// dilayani lewat HTTP, jadi pengguna perlu tahu sebabnya dan dua jalan
+// keluarnya: perbarui sertifikat, atau matikan HTTPS untuk situs itu.
+function tlsProblem(site: SiteView): string | null {
+  const raw = (site as { tls_masalah?: unknown }).tls_masalah;
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const text = raw.trim();
+  return text === "" ? null : text;
+}
+
 function siteProblem(site: SiteView): string | null {
   const raw = (site as { php_masalah?: unknown }).php_masalah;
   if (typeof raw !== "string") {
@@ -2994,6 +3008,19 @@ function openSiteDetail(name: string): void {
 
     // Masalah PHP milik situs ini saja: satu baris peringatan, dan tidak ada
     // apa pun kalau situsnya sehat.
+    const tlsWarning = tlsProblem(site);
+    if (tlsWarning !== null) {
+      const warning = document.createElement("p");
+      warning.className = "site-detail-warning";
+      warning.setAttribute("role", "status");
+      const iconSpan = document.createElement("span");
+      iconSpan.className = "site-detail-warning-icon";
+      iconSpan.innerHTML = ICONS.warn;
+      const textSpan = document.createElement("span");
+      textSpan.textContent = tlsWarning;
+      warning.append(iconSpan, textSpan);
+      body.appendChild(warning);
+    }
     const detailProblem = siteProblem(site);
     if (detailProblem !== null) {
       const warning = document.createElement("p");

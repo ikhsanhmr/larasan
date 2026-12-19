@@ -43,6 +43,10 @@ pub struct SiteView {
     /// `None` berarti tidak ada masalah; masalah lama tidak boleh menempel
     /// setelah versinya berhasil dinyalakan.
     pub php_masalah: Option<String>,
+    /// Satu kalimat untuk pengguna kalau sertifikat situs ini sudah
+    /// kedaluwarsa: tanggalnya, dan dua jalan keluar yang tersedia.
+    #[serde(default)]
+    pub tls_masalah: Option<String>,
     /// Akar dokumen relatif terhadap folder situs (`public` untuk Laravel).
     /// `None` berarti folder situs itu sendiri.
     pub document_root: Option<String>,
@@ -74,6 +78,7 @@ impl SiteView {
             php: site.php,
             php_version: site.php_version.clone(),
             php_masalah: None,
+            tls_masalah: None,
             document_root: site.docroot.as_deref().map(|akar| {
                 akar.strip_prefix(&site.root)
                     .map(|rel| rel.to_string_lossy().replace('\\', "/"))
@@ -774,6 +779,28 @@ impl Larasan {
     }
 
     /// Kalimat masalah untuk satu situs, kalau versi PHP-nya gagal menyala.
+    /// Kalimat untuk sertifikat situs yang sudah kedaluwarsa, atau `None`.
+    fn tls_masalah_situs(&self, site: &vhost::Site) -> Option<String> {
+        if !self
+            .state
+            .sites
+            .get(&site.name)
+            .map(|s| s.tls)
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        if !crate::ssl::cert_kedaluwarsa(&self.layout, &site.name) {
+            return None;
+        }
+        let tanggal = crate::ssl::cert_expiry_date(&self.layout, &site.name)
+            .unwrap_or_else(|| "an unknown date".to_string());
+        Some(format!(
+            "The certificate for {} expired on {tanggal}, so this site is served over http. Create a new certificate, or turn HTTPS off for this site.",
+            site.hostname(&self.state.settings.tld)
+        ))
+    }
+
     fn php_masalah_situs(&self, site: &vhost::Site) -> Option<String> {
         let versi = site
             .php_version
@@ -1986,7 +2013,7 @@ impl Larasan {
         for mut site in discovery.sites {
             let stored = self.state.site_state(&site.name);
             site.paused = stored.paused;
-            site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
+            site.tls = stored.tls && ssl::cert_aktif(&self.layout, &site.name);
             site.php_version = stored.php_version.clone();
             site.docroot = akar_dokumen_efektif(&site.root, stored.document_root.as_deref());
             // Situs tanpa versi sendiri memakai versi aktif, dan portnya juga
@@ -2025,10 +2052,23 @@ impl Larasan {
         // turun ke HTTP biasa (lihat apache_vhost/nginx_server), dan keadaannya
         // disebut di catatan supaya pengguna tahu kenapa HTTPS-nya hilang.
         for site in &sites {
-            if site.tls && !crate::ssl::has_cert(&self.layout, &site.name) {
+            if !site.tls {
+                continue;
+            }
+            let hostname = site.hostname(&self.state.settings.tld);
+            if !crate::ssl::has_cert(&self.layout, &site.name) {
                 catatan_phpmyadmin.push(format!(
-                    "the certificate for {} is gone, so the site is served over http until you create a new certificate",
-                    site.hostname(&self.state.settings.tld)
+                    "the certificate for {hostname} is gone, so the site is served over http until you create a new certificate"
+                ));
+                continue;
+            }
+            // Sertifikat kedaluwarsa tidak dipakai untuk HTTPS, dan pengguna
+            // diberi tahu tanggalnya serta dua jalan keluar.
+            if crate::ssl::cert_kedaluwarsa(&self.layout, &site.name) {
+                let tanggal = crate::ssl::cert_expiry_date(&self.layout, &site.name)
+                    .unwrap_or_else(|| "an unknown date".to_string());
+                catatan_phpmyadmin.push(format!(
+                    "the certificate for {hostname} expired on {tanggal}, so the site is served over http until you renew it. Create a new certificate for this site, or turn HTTPS off for it in the site panel"
                 ));
             }
         }
@@ -2147,6 +2187,7 @@ impl Larasan {
                 .map(|site| {
                     let mut view = SiteView::from_site(site, &self.state.settings);
                     view.php_masalah = self.php_masalah_situs(site);
+                    view.tls_masalah = self.tls_masalah_situs(site);
                     view
                 })
                 .collect(),
@@ -2369,7 +2410,7 @@ impl Larasan {
                 let stored = self.state.site_state(&site.name);
                 let mut site = site;
                 site.paused = stored.paused;
-                site.tls = stored.tls && ssl::has_cert(&self.layout, &site.name);
+                site.tls = stored.tls && ssl::cert_aktif(&self.layout, &site.name);
                 site.php_version = stored.php_version.clone();
                 site.docroot = akar_dokumen_efektif(&site.root, stored.document_root.as_deref());
                 // Di sini port hanya dibaca: `sites()` tidak boleh mengubah
@@ -2380,6 +2421,7 @@ impl Larasan {
                     .and_then(|versi| self.state.php_fpm_port(versi));
                 let mut view = SiteView::from_site(&site, &self.state.settings);
                 view.php_masalah = self.php_masalah_situs(&site);
+                view.tls_masalah = self.tls_masalah_situs(&site);
                 view
             })
             .collect())
@@ -8594,6 +8636,53 @@ mod tests {
         assert!(
             isi.contains(&crate::hosts::identitas(&layout2.data())),
             "blok folder baru harus ada: {isi}"
+        );
+    }
+
+    /// Sertifikat kedaluwarsa: vhost tidak menyalakan HTTPS, situs tetap
+    /// dilayani lewat HTTP, dan pengguna diberi tahu tanggalnya serta dua jalan
+    /// keluar.
+    #[test]
+    fn sertifikat_kedaluwarsa_tidak_menyalakan_https_dan_disebut_di_catatan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("situs");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        engine.state_mut().set_site_tls("blog", true);
+        let (cert, key) = crate::ssl::uji_kedaluwarsa::sertifikat_uji("200101000000Z");
+        let (cert_path, key_path) = crate::ssl::cert_paths(engine.layout(), "blog");
+        std::fs::create_dir_all(engine.layout().cert_dir()).expect("folder sertifikat");
+        std::fs::write(&cert_path, cert).expect("cert");
+        std::fs::write(&key_path, key).expect("key");
+
+        let laporan = engine.sync_sites().expect("sync");
+        let vhost = engine.layout().vhost_dir().join("apache-blog.conf");
+        let isi = std::fs::read_to_string(&vhost).expect("vhost");
+        assert!(
+            !isi.contains("SSLEngine on"),
+            "sertifikat kedaluwarsa tidak boleh menyalakan HTTPS: {isi}"
+        );
+        let _ = &laporan;
+        // Situs tetap ada, tetap dilayani lewat HTTP, dan UI menyebut
+        // kedaluwarsanya beserta dua jalan keluar.
+        let blog = laporan
+            .sites
+            .iter()
+            .find(|situs| situs.name == "blog")
+            .expect("blog harus terdaftar");
+        assert!(
+            !blog.tls,
+            "HTTPS tidak boleh dinyalakan untuk sertifikat kedaluwarsa"
+        );
+        let pesan = blog
+            .tls_masalah
+            .clone()
+            .expect("situs harus membawa kalimat kedaluwarsa");
+        assert!(pesan.contains("expired on 2020-01-01"), "{pesan}");
+        assert!(
+            pesan.contains("Create a new certificate") && pesan.contains("turn HTTPS off"),
+            "dua jalan keluar harus disebut: {pesan}"
         );
     }
 
