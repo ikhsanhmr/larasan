@@ -19,6 +19,82 @@ use crate::error::{Error, Result};
 use crate::paths::Layout;
 use crate::platform;
 
+/// Alamat yang boleh diunduh Larasan.
+///
+/// Pengunduh meneruskan alamat ke `curl` apa adanya, jadi tanpa pemeriksaan
+/// ini katalog atau berkas konfigurasi yang disunting bisa menyuruh Larasan
+/// mengunduh apa saja: `file://` untuk membaca berkas lokal, `http://` tanpa
+/// TLS, atau alamat di dalam jaringan sendiri (loopback, IP privat, nama mesin
+/// lokal) yang tidak pernah dimaksudkan sebagai sumber komponen.
+///
+/// Aturannya: hanya `https`, dan host harus nama publik. Cermin lokal tidak
+/// dikecualikan: komponen yang benar-benar perlu diunduh dari mesin sendiri
+/// dipasang lewat Quick Add dari berkas, bukan lewat pengunduh ini.
+pub fn periksa_url(url: &str) -> Result<()> {
+    let (skema, sisa) = url.split_once("://").ok_or_else(|| {
+        Error::Download(format!(
+            "{url} has no scheme. Larasan only downloads over https"
+        ))
+    })?;
+    if !skema.eq_ignore_ascii_case("https") {
+        return Err(Error::Download(format!(
+            "{url} uses {skema}, and Larasan only downloads over https"
+        )));
+    }
+    let otoritas = sisa.split(['/', '?', '#']).next().unwrap_or("");
+    // Buang bagian pengguna: https://user@host/ tetap milik host itu.
+    let otoritas = otoritas.rsplit('@').next().unwrap_or(otoritas);
+    let host = if otoritas.starts_with('[') {
+        // Alamat IPv6 dalam tanda kurung siku.
+        otoritas
+            .split(']')
+            .next()
+            .unwrap_or(otoritas)
+            .trim_start_matches('[')
+            .to_string()
+    } else {
+        otoritas.split(':').next().unwrap_or("").to_string()
+    };
+    if host.is_empty() {
+        return Err(Error::Download(format!("{url} has no host")));
+    }
+    if alamat_dalam(&host) {
+        return Err(Error::Download(format!(
+            "{url} points inside this machine or the local network, and component downloads only come from public hosts"
+        )));
+    }
+    Ok(())
+}
+
+/// Apakah host ini menunjuk mesin sendiri atau jaringan lokal.
+fn alamat_dalam(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host == "local" {
+        return true;
+    }
+    // Nama mesin ini sendiri.
+    if let Ok(nama) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
+        if !nama.is_empty() && host == nama.to_ascii_lowercase() {
+            return true;
+        }
+    }
+    let tanpa_kurung = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = tanpa_kurung.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            }
+        };
+    }
+    false
+}
+
 pub trait Fetcher {
     fn fetch(&self, url: &str, dest: &Path) -> Result<()>;
     fn fetch_text(&self, url: &str) -> Result<String>;
@@ -51,9 +127,23 @@ impl CurlFetcher {
 
 impl Fetcher for CurlFetcher {
     fn fetch(&self, url: &str, dest: &Path) -> Result<()> {
+        periksa_url(url)?;
         let mut command = Command::new(&self.program);
         command
-            .args(["-fsSL", "--retry", "2", "--connect-timeout", "20", "-o"])
+            .args([
+                "-fsSL",
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "20",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "5",
+                "-o",
+            ])
             .arg(dest)
             .arg(url)
             .stdin(Stdio::null());
@@ -73,9 +163,22 @@ impl Fetcher for CurlFetcher {
     }
 
     fn fetch_text(&self, url: &str) -> Result<String> {
+        periksa_url(url)?;
         let mut command = Command::new(&self.program);
         command
-            .args(["-fsSL", "--retry", "2", "--connect-timeout", "20"])
+            .args([
+                "-fsSL",
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "20",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "5",
+            ])
             .arg(url)
             .stdin(Stdio::null());
         platform::hide_console(&mut command);
@@ -1013,5 +1116,76 @@ mod tests {
             "arsip unduhan harus dibersihkan"
         );
         assert!(!layout.component_version_dir("uji", "1.0.0").exists());
+    }
+
+    /// Pengunduh hanya menerima https ke host publik, dan argumen curl yang
+    /// benar-benar dijalankan memuat pembatas skema serta batas pengalihan.
+    #[cfg(unix)]
+    #[test]
+    fn unduhan_hanya_https_dan_argumen_curl_dibatasi() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let catatan = dir.path().join("argumen.txt");
+        let curl = dir.path().join("curl-tiruan");
+        std::fs::write(
+            &curl,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 0\n",
+                catatan.display()
+            ),
+        )
+        .expect("tulis curl tiruan");
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let tujuan = dir.path().join("unduhan.zip");
+        let fetcher = CurlFetcher::with_program(&curl);
+        fetcher
+            .fetch(
+                "https://nodejs.org/dist/v22.11.0/node-v22.11.0-win-x64.zip",
+                &tujuan,
+            )
+            .expect("unduhan https ke host publik harus jalan");
+        let argumen = std::fs::read_to_string(&catatan).expect("argumen");
+        let baris: Vec<&str> = argumen.lines().collect();
+        assert!(baris.contains(&"--proto"), "harus ada --proto: {baris:?}");
+        assert!(
+            baris.contains(&"=https"),
+            "skema dibatasi ke https: {baris:?}"
+        );
+        assert!(
+            baris.contains(&"--proto-redir"),
+            "pengalihan dibatasi: {baris:?}"
+        );
+        assert!(
+            baris.contains(&"--max-redirs"),
+            "jumlah pengalihan dibatasi: {baris:?}"
+        );
+        assert!(baris.contains(&"5"), "batas pengalihan 5: {baris:?}");
+        assert!(
+            baris.contains(&"https://nodejs.org/dist/v22.11.0/node-v22.11.0-win-x64.zip"),
+            "alamat asli tetap diteruskan: {baris:?}"
+        );
+
+        // Alamat yang tidak boleh: skema lain, http, dan alamat dalam jaringan.
+        for ditolak in [
+            "file:///etc/passwd",
+            "ftp://example.com/komponen.zip",
+            "http://nodejs.org/dist/x.zip",
+            "https://127.0.0.1/komponen.zip",
+            "https://localhost/komponen.zip",
+            "https://[::1]/komponen.zip",
+            "https://192.168.1.10/komponen.zip",
+            "https://10.0.0.5/komponen.zip",
+            "https://169.254.1.1/komponen.zip",
+        ] {
+            assert!(periksa_url(ditolak).is_err(), "{ditolak} harus ditolak");
+            assert!(
+                fetcher.fetch(ditolak, &tujuan).is_err(),
+                "{ditolak} tidak boleh sampai ke curl"
+            );
+        }
+        // Alamat publik yang sah tetap diterima.
+        assert!(periksa_url("https://github.com/x/y.zip").is_ok());
+        assert!(periksa_url("https://nodejs.org/dist/v22.11.0/x.zip").is_ok());
     }
 }
