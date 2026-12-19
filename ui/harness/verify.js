@@ -1145,6 +1145,128 @@ const openPath = async (doc, labels) => {
     rpChecksumPhp ? rpChecksumPhp.value.slice(0, 12) + "..." : "tidak ada kolom");
   repairPanel.remove();
 
+  // Zoom 150 persen di jendela minimum 860x560: viewport tata letak menyusut
+  // menjadi 573x373 px (860/1.5 x 560/1.5), sama seperti pembesaran halaman di
+  // webview. Seluruh isi harus bisa dijangkau dengan menggulir, dan bilah judul
+  // harus tetap di tepi atas supaya tombolnya bisa diklik sesudah digulir.
+  {
+    const f = document.createElement("iframe");
+    f.width = 573 + 4;
+    f.height = 373;
+    f.src = location.pathname + "?mysql=1&sites=12";
+    document.body.appendChild(f);
+    await new Promise((resolve) => { f.onload = resolve; });
+    await wait(700);
+    const d = f.contentWindow.document;
+    const app = d.querySelector(".app");
+    const baris = [...d.querySelectorAll("#site-list .site-row")];
+    const terakhir = baris[baris.length - 1];
+    // Wadah yang benar-benar menggulir dicari dari isi ke atas: di tata letak
+    // sekarang .dashboard yang menggulir, bukan .app.
+    let penggeser = terakhir ? terakhir.parentElement : null;
+    while (penggeser && penggeser !== app && !(() => {
+      const st = f.contentWindow.getComputedStyle(penggeser);
+      return penggeser.scrollHeight > penggeser.clientHeight &&
+        (st.overflowY === "auto" || st.overflowY === "scroll");
+    })()) {
+      penggeser = penggeser.parentElement;
+    }
+    const geserY = !!penggeser && penggeser.scrollHeight > penggeser.clientHeight;
+    const geserX = !!penggeser && penggeser.scrollWidth > penggeser.clientWidth;
+    // Gulir mendatar punya wadahnya sendiri (daftar situs), jadi wadah itu
+    // dicari terpisah lalu digulir sampai ujung.
+    const bisaDigeserX = (n) => {
+      const st = f.contentWindow.getComputedStyle(n);
+      return n.scrollWidth > n.clientWidth &&
+        (st.overflowX === "auto" || st.overflowX === "scroll");
+    };
+    let xPenggeser = terakhir ? terakhir.parentElement : null;
+    while (xPenggeser && xPenggeser !== app && !bisaDigeserX(xPenggeser)) {
+      xPenggeser = xPenggeser.parentElement;
+    }
+    if (penggeser) {
+      penggeser.scrollTop = penggeser.scrollHeight;
+    }
+    if (xPenggeser) {
+      xPenggeser.scrollLeft = xPenggeser.scrollWidth;
+    }
+    await wait(150);
+    const kotakApp = app.getBoundingClientRect();
+    const kotakGeser = penggeser ? penggeser.getBoundingClientRect() : kotakApp;
+    const kotakX = xPenggeser ? xPenggeser.getBoundingClientRect() : kotakGeser;
+    const bawah = terakhir ? terakhir.getBoundingClientRect() : null;
+    const ujungBawah = !bawah || bawah.bottom <= kotakGeser.bottom + 1;
+    const ujungKanan = !terakhir || terakhir.getBoundingClientRect().right <= kotakX.right + 1;
+    const judul = d.querySelector(".titlebar").getBoundingClientRect();
+    const judulTetap = Math.abs(judul.top - kotakApp.top) <= 1;
+    const bisaKlik = (node) => {
+      if (!node) {
+        return false;
+      }
+      const k = node.getBoundingClientRect();
+      const atas = d.elementFromPoint(k.left + k.width / 2, k.top + k.height / 2);
+      return !!atas && (atas === node || node.contains(atas));
+    };
+    const minBisa = bisaKlik(d.getElementById("win-min"));
+    const menuBisa = bisaKlik(d.getElementById("menu-button"));
+    const hosts = d.querySelector(".hosts-keadaan");
+    // Blok hosts hanya-baca tidak selalu ada di perlengkapan uji ini; kalau
+    // tidak ada, keadaan ketiga katalog sudah diuji di berkas uji tersendiri.
+    const hostsBisa = hosts ? bisaKlik(hosts) : true;
+    ok("zoom 150 persen di 860x560: seluruh isi terjangkau dan tombol judul, menu, blok hosts tetap bisa diklik",
+      ujungBawah && ujungKanan && judulTetap && minBisa && menuBisa && hostsBisa,
+      "viewport 573x373, geser " + (geserX ? "x" : "-") + (geserY ? "y" : "-") +
+        " di " + (penggeser ? penggeser.className : "tidak ada") +
+        ", bawah " + (ujungBawah ? "ya" : "TIDAK") +
+        ", kanan " + (ujungKanan ? "ya" : "TIDAK") +
+        ", judul tetap " + (judulTetap ? "ya" : "TIDAK") +
+        ", klik min/menu " + (minBisa ? "y" : "n") + (menuBisa ? "y" : "n") +
+        ", blok hosts " + (hosts ? (hostsBisa ? "bisa" : "TIDAK") : "tidak ada di perlengkapan") +
+        ", geser mendatar di " + (xPenggeser ? xPenggeser.className : "tidak ada"));
+    f.remove();
+  }
+
+  // Tombol maximize harus berubah menjadi Restore saat jendela maximize, juga
+  // saat maximize datang dari luar tombol ini (klik ganda bilah judul atau
+  // tombol restore bawaan Windows).
+  {
+    const f = await frame("mysql=1");
+    const w = f.contentWindow;
+    const d = w.document;
+    await wait(500);
+    const asli = w.__TAURI_INTERNALS__.invoke;
+    let maxSim = false;
+    w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "window_state") {
+        return maxSim;
+      }
+      if (cmd === "window_action" && args && args.action === "maximize") {
+        maxSim = !maxSim;
+        w.dispatchEvent(new w.Event("resize"));
+        return null;
+      }
+      return asli(cmd, args);
+    };
+    const tombol = d.getElementById("win-max");
+    tombol.click();
+    await wait(400);
+    const sesudahMaximize = tombol.textContent === "\u2750" && tombol.title === "Restore" &&
+      tombol.getAttribute("aria-label") === "Restore";
+    tombol.click();
+    await wait(400);
+    const sesudahNormal = tombol.textContent === "\u25A1" && tombol.title === "Maximize";
+    maxSim = true;
+    w.dispatchEvent(new w.Event("resize"));
+    await wait(250);
+    const sesudahLuar = tombol.title === "Restore" && tombol.textContent === "\u2750";
+    ok("tombol maximize berubah menjadi Restore saat maximize dan kembali saat normal",
+      sesudahMaximize && sesudahNormal && sesudahLuar,
+      "maximize " + (sesudahMaximize ? "ya" : "TIDAK") + ", normal " +
+        (sesudahNormal ? "ya" : "TIDAK") + ", dari luar " + (sesudahLuar ? "ya" : "TIDAK"));
+    w.__TAURI_INTERNALS__.invoke = asli;
+    f.remove();
+  }
+
   const lebarFrame = document.createElement("iframe");
   lebarFrame.width = 1440;
   lebarFrame.height = 900;

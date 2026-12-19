@@ -801,6 +801,20 @@ pub async fn window_action(app: AppHandle, action: String) -> Result<(), String>
     }
 }
 
+/// Keadaan maximize jendela, supaya UI bisa menampilkan tombol Restore.
+///
+/// Tanpa ini tombol maximize tidak pernah berubah rupa sesudah jendela
+/// maximize: pemilik melihat tombol maximize, menekannya, jendela sudah
+/// maximize, dan tidak ada tanda apa pun bahwa jendela sekarang bisa
+/// dikembalikan.
+#[tauri::command]
+pub async fn window_state(app: AppHandle) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "the main window is gone".to_string())?;
+    Ok(window.is_maximized().unwrap_or(false))
+}
+
 #[tauri::command]
 pub async fn open_url(url: String) -> Result<(), String> {
     larasan_core::platform::open_url(&url).map_err(error_text)

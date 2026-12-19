@@ -5305,15 +5305,43 @@ function wire(): void {
     });
   });
 
+  // Ikon dan label tombol maximize mengikuti keadaan jendela: sesudah
+  // maximize tombolnya menjadi Restore. Keadaan bisa berubah tanpa tombol ini
+  // (klik ganda pada bilah judul, tombol restore bawaan Windows), jadi
+  // keadaannya ditanyakan ulang setiap kali jendela berubah ukuran.
+  function aturTombolMaximize(maximized: boolean): void {
+    const tombol = el("win-max");
+    tombol.textContent = maximized ? "\u2750" : "\u25A1";
+    const label = maximized ? "Restore" : "Maximize";
+    tombol.title = label;
+    tombol.setAttribute("aria-label", label);
+    tombol.dataset.maximized = maximized ? "1" : "0";
+  }
+  async function segarkanTombolMaximize(): Promise<void> {
+    try {
+      aturTombolMaximize(await invoke<boolean>("window_state"));
+    } catch {
+      // Peramban tiruan tidak punya perintah ini; label dibiarkan apa adanya.
+    }
+  }
   for (const [id, action] of [
     ["win-min", "minimize"],
     ["win-max", "maximize"],
     ["win-close", "close"],
   ] as Array<[string, string]>) {
     el(id).addEventListener("click", () => {
-      void invoke("window_action", { action });
+      void invoke("window_action", { action }).then(async () => {
+        if (action === "maximize") {
+          // Keadaan jendela tidak langsung berubah sesudah perintah dikirim,
+          // jadi ditanyakan dua kali.
+          await segarkanTombolMaximize();
+          window.setTimeout(() => void segarkanTombolMaximize(), 120);
+        }
+      }).catch(() => undefined);
     });
   }
+  window.addEventListener("resize", () => void segarkanTombolMaximize());
+  void segarkanTombolMaximize();
   wireUpdates();
 
   // Start all / Stop all: dulu tombol di bar bawah, sekarang satu tautan di

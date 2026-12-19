@@ -219,6 +219,7 @@ pub fn run() -> Result<(), String> {
             commands::read_site_notes,
             commands::write_site_notes,
             commands::window_action,
+            commands::window_state,
             commands::open_url,
             commands::open_path,
             update::check_update,

@@ -161,6 +161,8 @@ Startup: dua centang terpisah dan yang pertama dibaca dari autostart()
 Startup: mengubah centang memanggil set_autostart dengan nilai barunya
 Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku
 detail situs: dibuka dari nama situs dengan tiga aksi dan empat kartu
+zoom 150 persen di 860x560: seluruh isi terjangkau dan tombol judul, menu, blok hosts tetap bisa diklik
+tombol maximize berubah menjadi Restore saat maximize dan kembali saat normal
 detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs
 detail situs: PHP ditampilkan sebagai teks, bukan pemilih
 detail situs: Open in browser membuka alamat situs

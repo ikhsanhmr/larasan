@@ -258,7 +258,12 @@ html, body {
      dalam dirinya sendiri. */
   min-height: 0;
   position: relative;
-  overflow: hidden;
+  /* Isi harus bisa DIGESER, seperti panel SQLsan: pada zoom 150 persen
+     viewport menyusut ke sekitar 573x373 CSS px, dan dengan overflow hidden
+     bagian kanan dan bawah tidak terjangkau sama sekali. Gulir dua arah di
+     sini memberi roda tetikus (vertikal), Shift+roda dan bilah gulir
+     (mendatar), serta Tab dan tombol panah lewat fokus. */
+  overflow: auto;
   background: var(--bg);
   color: var(--fg);
 }
@@ -270,8 +275,10 @@ html, body {
   gap: 8px;
   /* Di atas tepi pengubah ukuran (.resize-edge z-index 60): tepi atas dan
      sudut kanan-atas menutupi bilah judul, dan pada jendela maximize klik
-     tombol minimize bisa tertelan tepi itu. */
-  position: relative;
+     tombol minimize bisa tertelan tepi itu. Sticky supaya bilah judul tetap
+     di tempatnya saat isi digeser, termasuk pada zoom 150 persen. */
+  position: sticky;
+  top: 0;
   z-index: 70;
   height: 34px;
   padding: 0 6px 0 10px;
