@@ -145,6 +145,57 @@ fn strip_lines_id<'a>(lines: &[&'a str], id: &str) -> Vec<&'a str> {
 
 /// Mengganti blok lama dengan blok baru, atau menambahkannya di akhir file.
 /// Kalau `entries` kosong, blok dihapus seluruhnya.
+/// Baris milik blok Larasan yang penanda penutupnya tidak ada.
+///
+/// B-23: berkas hosts bisa memuat blok Larasan lama tanpa penutup, dan Larasan
+/// sengaja tidak menyentuhnya sendiri. Pengguna tetap harus tahu, jadi baris
+/// yang tertinggal dikembalikan supaya bisa disebut namanya di layar. Blok
+/// yang utuh tidak dilaporkan.
+pub fn sisa_tanpa_penutup(text: &str, id: &str) -> Vec<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    let mut sisa = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        match penanda_awal(lines[index]) {
+            Some(penanda) if milik(id, &penanda) => {
+                let mut akhir = None;
+                let mut berikut = lines.len();
+                for (offset, line) in lines.iter().enumerate().skip(index + 1) {
+                    if let Some(penutup) = penanda_akhir(line) {
+                        if milik(id, &penutup) {
+                            akhir = Some(offset);
+                            break;
+                        }
+                    }
+                    if let Some(awal) = penanda_awal(line) {
+                        if milik(id, &awal) {
+                            berikut = offset;
+                            break;
+                        }
+                    }
+                }
+                match akhir {
+                    Some(akhir) => index = akhir + 1,
+                    None => {
+                        for line in lines.iter().take(berikut).skip(index + 1) {
+                            let bersih = line.trim();
+                            if !bersih.is_empty() && !bersih.starts_with('#') {
+                                sisa.push(bersih.to_string());
+                            }
+                        }
+                        index = berikut;
+                    }
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    sisa
+}
+
 pub fn apply_block(text: &str, entries: &[(String, String)]) -> String {
     apply_block_id(text, entries, "lama")
 }
@@ -1347,5 +1398,43 @@ mod tes_windows_hosts {
         );
         // CRLF berkas asli dipertahankan.
         assert!(isi.contains("\r\n"), "akhir baris CRLF harus dipertahankan");
+    }
+
+    /// B-23: blok Larasan yang penutupnya hilang dilaporkan isinya, dan Sync
+    /// sites (jalur eksplisit) menulis ulang blok tanpa meninggalkan baris lama.
+    #[test]
+    fn blok_tanpa_penutup_dilaporkan_dan_dibersihkan_saat_sync() {
+        let isi = format!(
+            "127.0.0.1 localhost\n{BEGIN}\n127.0.0.1 a.test\n127.0.0.1 b.test\n",
+            BEGIN = BEGIN
+        );
+        let sisa = sisa_tanpa_penutup(&isi, "lama");
+        assert_eq!(
+            sisa,
+            vec![
+                "127.0.0.1 a.test".to_string(),
+                "127.0.0.1 b.test".to_string()
+            ],
+            "baris yang tertinggal harus disebut apa adanya"
+        );
+
+        // Blok yang utuh tidak dilaporkan.
+        let utuh = apply_block(&isi, &[("127.0.0.1".to_string(), "a.test".to_string())]);
+        assert!(
+            sisa_tanpa_penutup(&utuh, "lama").is_empty(),
+            "blok yang utuh tidak boleh dilaporkan: {utuh}"
+        );
+
+        // Sync sites menulis ulang: baris lama tidak boleh tertinggal.
+        let baru = apply_block(&isi, &[("127.0.0.1".to_string(), "c.test".to_string())]);
+        assert!(
+            !baru.contains("a.test") && !baru.contains("b.test"),
+            "baris blok lama harus hilang sesudah sync: {baru}"
+        );
+        assert!(baru.contains("c.test"), "entri baru harus ada: {baru}");
+        assert!(
+            baru.contains("127.0.0.1 localhost"),
+            "baris pengguna utuh: {baru}"
+        );
     }
 }

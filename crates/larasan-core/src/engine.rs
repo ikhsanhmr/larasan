@@ -4387,11 +4387,38 @@ impl Larasan {
         self.manager.statuses()
     }
 
+    /// B-23: satu kalimat tentang blok hosts Larasan yang penutupnya hilang.
+    ///
+    /// Berkasnya tidak disentuh di sini: pembersihan hanya terjadi lewat
+    /// tindakan eksplisit pengguna (Sync sites), dan itulah yang disebut di
+    /// kalimat ini.
+    fn catatan_hosts_tanpa_penutup(&self) -> Vec<String> {
+        let path = &self.hosts_path;
+        let isi = match std::fs::read_to_string(path) {
+            Ok(isi) => isi,
+            Err(_) => return Vec::new(),
+        };
+        let identitas = crate::hosts::identitas(&self.layout.data());
+        let sisa = crate::hosts::sisa_tanpa_penutup(&isi, &identitas);
+        if sisa.is_empty() {
+            return Vec::new();
+        }
+        let daftar = sisa.join(", ");
+        vec![format!(
+            "the hosts file has {} line(s) left from an earlier Larasan block that has no closing marker: {daftar}. Larasan left the file untouched. Press Sync sites to rewrite the block.",
+            sisa.len()
+        )]
+    }
+
     pub fn snapshot(&mut self) -> Snapshot {
         let mut notes = self.rebuild_specs();
         // Catatan saat memuat berkas ikut tampil di banner: cadangan yang
         // dipakai karena state.json rusak, atau TLD yang dijatuhkan ke "test".
         notes.extend(self.state.load_notes.iter().cloned());
+        // B-23: blok Larasan lama yang penutupnya tidak ada dibiarkan apa
+        // adanya, tetapi pengguna diberi tahu baris mana yang tertinggal dan
+        // tindakan mana yang memperbaikinya.
+        notes.extend(self.catatan_hosts_tanpa_penutup());
         let sites = self.sites().unwrap_or_default();
         Snapshot {
             root: self.layout.root().to_path_buf(),
@@ -7614,6 +7641,46 @@ mod tests {
         std::fs::create_dir_all(&toko).expect("mkdir");
         std::fs::write(toko.join("index.php"), "<?php").expect("index");
         assert!(engine.site_services("toko").expect("daftar").is_empty());
+    }
+
+    /// B-23: blok hosts lama tanpa penutup harus diberitahukan ke pengguna,
+    /// lengkap dengan baris mana yang tertinggal dan tindakan yang
+    /// memperbaikinya. Berkasnya sendiri tidak disentuh di sini.
+    #[test]
+    fn snapshot_memberitahukan_blok_hosts_tanpa_penutup() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let hosts = dir.path().join("hosts");
+        std::fs::write(
+            &hosts,
+            format!(
+                "127.0.0.1 localhost\n{}\n127.0.0.1 sisa.test\n",
+                crate::hosts::BEGIN
+            ),
+        )
+        .expect("tulis hosts");
+        engine.hosts_path = hosts.clone();
+
+        let snap = engine.snapshot();
+        let catatan = snap.notes.join(" | ");
+        assert!(
+            catatan.contains("no closing marker"),
+            "pengguna harus diberi tahu: {catatan}"
+        );
+        assert!(
+            catatan.contains("127.0.0.1 sisa.test"),
+            "catatan harus menyebut baris yang tertinggal: {catatan}"
+        );
+        assert!(
+            catatan.contains("Sync sites"),
+            "catatan harus menyebut tindakan yang memperbaikinya: {catatan}"
+        );
+        // Berkasnya tidak diubah oleh snapshot.
+        let sesudah = std::fs::read_to_string(&hosts).expect("baca hosts");
+        assert!(
+            sesudah.contains("127.0.0.1 sisa.test"),
+            "snapshot tidak boleh membersihkan sendiri: {sesudah}"
+        );
     }
 
     /// B-19: sertifikat yang dihapus tidak boleh meninggalkan vhost TLS yang
