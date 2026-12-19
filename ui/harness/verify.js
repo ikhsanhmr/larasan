@@ -2019,9 +2019,14 @@ const openPath = async (doc, labels) => {
     return salinan.textContent;
   };
   const teksPanelSebelum = isiPanelTanpaCap();
-  // PHP dimatikan SEKARANG, di belakang panel yang sudah terbuka.
+  // PHP dimatikan lewat tombol Stop aplikasi, dengan panel situs terbuka dan
+  // TANPA memindahkan fokus jendela. Ini jalur yang dipakai penguji.
   panelMatiDoc.defaultView.__MATIKAN_PHP__ = true;
-  panelMatiDoc.defaultView.dispatchEvent(new panelMatiDoc.defaultView.Event("focus"));
+  const togglePhp = [...panelMatiDoc.querySelectorAll("#service-list .toggle")]
+    .find((node) => node.getAttribute("aria-label") === "PHP service");
+  if (togglePhp) {
+    togglePhp.click();
+  }
   await wait(1400);
   const teksPanelSesudah = isiPanelTanpaCap();
   ok("detail situs: penyegaran menampilkan keadaan baru, bukan hanya cap waktu",

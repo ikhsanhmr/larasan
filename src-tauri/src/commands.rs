@@ -176,7 +176,15 @@ fn perbaiki_apache_kalau_perlu(state: &AppState) -> Result<Option<String>, Strin
 // Perintah di bawah memindahkannya ke tugas latar; UI tetap bisa menggambar
 // dan menampilkan kabar kemajuan selama menunggu.
 #[tauri::command]
-pub async fn start_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
+pub async fn start_all(urutan: u64, state: State<'_, AppState>) -> Result<ActionReport, String> {
+    if !state.terima_perintah_layanan(urutan) {
+        return Ok(larasan_core::engine::ActionReport {
+            started: Vec::new(),
+            failed: Vec::new(),
+            skipped: Vec::new(),
+            notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+        });
+    }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let catatan = perbaiki_apache_kalau_perlu(&state)?;
@@ -191,7 +199,15 @@ pub async fn start_all(state: State<'_, AppState>) -> Result<ActionReport, Strin
 }
 
 #[tauri::command]
-pub async fn stop_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
+pub async fn stop_all(urutan: u64, state: State<'_, AppState>) -> Result<ActionReport, String> {
+    if !state.terima_perintah_layanan(urutan) {
+        return Ok(larasan_core::engine::ActionReport {
+            started: Vec::new(),
+            failed: Vec::new(),
+            skipped: Vec::new(),
+            notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+        });
+    }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || state.with(|core| Ok(core.stop_all())))
         .await
@@ -199,7 +215,14 @@ pub async fn stop_all(state: State<'_, AppState>) -> Result<ActionReport, String
 }
 
 #[tauri::command]
-pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn start_service(
+    id: String,
+    urutan: u64,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if !state.terima_perintah_layanan(urutan) {
+        return Ok("a newer service command replaced this one, so it was not run".to_string());
+    }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let catatan = if id == "apache" {
@@ -221,7 +244,14 @@ pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<Str
 }
 
 #[tauri::command]
-pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn stop_service(
+    id: String,
+    urutan: u64,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if !state.terima_perintah_layanan(urutan) {
+        return Ok("a newer service command replaced this one, so it was not run".to_string());
+    }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         state.with(|core| {
@@ -235,7 +265,14 @@ pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<Stri
 }
 
 #[tauri::command]
-pub async fn restart_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn restart_service(
+    id: String,
+    urutan: u64,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if !state.terima_perintah_layanan(urutan) {
+        return Ok("a newer service command replaced this one, so it was not run".to_string());
+    }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let catatan = if id == "apache" {
@@ -338,8 +375,17 @@ pub async fn profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, String
 #[tauri::command]
 pub async fn start_profile(
     name: String,
+    urutan: u64,
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
+    if !state.terima_perintah_layanan(urutan) {
+        return Ok(larasan_core::engine::ActionReport {
+            started: Vec::new(),
+            failed: Vec::new(),
+            skipped: Vec::new(),
+            notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+        });
+    }
     // B-30: satu profil menyalakan beberapa layanan sekaligus.
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -625,8 +671,17 @@ pub async fn stop_site_service(
 #[tauri::command]
 pub async fn stop_profile(
     name: String,
+    urutan: u64,
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
+    if !state.terima_perintah_layanan(urutan) {
+        return Ok(larasan_core::engine::ActionReport {
+            started: Vec::new(),
+            failed: Vec::new(),
+            skipped: Vec::new(),
+            notes: vec!["a newer service command replaced this one, so it was not run".to_string()],
+        });
+    }
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         state.with(|core| core.stop_profile(&name).map_err(error_text))
