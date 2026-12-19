@@ -1355,6 +1355,33 @@ select:focus-visible,
 .keadaan-paths dt { font-size: var(--fs-115, 11.5px); color: var(--muted); }
 .keadaan-paths dd { margin: 0; font-family: var(--mono); font-size: var(--fs-115, 11.5px); color: var(--text); overflow-wrap: anywhere; }
 .keadaan-actions { margin-bottom: var(--sp-4, 10px); }
+/* C07: di jendela pendek (mis. 150% pada layar kecil) tombol kartu keadaan
+   harus tetap terjangkau tanpa menggulir lebih dulu. Barisnya menempel di
+   dasar area gulir, jadi tombol tidak pernah berada di bawah tepi jendela. */
+.dash-error .keadaan-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-top: 4px;
+  background: var(--panel-bg);
+}
+/* Jendela pendek (mis. 150% di layar kecil): kalimat penjelas dan daftar path
+   dilipat ke dalam Details, supaya tombol kartu keadaan tetap terjangkau tanpa
+   menggulir. Isinya tidak hilang: kalimat lengkapnya tetap ada di Details. */
+@media (max-height: 420px) {
+  .dash-error .keadaan-ket,
+  .dash-error .keadaan-paths,
+  .dash-error .keadaan-saran { display: none; }
+  /* Details dilipat juga di jendela sangat pendek: isinya sudah disebut di
+     baris tombol (dua jalan keluar) dan di banner, dan tanpa ini tombol
+     terakhir tetap berada di bawah tepi jendela. */
+  .dash-error .keadaan-details { display: none; }
+}
+/* Kartu keadaan menggulir di dalam dirinya sendiri kalau isinya lebih tinggi
+   dari jendela, dan blok Details yang terbuka punya tinggi terbatas. Tanpa itu
+   tombol di dalam Details berada di luar tepi jendela pada 150%. */
+.dash-error { max-height: calc(100vh - 20px); overflow: auto; }
+.dash-error .keadaan-details { max-height: 96px; overflow: auto; }
 .keadaan-saran { margin: 0 0 var(--sp-4, 10px); font-size: var(--fs-115, 11.5px); color: var(--muted); }
 .keadaan-details { font-size: var(--fs-115, 11.5px); color: var(--muted); }
 .keadaan-details summary { cursor: pointer; }

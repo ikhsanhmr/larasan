@@ -1351,6 +1351,23 @@ function sectionActions(section: HTMLElement): HTMLDivElement {
 
 function openSettings(): void {
   if (!snapshot) {
+    // C17: Preferences harus tetap terbuka walau data folder gagal dibaca.
+    // Isinya tidak bisa ditampilkan, dan itu dikatakan apa adanya, bukan
+    // dengan panel kosong yang membuat pengguna mengira pengaturannya hilang.
+    openPanel("Preferences", (body) => {
+      const pesan = document.createElement("p");
+      pesan.className = "settings-warning";
+      pesan.setAttribute("role", "alert");
+      pesan.textContent =
+        "Preferences cannot be shown while Larasan cannot read its data folder. Nothing here has been changed. Use Try again on the dashboard once the folder is readable.";
+      body.appendChild(pesan);
+      const buka = document.createElement("button");
+      buka.textContent = "Open data folder";
+      buka.addEventListener("click", () => {
+        void call("open_path", { kind: "data" }).catch(() => undefined);
+      });
+      body.appendChild(buka);
+    });
     return;
   }
   openPanel("Preferences", (body) => {
@@ -2450,8 +2467,12 @@ function renderMigrasiGagal(): void {
       () => banner("Details could not be copied.", "error"),
     );
   });
-  details.append(summary, rincian, aksiKecil, salin);
+  details.append(summary, rincian, salin);
 
+  // Dua jalan keluar yang tidak menghilangkan apa pun tampil di luar Details,
+  // di baris tombol yang sama. Sebelumnya keduanya tersembunyi di dalam
+  // Details, jadi di jendela pendek pengguna tidak menemukannya sama sekali.
+  actions.append(aksiKecil);
   box.append(title, jaminan, dicoba, paths, actions, saran, details);
 
   // Berapa kali tombol Try again ditekan di sesi ini: percobaan kedua yang
@@ -5293,7 +5314,17 @@ function renderFatalError(message: string): void {
   details.append(summary, pre);
   box.append(title, text, actions, reason, details);
 
+  // C17: Menu, Help, About dan Preferences tetap bisa dipakai di layar ini.
+  // Semuanya hanya membaca keadaan atau membuka penjelasan, tidak menyentuh
+  // data folder yang sedang gagal dibaca. Yang dinonaktifkan hanya tombol yang
+  // memerlukan data folder (periksa pembaruan, sync, situs baru).
   setActionsEnabled(false);
+  for (const id of ["menu-button", "btn-help", "btn-question", "btn-preferences"]) {
+    const node = document.getElementById(id) as HTMLButtonElement | null;
+    if (node) {
+      node.disabled = false;
+    }
+  }
   clearBanner();
   if (fatalRetry !== null) {
     const aksi = fatalRetry === "retry" ? "Trying again" : "Starting with default settings";
