@@ -118,7 +118,7 @@ jobs:
             echo "::error::uji perilaku nginx DILEWATI walau LARASAN_NGINX=$LARASAN_NGINX. Uji yang dilewati terbaca hijau."
             exit 1
           fi
-          if ! grep -Eq "^test nginx_https_menyajikan_jalur_dalam_lewat_index_php \.\.\. ok$" "$RUNNER_TEMP/uji-nginx-perilaku.log"; then
+          if ! grep -Eq "^test .*nginx_https_menyajikan_jalur_dalam_lewat_index_php \.\.\. ok$" "$RUNNER_TEMP/uji-nginx-perilaku.log"; then
             echo "::error::baris hasil uji perilaku nginx tidak ada di log; ujinya mungkin tidak dijalankan."
             exit 1
           fi
