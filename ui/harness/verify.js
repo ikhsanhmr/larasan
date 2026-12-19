@@ -207,6 +207,14 @@ const openPath = async (doc, labels) => {
     outNode.setAttribute("data-done", "1");
     return;
   }
+  // Pemicu backup otomatis: sekali saat aplikasi siap, bukan berkali-kali.
+  // Tanpa pemeriksaan ini, pemicu yang tidak pernah jalan (atau jalan tiap
+  // penyegaran) tidak akan ketahuan sampai pengguna melihatnya sendiri.
+  const backupAwal = window.__CALLS__.filter((call) => call.cmd === "backup_otomatis");
+  ok("backup otomatis dipanggil sekali saat aplikasi dibuka",
+    backupAwal.length === 1,
+    backupAwal.length + " panggilan");
+
   const toggle = document.querySelector(".toggle");
   const toggleRect = toggle.getBoundingClientRect();
   const rowRect = document.querySelector(".svc").getBoundingClientRect();

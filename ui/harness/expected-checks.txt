@@ -8,6 +8,7 @@
 #
 # Baris kosong dan baris yang mulai dengan # diabaikan.
 komponen: folder versi tanpa program disebut apa adanya
+backup otomatis dipanggil sekali saat aplikasi dibuka
 sakelar 34x18 muat di baris 28 px
 Quick app hanya menawarkan Blank project dan Laravel
 dialog Quick App satu kolom nama tanpa checksum
