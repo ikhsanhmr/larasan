@@ -16,6 +16,16 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+/// Berbagi yang diizinkan pemegang kunci pada berkas kunci.
+///
+/// BACA dan DELETE dibagi, TULIS tidak. Instance kedua yang meminta baca+tulis
+/// tetap gagal, jadi kunci tetap eksklusif; tetapi instance kedua bisa membuka
+/// berkas untuk membaca saja, mendapat PID pemegang, dan memberi pesan
+/// "Larasan is already running (process N)" yang benar. Tanpa FILE_SHARE_READ,
+/// pesan itu hilang dan pengguna hanya melihat "dipegang program lain".
+#[cfg(windows)]
+const SHARE_KUNCI: u32 = 0x0000_0001 | 0x0000_0004; // FILE_SHARE_READ | FILE_SHARE_DELETE
+
 /// Kunci yang sedang dipegang proses ini. Dipakai supaya pemanggilan kedua di
 /// proses yang sama juga ditolak, tanpa membuat berkas sisa dari sesi lama
 /// (yang kebetulan memakai PID yang sama setelah reboot) ikut memblokir.
@@ -169,9 +179,22 @@ impl InstanceLock {
                     // program lain" dengan PID kosong.
                     let mut handle = match buka_kunci_eksklusif(&path) {
                         Ok(handle) => handle,
-                        // Berkas benar-benar dipegang proses lain.
+                        // Berkas sedang dipegang proses lain. Bisa jadi itu
+                        // Larasan lain, yang mengizinkan pembacaan: baca PID
+                        // pemegangnya lewat pembukaan HANYA BACA supaya
+                        // pesannya benar, bukan "dipegang program lain".
                         Err(err) if kunci_dipegang_proses_lain(&err) => {
-                            return Err(penolakan_kunci(false, false, None, &path));
+                            let lain = baca_pid_saja(&path);
+                            let exe = read_exe(&path);
+                            let hidup = lain
+                                .map(|pid_lain| {
+                                    pid_lain != pid && crate::platform::pid_alive(pid_lain)
+                                })
+                                .unwrap_or(false);
+                            let sah = lain
+                                .map(|pid_lain| pemegang_sah(pid_lain, exe.as_deref()))
+                                .unwrap_or(false);
+                            return Err(penolakan_kunci(hidup, sah, lain, &path));
                         }
                         Err(err) => return Err(galat_tahap("open for reclaim", &path, err)),
                     };
@@ -392,11 +415,10 @@ fn buat_kunci_baru(path: &Path, isi: &str) -> std::io::Result<std::fs::File> {
 #[cfg(windows)]
 fn buat_berkas_sementara(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
-    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
     OpenOptions::new()
         .write(true)
         .create_new(true)
-        .share_mode(FILE_SHARE_DELETE)
+        .share_mode(SHARE_KUNCI)
         .open(path)
 }
 
@@ -414,7 +436,7 @@ fn buat_berkas_eksklusif(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(0);
+        options.share_mode(SHARE_KUNCI);
     }
     options.open(path)
 }
@@ -428,14 +450,10 @@ fn buka_kunci_eksklusif(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // Hanya berbagi DELETE. Baca dan tulis tetap tidak dibagi, jadi berkas
-        // ini tetap terkunci untuk proses lain, tetapi berkasnya bisa dihapus
-        // atau diganti nama selama handle ini terbuka. Tanpa FILE_SHARE_DELETE,
-        // jalur pemulihan (periksa PID lalu hapus berkas sisa) gagal dengan
-        // sharing violation, dan kegagalan itu dulu salah dilaporkan sebagai
-        // "dipegang program lain".
-        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
-        options.share_mode(FILE_SHARE_DELETE);
+        // BACA dan DELETE dibagi, TULIS tidak: berkas tetap terkunci untuk
+        // proses lain, tetapi berkasnya bisa dihapus selama handle ini terbuka
+        // dan instance lain bisa membaca PID pemegangnya.
+        options.share_mode(SHARE_KUNCI);
     }
     options.open(path)
 }
@@ -568,6 +586,19 @@ fn read_pid(path: &Path) -> Option<u32> {
     text.lines().next()?.trim().parse::<u32>().ok()
 }
 
+/// Membaca PID pemegang kunci lewat pembukaan HANYA BACA.
+///
+/// Dipakai saat kunci sedang dipegang proses lain: pemegangnya membagi BACA,
+/// jadi cara ini berhasil untuk Larasan lain dan memberi pesan yang benar.
+/// Tidak meminta akses tulis, karena permintaan baca+tulis justru yang ditolak.
+fn baca_pid_saja(path: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut berkas = std::fs::File::open(path).ok()?;
+    let mut isi = String::new();
+    berkas.read_to_string(&mut isi).ok()?;
+    pid_dari_isi(&isi)
+}
+
 /// Membaca seluruh isi berkas kunci lewat handle yang sudah dipegang.
 ///
 /// Tidak membuka berkas lagi: di Windows pembukaan kedua pada berkas yang
@@ -658,6 +689,12 @@ mod tests {
         // PID 0 tidak pernah dipakai proses pengguna, jadi dianggap mati.
         std::fs::write(&path, "0\n").expect("tulis kunci basi");
         let lock = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
+        // PID diperiksa lewat kunci yang dikembalikan, bukan dengan membaca
+        // berkasnya: pemegang kunci tidak membagi akses TULIS, dan di Windows
+        // pembacaan dari handle lain gagal. Isi berkas tetap diuji di luar
+        // Windows.
+        assert_eq!(lock.pid(), std::process::id());
+        #[cfg(not(windows))]
         assert_eq!(read_pid(&path), Some(std::process::id()));
         drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
@@ -685,6 +722,33 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Berkas yang benar-benar dipegang program lain (menolak semua pembukaan)
+    /// harus tetap dilaporkan sebagai DitahanProgramLain, bukan
+    /// AlreadyRunning dengan PID karangan.
+    #[cfg(windows)]
+    #[test]
+    fn kunci_yang_dipegang_program_lain_tetap_ditahan_program_lain() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("programlain");
+        let path = dir.join("larasan.lock");
+        std::fs::write(&path, "999999\n").expect("tulis kunci");
+        // Meniru program lain yang membuka berkas tanpa membagi apa pun.
+        let pegangan = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .expect("pegang berkas");
+        match InstanceLock::acquire(&path) {
+            Err(LockError::DitahanProgramLain { .. }) => {}
+            other => {
+                panic!("berkas yang dipegang program lain harus ditolak sebagai itu: {other:?}")
+            }
+        }
+        drop(pegangan);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// H8 sisi penulis: berkas kunci yang terbit sudah lengkap, dan tidak ada
@@ -802,6 +866,8 @@ mod tests {
         let path = dir.join("larasan.lock");
         tulis_kunci(&path, anak_yang_langsung_keluar(), Some(&exe_kita()));
         let lock = InstanceLock::acquire(&path).expect("kunci proses mati harus bisa diambil");
+        assert_eq!(lock.pid(), std::process::id());
+        #[cfg(not(windows))]
         assert_eq!(read_pid(&path), Some(std::process::id()));
         drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
