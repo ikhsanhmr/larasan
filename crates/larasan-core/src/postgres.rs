@@ -192,11 +192,7 @@ pub fn baca_port(layout: &Layout) -> crate::port_aktif::PortTerbaca {
     match std::fs::read_to_string(&path) {
         Ok(teks) => match port_dari_conf(&teks) {
             Some(port) => crate::port_aktif::PortTerbaca::dari_berkas(vec![port], tampil),
-            None => crate::port_aktif::PortTerbaca::dari_berkas(
-                Vec::new(),
-                tampil,
-            )
-            .dengan_galat(
+            None => crate::port_aktif::PortTerbaca::dari_berkas(Vec::new(), tampil).dengan_galat(
                 "postgresql.conf has no active port line, so the port it uses is unknown"
                     .to_string(),
             ),
