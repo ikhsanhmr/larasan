@@ -625,6 +625,38 @@ pub fn sync_file_terperinci(
     Ok((true, tak_terbaca))
 }
 
+/// Menghapus blok milik satu identitas, tanpa menulis blok baru.
+///
+/// Dipakai saat folder data berpindah: blok yang ditulis untuk folder lama
+/// tidak boleh ditinggal, karena isinya menunjuk situs yang sudah tidak ada di
+/// tempat yang sama. Hanya blok dengan identitas itu yang disentuh; blok salinan
+/// Larasan lain di mesin yang sama tidak ikut terhapus.
+pub fn hapus_blok(path: &Path, id: &str) -> Result<bool> {
+    let original: Vec<u8> = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+            return Err(Error::ElevationRequired(format!(
+                "the hosts file {} cannot be read: check the permissions of that file and folder, and run Larasan as Administrator",
+                path.display()
+            )))
+        }
+        Err(err) => return Err(Error::io(path, err)),
+    };
+    let updated = apply_block_bytes(&original, &[], id);
+    if updated == original {
+        return Ok(false);
+    }
+    if !original.is_empty() {
+        let backup = backup_path(path);
+        if !backup.exists() {
+            std::fs::write(&backup, &original).map_err(|err| elevation(path, err))?;
+        }
+    }
+    tulis_dengan_ulang(path, &updated)?;
+    Ok(true)
+}
+
 /// Apakah satu baris (termasuk akhir barisnya) kosong.
 fn baris_kosong(baris: &[u8]) -> bool {
     let isi = baris
