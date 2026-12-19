@@ -157,7 +157,15 @@ jobs:
             Write-Host "memakai UninstallString + /S: $perintah"
           }
           $exeCopot = ($perintah -replace '^"([^"]+)".*$','$1') -replace '^(\S+\.exe).*$','$1'
-          $p = Start-Process -FilePath $exeCopot -ArgumentList $argumen -Wait -PassThru
+          # Batas waktu: uninstaller NSIS bisa MENGGANTUNG di lingkungan tanpa
+          # desktop kalau hook menampilkan MessageBox tanpa /SD. Tanpa batas ini
+          # job menggantung sampai batas 6 jam, bukan gagal.
+          $p = Start-Process -FilePath $exeCopot -ArgumentList $argumen -PassThru
+          if (-not $p.WaitForExit(180000)) {
+            try { $p.Kill() } catch {}
+            Write-Error "copot senyap tidak selesai dalam 3 menit: kemungkinan hook menampilkan dialog tanpa /SD. Proses dimatikan."
+            exit 1
+          }
           Write-Host "kode keluar copot: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { Write-Error "copot senyap gagal dengan kode $($p.ExitCode)"; exit 1 }
           Start-Sleep -Seconds 8
