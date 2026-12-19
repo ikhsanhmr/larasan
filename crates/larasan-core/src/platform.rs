@@ -140,10 +140,13 @@ fn baca_sddl(path: &Path) -> Result<Option<String>> {
         // Berkas simpanan tidak ada: bukan "folder longgar", hanya tidak
         // terbaca. Galat baca lain (izin, disk) tetap dilaporkan.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(Error::process(format!(
-            "the permissions of {} were saved but could not be read back: {err}",
-            path.display()
-        ))),
+        // Berkas simpanan ada tetapi tidak bisa dibaca (mis. Access is denied
+        // pada runner yang berjalan sebagai Administrator). Itu BUKAN bukti
+        // folder longgar, jadi dilaporkan sebagai "tidak bisa diverifikasi"
+        // dan aplikasi tetap boleh jalan dengan peringatan. Dulu ini galat
+        // biasa, dan akibatnya Larasan bisa menolak dibuka sama sekali karena
+        // satu kuirk izin.
+        Err(_) => Ok(None),
     }
 }
 

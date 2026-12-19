@@ -8167,6 +8167,37 @@ fn periksa_folder_aman(layout: &Layout, notes: &mut Vec<String>) -> Result<()> {
 /// Inti penjaga, dengan hak Administrator sebagai parameter supaya jalur
 /// menolak dan jalur meloloskan bisa dites tanpa menjalankan tes sebagai
 /// Administrator.
+/// Keputusan penjaga folder untuk satu folder.
+///
+/// Gagal-tertutup hanya untuk keadaan yang TERBUKTI berbahaya; keadaan yang
+/// tidak bisa diverifikasi memakai gagal-terbuka dengan peringatan. Larasan
+/// adalah alat kerja satu pengguna, dan menolak dibuka karena satu kuirk izin
+/// lebih merugikan daripada menjalankannya dengan peringatan yang jelas.
+#[derive(Debug, PartialEq, Eq)]
+enum KeputusanIzin {
+    Aman,
+    Peringatkan(String),
+    Blokir(String),
+}
+
+fn putuskan_izin(path: &std::path::Path, hasil: &Result<Option<bool>>) -> KeputusanIzin {
+    match hasil {
+        Ok(Some(true)) => KeputusanIzin::Blokir(format!(
+            "other Windows users can write to {}",
+            path.display()
+        )),
+        Ok(Some(false)) => KeputusanIzin::Aman,
+        Ok(None) => KeputusanIzin::Peringatkan(format!(
+            "the permissions of {} could not be read back, so they were not verified; another user might be able to write there",
+            path.display()
+        )),
+        Err(err) => KeputusanIzin::Peringatkan(format!(
+            "the permissions of {} could not be checked ({err}), so they were not verified; another user might be able to write there",
+            path.display()
+        )),
+    }
+}
+
 fn periksa_folder_aman_dengan(
     layout: &Layout,
     notes: &mut Vec<String>,
@@ -8194,23 +8225,13 @@ fn periksa_folder_aman_dengan(
         }
     }
     for path in &diperiksa {
-        match platform::users_can_write(path) {
-            Ok(Some(true)) => masalah.push(format!(
-                "other Windows users can write to {}",
-                path.display()
-            )),
-            Ok(Some(false)) => {}
-            // Tidak terbaca bukan bukti folder longgar: dicatat, bukan
-            // ditolak. Menolak di sini membuat aplikasi tidak bisa dibuka sama
-            // sekali hanya karena berkas simpanan icacls tidak muncul.
-            Ok(None) => notes.push(format!(
-                "the permissions of {} could not be read back, so they were not checked",
-                path.display()
-            )),
-            Err(err) => masalah.push(format!(
-                "the permissions of {} could not be checked ({err})",
-                path.display()
-            )),
+        match putuskan_izin(path, &platform::users_can_write(path)) {
+            KeputusanIzin::Aman => {}
+            // Tidak bisa diverifikasi bukan bukti bahaya: pengguna diberi
+            // peringatan, aplikasi tetap jalan. Yang memblokir hanya folder
+            // yang TERBUKTI bisa ditulis pengguna lain.
+            KeputusanIzin::Peringatkan(pesan) => notes.push(pesan),
+            KeputusanIzin::Blokir(pesan) => masalah.push(pesan),
         }
     }
 
@@ -9258,6 +9279,39 @@ mod tests_baru {
                 .any(|baris| baris.contains("vendor") && baris.contains("junction or symlink")),
             "folder dependensi yang berupa junction harus tertangkap: {masalah:?}"
         );
+    }
+
+    /// Tiga keadaan penjaga: terbukti berbahaya memblokir, aman lolos,
+    /// tidak bisa diverifikasi hanya memberi peringatan. Uji ini merah kalau
+    /// "tidak bisa diverifikasi" kembali diperlakukan sebagai bahaya.
+    #[test]
+    fn putuskan_izin_membedakan_terbukti_berbahaya_dari_tidak_terverifikasi() {
+        let path = std::path::Path::new("C:\\Larasan");
+        assert_eq!(
+            putuskan_izin(path, &Ok(Some(true))),
+            KeputusanIzin::Blokir(format!(
+                "other Windows users can write to {}",
+                path.display()
+            ))
+        );
+        assert_eq!(putuskan_izin(path, &Ok(Some(false))), KeputusanIzin::Aman);
+        for hasil in [
+            Ok(None),
+            Err(Error::process(
+                "the permissions could not be read back: Access is denied. (os error 5)"
+                    .to_string(),
+            )),
+        ] {
+            match putuskan_izin(path, &hasil) {
+                KeputusanIzin::Peringatkan(pesan) => {
+                    assert!(
+                        pesan.contains("were not verified"),
+                        "peringatan harus menyebut izin tidak terverifikasi: {pesan}"
+                    );
+                }
+                lain => panic!("tidak bisa diverifikasi bukan bahaya, dapat {lain:?}"),
+            }
+        }
     }
 
     #[cfg(windows)]
