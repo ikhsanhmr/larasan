@@ -1248,11 +1248,15 @@ select:focus-visible,
        kedua kolom baru dipakai kalau 88 + 574 + 28 + 700 = 1390 px muat,
        yaitu mulai 1400 px. Di 1200-1365 px kolom situs tinggal 384 px dan
        kelebihannya melimpah menimpa kartu Services. */
-    /* Batas atas kolom kanan 660 px, bukan 700: di 1400 px kolom situs dapat
-       624 px sedangkan baris situs butuh 582 px, jadi tersisa kelonggaran
-       42 px untuk satu label atau padding tambahan. 1400 px adalah lebar
-       jendela yang realistis di laptop Windows, jadi dua kolom tetap aktif. */
-    grid-template-columns: minmax(0, 1fr) minmax(560px, 660px);
+    /* Batas atas kolom kanan 640 px. Hitungannya pada 1400 px:
+       1400 - 88 (padding dashboard) - 28 (celah) - 640 = 644 px untuk kolom
+       situs, sedangkan satu baris situs butuh 582 px (104+126+104+52+68+60
+       kolom + lima celah 12 + padding 8). Kelonggaran 62 px. Dengan batas 700
+       (versi 0.1.11) kolom situs hanya 584 px dan kelonggarannya 2 px, jadi
+       satu label tambahan sudah cukup untuk membuatnya melimpah lagi.
+       1400 px adalah lebar jendela yang realistis di laptop Windows, jadi dua
+       kolom tetap aktif di sana. */
+    grid-template-columns: minmax(0, 1fr) minmax(560px, 640px);
     grid-template-areas:
       "head head"
       "sites services";

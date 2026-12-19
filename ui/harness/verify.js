@@ -1216,14 +1216,23 @@ const openPath = async (doc, labels) => {
     const blokSitus = d.querySelector(".sites-block");
     const tersedia = blokSitus ? Math.round(blokSitus.getBoundingClientRect().width) : 0;
     const kelonggaran = tersedia - kebutuhanBaris;
+    // Angka pendukung supaya hitungannya bisa diperiksa ulang: lebar kolom
+    // Services, celah antarkolom, dan padding dashboard.
+    const blokService = d.querySelector(".services-block");
+    const lebarService = blokService ? Math.round(blokService.getBoundingClientRect().width) : 0;
+    const gayaDashboard = d.defaultView.getComputedStyle(d.querySelector(".dashboard"));
+    const celah = Math.round(parseFloat(gayaDashboard.columnGap || "0"));
+    const paddingKiri = Math.round(parseFloat(gayaDashboard.paddingLeft || "0"));
+    const paddingKanan = Math.round(parseFloat(gayaDashboard.paddingRight || "0"));
     ok("lebar " + lebarUji + " px: tidak ada tumpang tindih dan tidak ada gulir mendatar",
       tumpang === 0 && keluar === 0 && !geser && titik === "services" &&
         Math.abs(lebarIsi - lebarUji) <= 1 &&
-        (lebarUji < 1400 || kelonggaran >= 20),
+        (lebarUji < 1400 || kelonggaran >= 40),
       "viewport " + lebarIsi + ", tumpang " + tumpang + ", keluar " + keluar +
         ", gulir " + de.scrollWidth + "/" + de.clientWidth + ", titik " + titik +
-        ", kolom situs " + tersedia + " px, kebutuhan " + kebutuhanBaris +
-        " px, kelonggaran " + kelonggaran + " px");
+        ", kolom situs " + tersedia + " px, kolom services " + lebarService +
+        " px, celah " + celah + " px, padding " + (paddingKiri + paddingKanan) +
+        " px, kebutuhan " + kebutuhanBaris + " px, kelonggaran " + kelonggaran + " px");
     f.remove();
   }
 

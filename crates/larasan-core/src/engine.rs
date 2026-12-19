@@ -207,6 +207,34 @@ impl Larasan {
         Ok(engine)
     }
 
+    /// Memulihkan folder versi satu komponen dari cadangan sisa penukaran yang
+    /// terputus, tanpa jaringan dan tanpa mengunduh apa pun.
+    ///
+    /// Dipanggil SEBELUM unduhan: kalau folder versi hilang dan cadangannya
+    /// lengkap, instalasi itu sudah pulih dan tidak ada yang perlu diunduh.
+    /// Dulu pemulihan hanya ada di dalam jalur pasang, jadi pengguna yang
+    /// sedang offline tidak pernah sampai ke sana.
+    pub fn pulihkan_cadangan_komponen(&mut self, id: &str, versi: &str) -> Option<String> {
+        let target = self.layout.component_version_dir(id, versi);
+        if target.exists() {
+            return None;
+        }
+        let induk = target.parent()?;
+        let cadangan = induk.join(format!(".lama-{id}-{versi}"));
+        if !cadangan.is_dir() || !cadangan_layak_id(id, &cadangan) {
+            return None;
+        }
+        if std::fs::rename(&cadangan, &target).is_err() {
+            return None;
+        }
+        self.state.load_notes.push(format!(
+            "Restored {id} {versi} from a backup left by an interrupted repair, before downloading anything."
+        ));
+        Some(format!(
+            "{id} {versi} was restored from the backup an interrupted repair left behind, so nothing had to be downloaded."
+        ))
+    }
+
     /// Mengembalikan folder versi yang tertinggal sebagai cadangan
     /// (`.lama-<id>-<versi>`) ke tempatnya. Dipanggil saat aplikasi dibuka.
     /// Mengembalikan catatan untuk pengguna kalau ada yang dipulihkan.
@@ -1937,8 +1965,13 @@ impl Larasan {
         &mut self,
         fetcher: &dyn crate::download::Fetcher,
     ) -> Result<Option<String>> {
+        // Pemulihan cadangan tidak boleh bergantung pada jaringan: dikerjakan
+        // sebelum apa pun yang mengunduh.
+        let dipulihkan = self
+            .versi_aktif("apache")
+            .and_then(|versi| self.pulihkan_cadangan_komponen("apache", &versi));
         let (versi, jumlah_so, modul_hilang) = match self.periksa_apache() {
-            ApacheSiap::Siap => return Ok(None),
+            ApacheSiap::Siap => return Ok(dipulihkan),
             // Keadaan yang tidak bisa diperbaiki otomatis (mis. bin/httpd.exe
             // hilang) tetap diberitahukan sebagai catatan. Apache yang memang
             // belum dipasang bukan keadaan rusak, jadi tidak ada catatan.
@@ -2090,11 +2123,13 @@ impl Larasan {
             self.manager.stop(layanan)?;
         }
         let mut hasil = self.pasang_ulang_aman(component, prepared);
-        // Service yang tadinya menyala dinyalakan lagi, baik repair berhasil
-        // maupun gagal: pengguna tidak boleh ditinggal dengan service yang mati
-        // hanya karena ia menekan Repair.
+        // Service dinyalakan lagi HANYA kalau repair berhasil. Menyalakan
+        // kembali sesudah repair gagal berarti menjalankan service dengan
+        // konfigurasi yang belum benar, dan pengguna melihat galat yang
+        // membingungkan; lebih jujur membiarkannya mati dengan pesan jelas.
         let mut gagal_nyala: Option<String> = None;
-        let dinyalakan = if menyala {
+        let berhasil = hasil.is_ok();
+        let dinyalakan = if menyala && berhasil {
             match self.manager.start(layanan) {
                 Ok(status) => Some(status.running),
                 Err(err) => {
@@ -2112,18 +2147,13 @@ impl Larasan {
             }
             Err(err) => {
                 if menyala {
-                    let teks = match &gagal_nyala {
-                        Some(sebab) => format!(
-                            "{} was running before the repair and could not be started again: {sebab}",
-                            component.display
-                        ),
-                        None => format!(
-                            "{} was running before the repair and has been started again.",
-                            component.display
-                        ),
-                    };
+                    let teks = format!(
+                        "{} was running before the repair and is stopped now, because starting it again with a repair that failed would only hide the problem. Start it from the Services list once the repair succeeds.",
+                        component.display
+                    );
                     *err = Error::msg(format!("{} {}", err.pesan_murni(), teks));
                 }
+                let _ = &gagal_nyala;
             }
         }
         hasil
@@ -2277,6 +2307,11 @@ impl Larasan {
         component: &Component,
         fetcher: &dyn crate::download::Fetcher,
     ) -> Result<RepairReport> {
+        // Cadangan sisa penukaran dipulihkan lebih dulu, sebelum unduhan:
+        // kalau pemulihan berhasil, tidak ada yang perlu diunduh.
+        if let Some(pesan) = self.pulihkan_cadangan_komponen(&component.id, &component.version) {
+            self.state.load_notes.push(pesan);
+        }
         let prepared = download::prepare_component(component, &self.layout, fetcher)?;
         self.repair_prepared(component, &prepared)
     }
