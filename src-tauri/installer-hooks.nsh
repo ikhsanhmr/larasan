@@ -21,18 +21,11 @@ Var LarasanCaDilewati
 Var LarasanHostsGagal
 Var LarasanHapusGagal
 
-; FileFunc.nsh dimuat DI SINI, bukan hanya di templat: templat memuat berkas
-; hook ini sebelum barisnya sendiri yang meng-include FileFunc, jadi macro
-; FileFunc belum ada saat berkas ini dibaca ("!insertmacro: macro named
-; GetFullPathName not found"). Berkas ini membawa include-nya sendiri supaya
-; urutannya tidak bergantung pada templat; FileFunc.nsh punya penjaga include,
-; jadi include kedua di templat tidak menggandakan apa pun.
-!include FileFunc.nsh
-
-; Setiap macro FileFunc yang dipakai tetap harus di-insert sebelum dipakai.
-; Tanpa baris ini NSIS berhenti dengan "Invalid command: ${GetFullPathName}"
-; dan installer tidak pernah terbangun, walaupun uji teks di Linux senang saja.
-!insertmacro GetFullPathName
+; Berkas ini sengaja TIDAK memakai macro FileFunc (GetFullPathName dan
+; kawan-kawannya). Berkas hook dimuat di dalam badan macro NSIS, dan definisi
+; macro FileFunc yang di-include dari sini masuk ke lingkup yang salah: build
+; installer gagal dengan "macro named GetFullPathName not found" pada ketiga
+; percobaan. Normalisasi jalur di bawah dikerjakan dengan instruksi NSIS biasa.
 
 !macro NSIS_HOOK_PREUNINSTALL
   ; Pembaruan menjalankan uninstaller lama dengan $UpdateMode = 1. Mencabut CA
@@ -175,10 +168,21 @@ Var LarasanHapusGagal
       Goto larasan_selesai_hapus
     ${EndIf}
 
-    ; Jalur dinormalkan sebelum diperiksa: Windows mengartikan pemisah ganda,
-    ; titik, dan ".." dengan caranya sendiri, dan pemeriksaan harus memakai
-    ; arti yang sama dengan yang dipakai Windows saat menghapus folder.
-    ${GetFullPathName} $INSTDIR $R4
+    ; Jalur dirapikan sebelum diperiksa. $INSTDIR dari Tauri sudah absolut, dan
+    ; jalur yang memuat ".." sudah ditolak di atas, jadi yang tersisa hanya
+    ; akhiran garis miring: $INSTDIR = "C:\Apps\Larasan\" membuat
+    ; perbandingan awalan "$LOCALAPPDATA\" di bawah meleset padahal foldernya
+    ; sama. Dirapikan dengan instruksi NSIS biasa, tanpa macro FileFunc.
+    StrCpy $R4 $INSTDIR
+    larasan_rapikan_akhiran:
+      StrCpy $R5 $R4 1 -1
+      StrCmp $R5 "\" 0 larasan_akhiran_selesai
+      StrLen $R6 $R4
+      ; "C:\" jangan dipangkas jadi "C:".
+      IntCmp $R6 3 larasan_akhiran_selesai larasan_akhiran_selesai
+      StrCpy $R4 $R4 -1
+      Goto larasan_rapikan_akhiran
+    larasan_akhiran_selesai:
     StrCpy $INSTDIR $R4
 
     StrCpy $R9 0

@@ -36,58 +36,26 @@ const MACRO_FILEFUNC: [&str; 12] = [
     "GetOptions",
 ];
 
-/// Setiap macro FileFunc yang dipakai di hook wajib punya `!insertmacro`.
+/// Berkas hook tidak boleh memakai macro FileFunc sama sekali.
 ///
-/// FileFunc.nsh memang di-include templat Tauri, tetapi macro di dalamnya
-/// tidak otomatis tersedia. Tanpa baris insert, NSIS berhenti dengan
-/// "Invalid command" saat installer dibangun - dan build itu tidak jalan di
-/// Linux, jadi hanya uji teks inilah yang bisa menangkapnya sebelum CI.
-/// Include FileFunc harus ada di berkas hook, sebelum insertmacro pertama.
-///
-/// Memeriksa `!insertmacro` saja tidak cukup: build installer sempat gagal
-/// dengan "!insertmacro: macro named GetFullPathName not found" karena skrip
-/// yang dihasilkan Tauri memuat berkas hook sebelum FileFunc tersedia.
-/// Urutan di skrip hasil generate tidak bisa dijamin dari templat, jadi
-/// berkas hook wajib membawa include-nya sendiri - dan include itu harus
-/// datang sebelum macro pertama dipakai. FileFunc.nsh punya penjaga include,
-/// jadi include kedua dari templat tidak menggandakan apa pun.
+/// Berkas hook dimuat di dalam badan macro NSIS. Definisi macro FileFunc yang
+/// di-include dari dalam hook masuk ke lingkup yang salah, dan build installer
+/// gagal dengan "macro named GetFullPathName not found" - itulah yang terjadi
+/// pada tiga percobaan berturut-turut. Karena normalisasi jalur di hook bisa
+/// dikerjakan dengan instruksi NSIS biasa (StrCpy, StrCmp, StrLen, IntCmp),
+/// ketergantungan itu dihapus, dan uji ini menjaganya tetap begitu: satu macro
+/// FileFunc yang muncul lagi di hook membuat uji ini merah.
 #[test]
-fn include_filefunc_ada_di_berkas_hook_sebelum_insertmacro_pertama() {
-    let hook = hooks();
-    let include = hook.find("!include FileFunc.nsh").expect(
-        "berkas hook harus meng-include FileFunc sendiri; urutan di skrip hasil generate tidak bisa diandalkan",
-    );
-    let insert_pertama = hook
-        .find("!insertmacro GetFullPathName")
-        .expect("hook harus meng-insert GetFullPathName");
-    assert!(
-        include < insert_pertama,
-        "include FileFunc harus datang sebelum insertmacro pertama"
-    );
-}
-
-#[test]
-fn setiap_macro_filefunc_yang_dipakai_sudah_di_insert() {
+fn hook_tidak_memakai_macro_filefunc() {
     let isi = hooks();
-    let mut hilang: Vec<&str> = Vec::new();
-    for nama in MACRO_FILEFUNC {
-        if !isi.contains(&format!("${{{nama}}}")) {
-            continue;
-        }
-        let dideklarasikan = isi.lines().any(|baris| {
-            let baris = baris.trim();
-            match baris.strip_prefix("!insertmacro") {
-                Some(sisa) => sisa.split_whitespace().next() == Some(nama),
-                None => false,
-            }
-        });
-        if !dideklarasikan {
-            hilang.push(nama);
-        }
-    }
+    let dipakai: Vec<&str> = MACRO_FILEFUNC
+        .iter()
+        .copied()
+        .filter(|nama| isi.contains(&format!("${{{nama}}}")))
+        .collect();
     assert!(
-        hilang.is_empty(),
-        "macro FileFunc dipakai tetapi tidak di-insert (installer akan gagal dibangun): {hilang:?}"
+        dipakai.is_empty(),
+        "hook memakai macro FileFunc {dipakai:?}; macro itu tidak tersedia di lingkup hook, pakai instruksi NSIS biasa"
     );
 }
 
@@ -97,9 +65,12 @@ fn penjaga_installdir_menolak_titik_titik_dan_menormalkan_jalur() {
     let titik = isi
         .find("larasan_cari_titik_titik:")
         .expect("penolakan \"..\" harus ada di penjaga uninstaller");
+    // Penormalan jalur sekarang dikerjakan dengan instruksi NSIS biasa; label
+    // ini penandanya, dan urutannya tetap harus sesudah penolakan ".." dan
+    // sebelum pemeriksaan izin.
     let normal = isi
-        .find("${GetFullPathName} $INSTDIR $R4")
-        .expect("jalur harus dinormalkan dengan GetFullPathName");
+        .find("larasan_rapikan_akhiran:")
+        .expect("jalur harus dirapikan sebelum pemeriksaan izin");
     let izin = isi
         .find("StrLen $R2 \"$LOCALAPPDATA\\\"")
         .expect("pemeriksaan izin $LOCALAPPDATA harus ada");
