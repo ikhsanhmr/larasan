@@ -30,8 +30,19 @@
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
-    RMDir /r "$INSTDIR\bin"
-    RMDir /r "$INSTDIR\etc"
-    RMDir "$INSTDIR"
+    ; Penjaga: tidak pernah menghapus folder yang bisa menunjuk data pengguna.
+    ; Kalau $INSTDIR kosong atau sama dengan salah satu folder pengguna, tidak
+    ; ada satu berkas pun yang dihapus, dan sebabnya dicatat di log pencopotan.
+    ${If} $INSTDIR == ""
+    ${OrIf} $INSTDIR == "$APPDATA"
+    ${OrIf} $INSTDIR == "$PROFILE"
+    ${OrIf} $INSTDIR == "$PROFILE\Documents"
+    ${OrIf} $INSTDIR == "$LOCALAPPDATA"
+      DetailPrint "Larasan: $INSTDIR is not a Larasan install folder, so no files were removed."
+    ${Else}
+      RMDir /r "$INSTDIR\bin"
+      RMDir /r "$INSTDIR\etc"
+      RMDir "$INSTDIR"
+    ${EndIf}
   ${EndIf}
 !macroend

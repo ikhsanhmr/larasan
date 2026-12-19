@@ -84,3 +84,44 @@ fn copot_membersihkan_kunci_registry_dan_berkas_program() {
         "hook tidak boleh menghapus folder data pengguna"
     );
 }
+
+/// Berkas hook tidak boleh menghapus apa pun di folder pengguna, dan template
+/// hanya boleh menghapus folder appdata di dalam blok kotak "Delete app data".
+#[test]
+fn copot_tidak_menyentuh_folder_pengguna() {
+    let hooks = baca("src-tauri/installer-hooks.nsh");
+    for baris in hooks.lines() {
+        let baris = baris.trim();
+        if !(baris.starts_with("RMDir")
+            || baris.starts_with("RmDir")
+            || baris.starts_with("Delete "))
+        {
+            continue;
+        }
+        assert!(
+            !baris.contains("$APPDATA") && !baris.contains("$PROFILE"),
+            "hook tidak boleh menghapus di folder pengguna: {baris}"
+        );
+    }
+    assert!(
+        hooks.contains("$INSTDIR == \"$APPDATA\"") && hooks.contains("$INSTDIR == \"$PROFILE\""),
+        "hook harus menolak menghapus kalau folder pemasangan menunjuk folder pengguna"
+    );
+
+    let template = baca("src-tauri/nsis/installer.nsi");
+    let posisi_centang = template
+        .find("${If} $DeleteAppDataCheckboxState = 1")
+        .expect("template harus memuat blok kotak Delete app data");
+    for pola in [
+        "RmDir /r \"$APPDATA\\${BUNDLEID}\"",
+        "RmDir /r \"$LOCALAPPDATA\\${BUNDLEID}\"",
+    ] {
+        let posisi = template
+            .find(pola)
+            .unwrap_or_else(|| panic!("template harus memuat {pola}"));
+        assert!(
+            posisi > posisi_centang,
+            "{pola} harus berada di dalam blok Delete app data, bukan di luar"
+        );
+    }
+}
