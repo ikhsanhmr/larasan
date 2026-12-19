@@ -444,11 +444,24 @@ impl ServiceManager {
         // server.js`), jadi nama saja dicari di PATH. Program lain sudah
         // berupa path dan dipakai apa adanya.
         let program = if nama_saja(&spec.program) {
-            match cari_program(&spec.program) {
+            // PATH milik spec didahulukan: di situlah folder bin komponen
+            // Larasan (node, python, php) berada, jadi `web: node server.js`
+            // bekerja tanpa Node dipasang global di mesin pengguna.
+            let path_spec = spec
+                .env
+                .iter()
+                .find(|(kunci, _)| kunci.eq_ignore_ascii_case("PATH"))
+                .map(|(_, nilai)| std::ffi::OsStr::new(nilai.as_str()));
+            let pathext = std::env::var_os("PATHEXT");
+            let ketemu = match path_spec {
+                Some(path) => cari_di_path(&spec.program, Some(path), pathext.as_deref()),
+                None => cari_program(&spec.program),
+            };
+            match ketemu {
                 Some(jalur) => jalur,
                 None => {
                     return Err(Error::process(format!(
-                        "{} was not found in PATH. Write the full path to the program in the Procfile, for example: web: C:\\laragon\\bin\\nodejs\\node.exe server.js",
+                        "{} was not found in PATH, and no component installed in Larasan provides it. Write the full path to the program in the Procfile, for example: web: C:\\laragon\\bin\\node\\22.11.0\\node.exe server.js",
                         spec.program.display()
                     )))
                 }
@@ -1018,6 +1031,60 @@ mod tests {
             .expect("start dengan nama saja");
         assert!(status.running, "detail: {}", status.detail);
         manager.stop_all();
+    }
+
+    /// Perintah Procfile lazim menyebut program dengan nama saja
+    /// (`web: node server.js`). Folder bin komponen Larasan ada di PATH milik
+    /// spec, jadi program itu ditemukan tanpa Node dipasang global di mesin.
+    #[cfg(unix)]
+    #[test]
+    fn program_nama_saja_ditemukan_lewat_path_komponen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let bin = layout.component_version_dir("node", "22.11.0");
+        std::fs::create_dir_all(&bin).expect("folder komponen");
+        // Nama yang tidak ada di PATH mesin uji, supaya yang diuji benar-benar
+        // PATH milik spec dan bukan PATH mesin.
+        let node = bin.join("larasan-uji-node");
+        std::fs::write(&node, "#!/bin/sh\nexit 0\n").expect("tulis biner");
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let mut manager = ServiceManager::new(layout.clone());
+        let spec = ServiceSpec::new(
+            "situs:web",
+            "web (situs)",
+            "larasan-uji-node",
+            layout.root(),
+        )
+        .env("PATH", bin.to_string_lossy().to_string());
+        manager.register(spec);
+        manager
+            .start("situs:web")
+            .expect("node dari folder komponen harus ditemukan lewat PATH spec");
+        let status = manager
+            .statuses()
+            .into_iter()
+            .find(|item| item.id == "situs:web")
+            .expect("status");
+        assert!(status.running, "proses harus menyala: {status:?}");
+        manager.stop("situs:web").expect("stop");
+
+        // Tanpa PATH komponen, program yang sama tidak ditemukan: inilah yang
+        // terjadi pada pengguna yang memasang Node lewat Larasan.
+        let mut tanpa = ServiceManager::new(layout.clone());
+        tanpa.register(ServiceSpec::new(
+            "situs:tanpa",
+            "tanpa path",
+            "larasan-uji-node",
+            layout.root(),
+        ));
+        let pesan = tanpa
+            .start("situs:tanpa")
+            .expect_err("tanpa PATH komponen harus ditolak")
+            .to_string();
+        assert!(pesan.contains("was not found in PATH"), "{pesan}");
     }
 
     #[test]

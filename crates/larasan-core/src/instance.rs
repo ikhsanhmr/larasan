@@ -493,69 +493,18 @@ fn exe_kita() -> String {
 /// instance kedua pada folder data yang sama; sebaliknya PID yang sudah dipakai
 /// ulang proses lain tidak boleh memblokir aplikasi selamanya.
 pub(crate) fn pemegang_sah(pid: u32, exe_tercatat: Option<&Path>) -> bool {
-    if !crate::platform::pid_alive(pid) {
-        return false;
-    }
-    let nama = crate::platform::process_name(pid);
-    let exe = crate::platform::process_exe(pid);
-    pemegang_kunci_dari(nama.as_deref(), exe.as_deref(), exe_tercatat)
-}
-
-/// Keputusan pemegang kunci, tanpa membaca apa pun dari sistem, supaya bisa
-/// diuji tanpa proses sungguhan.
-///
-/// B-27: kunci ini melindungi FOLDER DATA, bukan satu program. Dua salinan
-/// Larasan dari folder berbeda tetap berbahaya kalau memakai folder data yang
-/// sama, jadi proses yang hidup dan namanya MENGANDUNG "larasan" dianggap
-/// memegang kunci walau jalur exe-nya berbeda. "Mengandung", bukan "dimulai
-/// dengan", karena exe yang diganti nama (mylarasan.exe) tetap Larasan.
-pub(crate) fn pemegang_kunci_dari(
-    nama: Option<&str>,
-    exe_sekarang: Option<&Path>,
-    tercatat: Option<&Path>,
-) -> bool {
-    if nama_proses_larasan(nama) {
-        return true;
-    }
-    putuskan_pemegang(nama, exe_sekarang, tercatat)
-}
-
-/// Apakah nama proses ini Larasan. Dipakai bersama oleh aturan kunci instance
-/// dan aturan pembersihan proses sisa, supaya keduanya tidak berbeda diam-diam.
-pub(crate) fn nama_proses_larasan(nama: Option<&str>) -> bool {
-    match nama {
-        Some(nama) => nama.to_ascii_lowercase().contains("larasan"),
-        None => false,
-    }
-}
-
-/// Keputusan "kunci masih dipegang" tanpa membaca apa pun dari sistem, supaya
-/// bisa diuji.
-///
-/// Jalur exe pemegang kunci bisa tidak terbaca karena hak akses (proses lain
-/// berjalan sebagai Administrator). Dulu keadaan itu langsung dianggap
-/// "dipegang", dan akibatnya Larasan bisa menampilkan "already running" padahal
-/// tidak ada Larasan lain, tanpa jalan keluar bagi pemilik selain mengakhiri
-/// proses. Sekarang: kalau nama prosesnya terbaca dan bukan Larasan, kunci
-/// dianggap sisa; kalau nama pun tidak terbaca, kunci dianggap sisa supaya
-/// pemilik tidak terkurung. Yang tetap dipegang hanya proses yang jelas-jelas
-/// Larasan.
-pub(crate) fn putuskan_pemegang(
-    nama: Option<&str>,
-    exe_sekarang: Option<&Path>,
-    tercatat: Option<&Path>,
-) -> bool {
-    if let Some(sekarang) = exe_sekarang {
-        if let Some(tercatat) = tercatat.filter(|path| !path.as_os_str().is_empty()) {
-            return sama_exe(sekarang, tercatat);
-        }
-    }
-    match nama {
-        Some(nama) => nama_proses_larasan(Some(nama)),
-        // Tidak ada yang bisa dipastikan: pilih perilaku yang tidak mengunci
-        // pemilik di luar aplikasinya sendiri.
-        None => false,
-    }
+    // Pengambilalihan kunci hanya boleh kalau pemegangnya benar-benar MATI.
+    //
+    // Dulu jalur exe dipakai sebagai bukti tambahan: proses hidup dengan jalur
+    // berbeda dianggap bukan pemegang, lalu kuncinya diambil alih. Itu keliru.
+    // PID bisa dipakai ulang, jalur exe bisa tidak terbaca karena hak akses,
+    // dan proses lain yang memegang berkas kunci tetap berarti berkasnya sedang
+    // dipakai. Yang dilindungi kunci ini adalah FOLDER DATA, jadi selama
+    // pemegangnya hidup kunci tetap dipegang, siapa pun nama dan jalurnya.
+    // Kalau pemegangnya memang bukan Larasan, pengguna tetap punya jalan
+    // keluar: hapus berkas kunci dari layar konflik.
+    let _ = exe_tercatat;
+    crate::platform::pid_alive(pid)
 }
 
 /// Perbandingan jalur exe. Windows tidak membedakan huruf besar-kecil dan
@@ -786,14 +735,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Butir 8: proses LAIN yang masih hidup tetap menahan kunci, dan kunci
+    /// baru boleh diambil alih setelah pemegangnya benar-benar mati.
+    ///
+    /// Pemegangnya proses anak yang dijalankan tes ini sendiri, jadi "hidup"
+    /// dan "mati" dibuktikan tes itu, bukan diasumsikan dari keadaan mesin.
     #[test]
-    fn pid_proses_lain_tidak_memblokir_kunci() {
-        // PID 1 hampir selalu ada di Linux dengan nama "systemd"/"init", jadi
-        // bukan Larasan dan kuncinya harus dianggap sisa.
+    fn pid_proses_lain_yang_hidup_tetap_menahan_kunci() {
         let dir = temp_dir("pidlain");
         let path = dir.join("larasan.lock");
-        std::fs::write(&path, "1\n").expect("tulis kunci");
-        let _lock = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
+        let mut anak = anak_yang_hidup();
+        let pid_anak = anak.id();
+        assert!(
+            crate::platform::pid_alive(pid_anak),
+            "proses anak harus hidup sebelum kunci diuji"
+        );
+        tulis_kunci(&path, pid_anak, None);
+
+        match InstanceLock::acquire(&path) {
+            Err(LockError::AlreadyRunning(pid)) => assert_eq!(pid, pid_anak),
+            other => panic!("kunci harus ditahan pemegang yang hidup, bukan {other:?}"),
+        }
+
+        // Pemegangnya dimatikan: sekarang kunci boleh diambil alih.
+        let _ = anak.kill();
+        let _ = anak.wait();
+        let kunci = InstanceLock::acquire(&path)
+            .expect("kunci harus bisa diambil sesudah pemegangnya mati");
+        assert_eq!(kunci.pid(), std::process::id());
+        drop(kunci);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -828,6 +798,35 @@ mod tests {
         let pid = child.id();
         let _ = child.wait();
         pid
+    }
+
+    /// Proses anak yang benar-benar HIDUP sampai tes mematikannya.
+    ///
+    /// Uji pemegang kunci tidak boleh bergantung pada proses milik mesin (PID 1
+    /// hidup di Linux, tetapi di Windows PID 1 tidak ada), karena keadaan itu
+    /// berbeda antar sistem dan antar runner. Anak ini dijalankan tes sendiri,
+    /// jadi kesimpulan "hidup" bisa dibuktikan tes itu juga.
+    fn anak_yang_hidup() -> std::process::Child {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new("cmd");
+            // ping dipakai sebagai penunggu: ada di semua Windows, tidak butuh
+            // konsol, dan tidak menyentuh berkas apa pun.
+            command.args(["/C", "ping -n 60 127.0.0.1 > NUL"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "sleep 60"]);
+            command
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("jalankan proses anak yang hidup")
     }
 
     fn tulis_kunci(path: &Path, pid: u32, exe: Option<&Path>) {
@@ -892,76 +891,28 @@ mod tests {
         );
     }
 
+    /// Butir 8: kunci hanya boleh diambil alih kalau pemegangnya benar-benar
+    /// mati. Proses yang masih hidup tetap dianggap memegang kunci, walau nama
+    /// dan jalur exe-nya berbeda dari yang tercatat.
     #[test]
-    fn d1_jalur_exe_berbeda_ditolak_walau_pid_sama() {
-        // Uji murni, tanpa bergantung pada proses uji itu sendiri: nama biner
-        // crate uji juga mengandung "larasan", jadi memakai pid proses sendiri
-        // membuat uji lulus karena alasan yang salah.
+    fn kunci_hanya_diambil_alih_kalau_pemegangnya_mati() {
         let tercatat = Path::new("C:\\Larasan\\Larasan.exe");
-        // Nama bukan Larasan dan jalur exe berbeda: bukan pemegang kunci.
-        assert!(!pemegang_kunci_dari(
-            Some("explorer.exe"),
-            Some(Path::new("C:\\Windows\\explorer.exe")),
-            Some(tercatat)
-        ));
-        // Jalur exe sama: pemegang, walaupun nama prosesnya sudah diganti.
-        assert!(pemegang_kunci_dari(
-            Some("mylarasan.exe"),
-            Some(Path::new("C:/Larasan/Larasan.exe")),
-            Some(tercatat)
-        ));
-    }
-
-    #[test]
-    fn b27_salinan_larasan_dari_folder_lain_tetap_memegang_kunci() {
-        // Nama proses Larasan tetapi jalur exe berbeda: kunci tetap dipegang,
-        // karena yang dilindungi adalah folder data.
-        assert!(pemegang_kunci_dari(
-            Some("larasan.exe"),
-            Some(Path::new("D:\\lain\\larasan.exe")),
-            Some(Path::new("C:\\Larasan\\Larasan.exe"))
-        ));
-        // Exe yang diganti nama tetap Larasan: "mengandung", bukan "dimulai
-        // dengan". Inilah kasus yang dulu gagal (penguji: proses mylarasan).
-        assert!(pemegang_kunci_dari(
-            Some("mylarasan.exe"),
-            Some(Path::new("D:\\lain\\mylarasan.exe")),
-            Some(Path::new("C:\\Larasan\\Larasan.exe"))
-        ));
-        // Proses lain yang bukan Larasan: bukan pemegang.
-        assert!(!pemegang_kunci_dari(
-            Some("explorer.exe"),
-            Some(Path::new("C:\\Windows\\explorer.exe")),
-            Some(Path::new("C:\\Larasan\\Larasan.exe"))
-        ));
-    }
-
-    #[test]
-    fn kunci_dipegang_proses_yang_exe_nya_tidak_terbaca_tidak_mengunci_pemilik() {
-        let tercatat = Path::new("C:\\Larasan\\Larasan.exe");
-        // Nama proses terbaca dan bukan Larasan: kunci dianggap sisa.
-        assert!(!putuskan_pemegang(
-            Some("explorer.exe"),
-            None,
-            Some(tercatat)
-        ));
-        // Nama pun tidak terbaca (hak akses): jangan kunci pemilik di luar
-        // aplikasinya sendiri.
-        assert!(!putuskan_pemegang(None, None, Some(tercatat)));
-        // Proses Larasan yang jelas: tetap dipegang.
-        assert!(putuskan_pemegang(Some("larasan.exe"), None, Some(tercatat)));
-        // Jalur exe terbaca dan sama: dipegang.
-        assert!(putuskan_pemegang(
-            Some("larasan.exe"),
-            Some(Path::new("C:/Larasan/Larasan.exe")),
-            Some(tercatat)
-        ));
-        // Jalur exe terbaca dan berbeda: bukan pemegang.
-        assert!(!putuskan_pemegang(
-            Some("larasan.exe"),
-            Some(Path::new("D:\\lain\\larasan.exe")),
-            Some(tercatat)
-        ));
+        // Hidup, nama Larasan, jalur berbeda: tetap pemegang.
+        assert!(
+            pemegang_sah(std::process::id(), Some(tercatat)),
+            "proses hidup memegang kunci, walau jalur tercatat berbeda"
+        );
+        // Hidup, jalur exe tidak terbaca: tetap pemegang.
+        assert!(
+            pemegang_sah(std::process::id(), None),
+            "jalur yang tidak terbaca bukan bukti kunci bebas"
+        );
+        // Mati: bukan pemegang, jadi kunci boleh diambil alih. PID yang tidak
+        // mungkin hidup dipakai supaya uji tidak bergantung pada proses lain.
+        assert!(
+            !pemegang_sah(u32::MAX - 1, Some(tercatat)),
+            "pemegang yang mati tidak boleh menahan kunci"
+        );
     }
 
     /// K-02: hanya pemegang sah yang hidup yang boleh disebut "Larasan sudah

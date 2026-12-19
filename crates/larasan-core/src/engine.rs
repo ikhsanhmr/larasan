@@ -564,6 +564,27 @@ impl Larasan {
         }
     }
 
+    /// PATH untuk proses yang dijalankan Larasan: folder bin komponen aktif di
+    /// depan, PATH mesin di belakang.
+    ///
+    /// Dihitung setiap kali dipakai, bukan disimpan saat aplikasi dibuka, jadi
+    /// komponen yang dipasang belakangan langsung ikut, dan komponen yang
+    /// dicopot tidak meninggalkan folder yang sudah tidak ada. PATH sistem
+    /// pengguna tidak diubah sama sekali: hanya proses anak Larasan yang
+    /// menerimanya.
+    pub fn path_proses(&self) -> Option<std::ffi::OsString> {
+        let mut daftar: Vec<(String, String)> = Vec::new();
+        for id in ["php", "node", "python", "composer"] {
+            let komponen = self.state.component(id);
+            if let Some(versi) =
+                version::resolve_active(&komponen.versions, komponen.active.as_deref())
+            {
+                daftar.push((id.to_string(), versi.to_string()));
+            }
+        }
+        crate::komponen_path::path_dengan_komponen(&self.layout, &daftar)
+    }
+
     fn active_dir(&self, id: &str) -> Option<PathBuf> {
         let component = self.state.component(id);
         let active = version::resolve_active(&component.versions, component.active.as_deref())?;
@@ -1192,6 +1213,13 @@ impl Larasan {
                 for arg in args {
                     spec = spec.arg(arg);
                 }
+                // Perintah Procfile lazim menyebut programnya dengan nama saja
+                // (`web: node server.js`). Folder bin komponen Larasan masuk
+                // PATH proses itu, supaya Node dan Python yang dipasang lewat
+                // Components bisa dipakai tanpa dipasang global di mesin.
+                if let Some(path) = self.path_proses() {
+                    spec = spec.env("PATH", path.to_string_lossy().to_string());
+                }
                 specs.push(spec);
             }
         }
@@ -1208,6 +1236,9 @@ impl Larasan {
         // httpd berhenti sebelum membuka port dengan pesan yang tidak menyebut
         // penyebabnya. Lebih baik gagal di sini dengan alasan yang jelas.
         if id == "apache" || id == "nginx" {
+            // B-19: vhost TLS yang sertifikatnya hilang membuat web server
+            // gagal menyala. Diperbaiki sebelum start, bukan dibiarkan.
+            self.periksa_tls_situs();
             self.prepare_component_config(id)?;
         }
         // B-23: datadir MariaDB harus diinisialisasi lebih dulu. Tanpa ini
@@ -1510,8 +1541,46 @@ impl Larasan {
         Ok(())
     }
 
+    /// B-19: mematikan TLS situs yang sertifikatnya sudah tidak ada.
+    ///
+    /// Menghapus sertifikat di Windows tidak menyentuh vhost yang sudah
+    /// ditulis, jadi vhost itu tetap memuat SSLEngine on dan menunjuk berkas
+    /// yang hilang. Apache dan Nginx lalu gagal menyala, dan satu-satunya jalan
+    /// keluar adalah Sync sites yang tidak disebut di mana pun. Sekarang
+    /// pemeriksaan ini berjalan sebelum web server dinyalakan: situs seperti
+    /// itu dimatikan TLS-nya, vhost ditulis ulang tanpa TLS, dan pengguna
+    /// mendapat satu kalimat tentang apa yang terjadi.
+    pub fn periksa_tls_situs(&mut self) -> Vec<String> {
+        let mut catatan = Vec::new();
+        let situs: Vec<String> = self
+            .state
+            .sites
+            .iter()
+            .filter(|(_, site)| site.tls)
+            .map(|(nama, _)| nama.clone())
+            .collect();
+        let mut berubah = false;
+        for nama in situs {
+            let (cert, key) = crate::ssl::cert_paths(&self.layout, &nama);
+            if cert.is_file() && key.is_file() {
+                continue;
+            }
+            self.state.set_site_tls(&nama, false);
+            catatan.push(format!(
+                "the certificate for {nama} is no longer in the certificates folder, so its vhost now runs without HTTPS. Run SSL on that site to make a new certificate."
+            ));
+            berubah = true;
+        }
+        if berubah {
+            let _ = self.save();
+            let _ = self.sync_sites();
+        }
+        catatan
+    }
+
     pub fn start_all(&mut self, fetcher: &dyn crate::download::Fetcher) -> ActionReport {
-        let notes = self.rebuild_specs();
+        let mut notes = self.periksa_tls_situs();
+        notes.extend(self.rebuild_specs());
         let mut report = ActionReport {
             notes,
             ..Default::default()
@@ -2854,7 +2923,15 @@ impl Larasan {
         let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
         let aksi = crate::composer::Aksi::dari_teks(aksi)?;
         let versi = self.versi_php_situs(name);
-        crate::composer::jalankan(&self.layout, name, &root, aksi, versi.as_deref())
+        let path = self.path_proses();
+        crate::composer::jalankan_dengan_path(
+            &self.layout,
+            name,
+            &root,
+            aksi,
+            versi.as_deref(),
+            path.as_deref(),
+        )
     }
 
     /// Versi PHP yang dipakai satu situs: versi situs itu sendiri, atau versi
@@ -4243,6 +4320,9 @@ impl Larasan {
             let args: Vec<&String> = parts.collect();
             self.run_external(program, &args, self.layout.root())?;
         }
+        // Kunci privat hasil mkcert hanya boleh dibaca pemilik. Tanpa ini
+        // mkcert menulisnya dengan izin bawaan sistem.
+        ssl::amankan_berkas(&plan)?;
         self.state.set_site_tls(name, true);
         self.save()?;
         self.sync_sites()?;
@@ -4307,11 +4387,38 @@ impl Larasan {
         self.manager.statuses()
     }
 
+    /// B-23: satu kalimat tentang blok hosts Larasan yang penutupnya hilang.
+    ///
+    /// Berkasnya tidak disentuh di sini: pembersihan hanya terjadi lewat
+    /// tindakan eksplisit pengguna (Sync sites), dan itulah yang disebut di
+    /// kalimat ini.
+    fn catatan_hosts_tanpa_penutup(&self) -> Vec<String> {
+        let path = &self.hosts_path;
+        let isi = match std::fs::read_to_string(path) {
+            Ok(isi) => isi,
+            Err(_) => return Vec::new(),
+        };
+        let identitas = crate::hosts::identitas(&self.layout.data());
+        let sisa = crate::hosts::sisa_tanpa_penutup(&isi, &identitas);
+        if sisa.is_empty() {
+            return Vec::new();
+        }
+        let daftar = sisa.join(", ");
+        vec![format!(
+            "the hosts file has {} line(s) left from an earlier Larasan block that has no closing marker: {daftar}. Larasan left the file untouched. Press Sync sites to rewrite the block.",
+            sisa.len()
+        )]
+    }
+
     pub fn snapshot(&mut self) -> Snapshot {
         let mut notes = self.rebuild_specs();
         // Catatan saat memuat berkas ikut tampil di banner: cadangan yang
         // dipakai karena state.json rusak, atau TLD yang dijatuhkan ke "test".
         notes.extend(self.state.load_notes.iter().cloned());
+        // B-23: blok Larasan lama yang penutupnya tidak ada dibiarkan apa
+        // adanya, tetapi pengguna diberi tahu baris mana yang tertinggal dan
+        // tindakan mana yang memperbaikinya.
+        notes.extend(self.catatan_hosts_tanpa_penutup());
         let sites = self.sites().unwrap_or_default();
         Snapshot {
             root: self.layout.root().to_path_buf(),
@@ -7534,6 +7641,203 @@ mod tests {
         std::fs::create_dir_all(&toko).expect("mkdir");
         std::fs::write(toko.join("index.php"), "<?php").expect("index");
         assert!(engine.site_services("toko").expect("daftar").is_empty());
+    }
+
+    /// B-23: blok hosts lama tanpa penutup harus diberitahukan ke pengguna,
+    /// lengkap dengan baris mana yang tertinggal dan tindakan yang
+    /// memperbaikinya. Berkasnya sendiri tidak disentuh di sini.
+    #[test]
+    fn snapshot_memberitahukan_blok_hosts_tanpa_penutup() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let hosts = dir.path().join("hosts");
+        std::fs::write(
+            &hosts,
+            format!(
+                "127.0.0.1 localhost\n{}\n127.0.0.1 sisa.test\n",
+                crate::hosts::BEGIN
+            ),
+        )
+        .expect("tulis hosts");
+        engine.hosts_path = hosts.clone();
+
+        let snap = engine.snapshot();
+        let catatan = snap.notes.join(" | ");
+        assert!(
+            catatan.contains("no closing marker"),
+            "pengguna harus diberi tahu: {catatan}"
+        );
+        assert!(
+            catatan.contains("127.0.0.1 sisa.test"),
+            "catatan harus menyebut baris yang tertinggal: {catatan}"
+        );
+        assert!(
+            catatan.contains("Sync sites"),
+            "catatan harus menyebut tindakan yang memperbaikinya: {catatan}"
+        );
+        // Berkasnya tidak diubah oleh snapshot.
+        let sesudah = std::fs::read_to_string(&hosts).expect("baca hosts");
+        assert!(
+            sesudah.contains("127.0.0.1 sisa.test"),
+            "snapshot tidak boleh membersihkan sendiri: {sesudah}"
+        );
+    }
+
+    /// B-19: sertifikat yang dihapus tidak boleh meninggalkan vhost TLS yang
+    /// menunjuk berkas hilang. Start All harus memperbaikinya dan memberi tahu
+    /// pengguna, bukan membiarkan web server gagal menyala tanpa sebab.
+    #[test]
+    fn start_all_mematikan_tls_situs_yang_sertifikatnya_hilang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("toko");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        engine.state.set_site_tls("toko", true);
+
+        // Vhost TLS yang ditinggalkan versi sebelumnya: berkasnya memuat
+        // SSLEngine on dan menunjuk sertifikat yang sudah tidak ada.
+        let (cert, key) = crate::ssl::cert_paths(engine.layout(), "toko");
+        let vhost = engine.layout().vhost_dir().join("apache-toko.conf");
+        std::fs::create_dir_all(vhost.parent().expect("folder vhost")).expect("folder vhost");
+        std::fs::write(
+            &vhost,
+            "Listen 443\n<VirtualHost *:443>\n    SSLEngine on\n</VirtualHost>\n",
+        )
+        .expect("tulis vhost lama");
+
+        // Sertifikatnya tidak ada sama sekali, seperti sesudah dihapus pengguna.
+        assert!(
+            !cert.exists() && !key.exists(),
+            "sertifikat harus tidak ada"
+        );
+
+        // Start All adalah jalur yang dipakai pengguna.
+        let report = engine.start_all(&crate::download::CurlFetcher::system());
+        let catatan = report.notes.join(" | ");
+        assert!(
+            catatan.contains("the certificate for toko is no longer"),
+            "pengguna harus diberi tahu: {catatan}"
+        );
+        assert!(
+            catatan.contains("without HTTPS"),
+            "catatan harus menyebut akibatnya: {catatan}"
+        );
+        assert!(
+            !engine.state.sites.get("toko").expect("situs").tls,
+            "TLS situs harus dimatikan"
+        );
+        let isi = std::fs::read_to_string(&vhost).expect("vhost");
+        assert!(
+            !isi.contains("SSLEngine on"),
+            "vhost harus ditulis ulang tanpa TLS: {isi}"
+        );
+    }
+
+    /// Layanan dari Procfile membawa PATH komponen Larasan, supaya `node` dan
+    /// `python` yang dipasang lewat Components bisa dipakai di Procfile.
+    /// make_cert harus mengecilkan izin kunci privat hasil mkcert. Tanpa itu
+    /// kunci ditulis dengan izin bawaan sistem (644) dan pengguna lain bisa
+    /// membacanya.
+    #[cfg(unix)]
+    #[test]
+    fn make_cert_mengecilkan_izin_kunci_privat() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // mkcert tiruan: menulis sertifikat dan kunci dengan izin 644, seperti
+        // mkcert sungguhan, lalu keluar tanpa galat.
+        let mkcert_dir = engine.layout().component_version_dir("mkcert", "v1.4.4");
+        std::fs::create_dir_all(&mkcert_dir).expect("folder mkcert");
+        // mkcert dicari dengan pola nama "mkcert*.exe", jadi biner tiruan
+        // memakai nama yang sama seperti di Windows.
+        let skrip = mkcert_dir.join("mkcert-v1.4.4-windows-amd64.exe");
+        std::fs::write(
+            &skrip,
+            "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -cert-file=*) cert=\"${a#-cert-file=}\" ;;\n    -key-file=*) key=\"${a#-key-file=}\" ;;\n  esac\ndone\n[ -n \"$cert\" ] && printf CERT > \"$cert\" && chmod 644 \"$cert\"\n[ -n \"$key\" ] && printf KEY > \"$key\" && chmod 644 \"$key\"\nexit 0\n",
+        )
+        .expect("tulis mkcert tiruan");
+        std::fs::set_permissions(&skrip, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        engine.state.set_active("mkcert", "v1.4.4");
+
+        let root = engine.layout().www().join("toko");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+
+        // sync_sites sesudahnya bisa gagal tanpa web server; yang diuji di sini
+        // izin berkasnya, jadi hasilnya tidak dipaksakan berhasil.
+        engine.make_cert("toko").expect("make_cert");
+
+        let (cert, key) = crate::ssl::cert_paths(engine.layout(), "toko");
+        assert!(
+            key.exists(),
+            "mkcert tiruan harus menulis kunci: {}",
+            key.display()
+        );
+        let mode_kunci = std::fs::metadata(&key)
+            .expect("metadata kunci")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode_kunci, 0o600,
+            "kunci privat harus 600 sesudah make_cert, bukan {mode_kunci:o}"
+        );
+        let mode_sert = std::fs::metadata(&cert)
+            .expect("metadata sertifikat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode_sert, 0o600,
+            "sertifikat harus 600, bukan {mode_sert:o}"
+        );
+    }
+
+    #[test]
+    fn layanan_procfile_membawa_path_komponen() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        std::fs::write(root.join("Procfile"), "web: node server.js\n").expect("procfile");
+
+        // Node terpasang di folder komponen Larasan.
+        let bin = engine.layout().component_version_dir("node", "22.11.0");
+        std::fs::create_dir_all(&bin).expect("folder komponen");
+        std::fs::write(bin.join("node.exe"), "").expect("tulis biner");
+        engine.state.set_active("node", "22.11.0");
+
+        let spec = engine
+            .custom_services()
+            .into_iter()
+            .find(|spec| spec.id == "blog:web")
+            .expect("spec procfile");
+        let path = spec
+            .env
+            .iter()
+            .find(|(kunci, _)| kunci.eq_ignore_ascii_case("PATH"))
+            .map(|(_, nilai)| nilai.clone())
+            .expect("spec harus membawa PATH");
+        assert!(
+            path.split(if cfg!(windows) { ';' } else { ':' })
+                .any(|bagian| bagian.ends_with("22.11.0")),
+            "PATH harus memuat folder komponen: {path}"
+        );
+
+        // Sesudah komponennya dicopot, folder itu tidak lagi masuk PATH.
+        std::fs::remove_dir_all(&bin).expect("copot");
+        let spec = engine
+            .custom_services()
+            .into_iter()
+            .find(|spec| spec.id == "blog:web")
+            .expect("spec procfile");
+        assert!(
+            spec.env.is_empty(),
+            "tanpa komponen terpasang tidak ada PATH tambahan: {:?}",
+            spec.env
+        );
     }
 
     #[test]

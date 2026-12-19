@@ -1143,6 +1143,25 @@ function openLog(serviceId?: string): void {
     pre.textContent = "Reading the log...";
     body.appendChild(pre);
 
+    // C1: baris yang dipotong backend ditandai di sini, supaya pengguna
+    // melihat lognya memang dipotong dan bukan berhenti di tengah. Baris yang
+    // tidak terpotong ditampilkan apa adanya.
+    const tampilBaris = (lines: string[]): void => {
+      pre.innerHTML = "";
+      if (lines.length === 0) {
+        pre.textContent = "The log is still empty.";
+        return;
+      }
+      lines.forEach((line, index) => {
+        const node = document.createElement("span");
+        const terpotong =
+          line.includes("[line cut:") || line.includes("earlier part of this line not shown");
+        node.className = terpotong ? "log-line log-cut" : "log-line";
+        node.textContent = index === lines.length - 1 ? line : `${line}\n`;
+        pre.appendChild(node);
+      });
+    };
+
     let loading = false;
     const load = async (): Promise<void> => {
       if (loading) {
@@ -1151,7 +1170,7 @@ function openLog(serviceId?: string): void {
       loading = true;
       try {
         const lines = await invoke<string[]>("tail_log", { service: select.value, lines: 200 });
-        pre.textContent = lines.length ? lines.join("\n") : "The log is still empty.";
+        tampilBaris(lines);
         error.classList.add("hidden");
         error.textContent = "";
       } catch (failure) {

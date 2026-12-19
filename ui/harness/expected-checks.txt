@@ -274,3 +274,5 @@ jendela: tepi pengubah ukuran tidak menutupi tombol minimize dan Close
 layar galat: kalimat karantina bertahan sesudah penyegaran yang gagal lagi
 detail situs: penyegaran menampilkan keadaan baru, bukan hanya cap waktu
 kartu salinan lain berjalan tetap utuh sesudah jendela kembali fokus
+penampil log menandai baris yang dipotong dan membiarkan baris lain apa adanya
+penampil log menolak berkas biner dengan pesan yang menyebut sebabnya

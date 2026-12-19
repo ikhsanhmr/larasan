@@ -18,6 +18,7 @@ pub mod engine;
 pub mod error;
 pub mod hosts;
 pub mod instance;
+pub mod komponen_path;
 pub mod logs;
 pub mod ngrok;
 pub mod paths;

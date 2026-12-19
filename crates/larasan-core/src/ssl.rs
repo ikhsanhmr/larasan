@@ -20,7 +20,7 @@ pub struct CertPlan {
     pub notes: Vec<String>,
 }
 
-fn cert_paths(layout: &Layout, name: &str) -> (PathBuf, PathBuf) {
+pub fn cert_paths(layout: &Layout, name: &str) -> (PathBuf, PathBuf) {
     (
         layout.cert_dir().join(format!("{name}.pem")),
         layout.cert_dir().join(format!("{name}-key.pem")),
@@ -170,6 +170,31 @@ pub fn plan(layout: &Layout, mkcert_exe: &Path, tld: &str, name: &str) -> Result
     })
 }
 
+/// Menjaga berkas hasil mkcert supaya hanya pemilik yang bisa membacanya.
+///
+/// mkcert menulis kunci privat dengan izin bawaan sistem (644 di POSIX), jadi
+/// pengguna lain di mesin yang sama bisa membacanya. Kunci itu setara sandi
+/// untuk semua sertifikat Larasan, jadi izinnya disamakan dengan berkas
+/// rahasia lain: 600 untuk berkas, 700 untuk foldernya.
+pub fn amankan_berkas(plan: &CertPlan) -> Result<()> {
+    let folder = plan
+        .key
+        .parent()
+        .ok_or_else(|| Error::config("certificate file has no folder".to_string()))?;
+    crate::secret::restrict_acl_folder(folder)?;
+    for path in [&plan.key, &plan.cert] {
+        if path.exists() {
+            crate::secret::restrict_acl(path).map_err(|err| {
+                Error::process(format!(
+                    "the certificate file {} could not be restricted to this user: {err}",
+                    path.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +340,47 @@ mod temuan_review {
             "CERTIFICATE"
         ));
         assert!(pasangan_cocok("bukan pem", "bukan pem").is_none());
+    }
+
+    /// Kunci privat hasil mkcert tidak boleh terbaca pengguna lain: berkas 600,
+    /// folder 700.
+    #[cfg(unix)]
+    #[test]
+    fn amankan_berkas_mengecilkan_izin_kunci_dan_sertifikat() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("certs");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let key = folder.join("toko.key.pem");
+        let cert = folder.join("toko.crt.pem");
+        std::fs::write(&key, "KEY").expect("kunci");
+        std::fs::write(&cert, "CERT").expect("sertifikat");
+        for path in [&key, &cert] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let plan = CertPlan {
+            cert: cert.clone(),
+            key: key.clone(),
+            commands: Vec::new(),
+            notes: Vec::new(),
+        };
+        amankan_berkas(&plan).expect("amankan");
+
+        for path in [&key, &cert] {
+            let mode = std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{} harus 600, bukan {mode:o}", path.display());
+        }
+        let mode_folder = std::fs::metadata(&folder)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode_folder, 0o700, "folder sertifikat harus 700");
     }
 }

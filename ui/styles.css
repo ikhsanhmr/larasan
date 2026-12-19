@@ -1287,6 +1287,11 @@ select:focus-visible,
 .resize-edge.se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: nwse-resize; }
 .resize-edge.sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
 
+/* C1: baris log yang dipotong backend ditandai, bukan dipotong diam-diam.
+   Warnanya dari variabel tema, seperti aturan lain di berkas ini. */
+.log-line { display: inline; }
+.log-cut { color: var(--warn-fg); font-style: italic; }
+
 /* Ikon aplikasi di layar sambutan: berkas yang sama dengan ikon jendela,
    ukurannya mengikuti penanda merek di tombol Menu. */
 .first-logo {
