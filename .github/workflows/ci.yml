@@ -212,14 +212,22 @@ jobs:
       - name: Siapkan C:\tmp dari fixtures
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path C:\tmp | Out-Null
-          foreach ($k in @("b19", "b25", "b29")) {
-            if (Test-Path "C:\tmp\$k") { Remove-Item -Recurse -Force "C:\tmp\$k" }
-            Copy-Item -Recurse -Force ".gerbang/fixtures/$k" "C:\tmp\$k"
+          # Uji gerbang menulis path literal "/tmp/..." yang di Windows berarti
+          # "<drive saat ini>:\tmp\...". Cargo menjalankan biner uji dengan
+          # direktori kerja di folder paket, bukan di folder kerja yang kita
+          # set, jadi drive-nya adalah drive pohon kerja (D: di runner). Karena
+          # itu fixtures disalin ke KEDUA tempat: C:\tmp (untuk pemanggilan
+          # manual) dan <drive pohon kerja>:\tmp (yang benar-benar dibaca uji).
+          $drive = (Get-Item $env:GITHUB_WORKSPACE).PSDrive.Name
+          foreach ($akar in @("C:\tmp", "$($drive):\tmp")) {
+            New-Item -ItemType Directory -Force -Path $akar | Out-Null
+            foreach ($k in @("b19", "b25", "b29")) {
+              if (Test-Path "$akar\$k") { Remove-Item -Recurse -Force "$akar\$k" }
+              Copy-Item -Recurse -Force ".gerbang/fixtures/$k" "$akar\$k"
+            }
+            $berkas = Get-ChildItem -Recurse $akar -File
+            Write-Host "berkas uji di $akar : $($berkas.Count)"
           }
-          $berkas = Get-ChildItem -Recurse C:\tmp -File
-          Write-Host "berkas uji di C:\tmp: $($berkas.Count)"
-          $berkas | ForEach-Object { Write-Host "$($_.FullName) $($_.Length) byte" }
 
       - name: Jalankan tiap berkas uji gerbang
         shell: pwsh
@@ -255,7 +263,15 @@ jobs:
               $baris += [pscustomobject]@{ target = $nama; hasil = $teks; status = $status }
               if ($gagal) {
                 Write-Host "---- detail $nama ----"
-                ($keluar -split "`n") | Where-Object { $_ -match "^test .* FAILED|panicked at|assertion|left:|right:" } | Select-Object -First 12 | ForEach-Object { Write-Host $_.Trim() }
+                $barisUji = ($keluar -split "`n")
+                for ($i = 0; $i -lt $barisUji.Count; $i++) {
+                  if ($barisUji[$i] -match "panicked at|^test .* FAILED") {
+                    Write-Host $barisUji[$i].Trim()
+                    # Pesan panik ada di baris berikutnya; itu bagian yang
+                    # menjelaskan apa yang dituntut versus apa yang terjadi.
+                    if ($i + 1 -lt $barisUji.Count) { Write-Host ("    " + $barisUji[$i + 1].Trim()) }
+                  }
+                }
               }
             } else {
               $galat = (($keluar -split "`n") | Where-Object { $_ -match "^error" } | Select-Object -First 1)
