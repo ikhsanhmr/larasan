@@ -564,6 +564,27 @@ impl Larasan {
         }
     }
 
+    /// PATH untuk proses yang dijalankan Larasan: folder bin komponen aktif di
+    /// depan, PATH mesin di belakang.
+    ///
+    /// Dihitung setiap kali dipakai, bukan disimpan saat aplikasi dibuka, jadi
+    /// komponen yang dipasang belakangan langsung ikut, dan komponen yang
+    /// dicopot tidak meninggalkan folder yang sudah tidak ada. PATH sistem
+    /// pengguna tidak diubah sama sekali: hanya proses anak Larasan yang
+    /// menerimanya.
+    pub fn path_proses(&self) -> Option<std::ffi::OsString> {
+        let mut daftar: Vec<(String, String)> = Vec::new();
+        for id in ["php", "node", "python", "composer"] {
+            let komponen = self.state.component(id);
+            if let Some(versi) =
+                version::resolve_active(&komponen.versions, komponen.active.as_deref())
+            {
+                daftar.push((id.to_string(), versi.to_string()));
+            }
+        }
+        crate::komponen_path::path_dengan_komponen(&self.layout, &daftar)
+    }
+
     fn active_dir(&self, id: &str) -> Option<PathBuf> {
         let component = self.state.component(id);
         let active = version::resolve_active(&component.versions, component.active.as_deref())?;
@@ -1191,6 +1212,13 @@ impl Larasan {
                 .log_name(site_name.clone());
                 for arg in args {
                     spec = spec.arg(arg);
+                }
+                // Perintah Procfile lazim menyebut programnya dengan nama saja
+                // (`web: node server.js`). Folder bin komponen Larasan masuk
+                // PATH proses itu, supaya Node dan Python yang dipasang lewat
+                // Components bisa dipakai tanpa dipasang global di mesin.
+                if let Some(path) = self.path_proses() {
+                    spec = spec.env("PATH", path.to_string_lossy().to_string());
                 }
                 specs.push(spec);
             }
@@ -2854,7 +2882,15 @@ impl Larasan {
         let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
         let aksi = crate::composer::Aksi::dari_teks(aksi)?;
         let versi = self.versi_php_situs(name);
-        crate::composer::jalankan(&self.layout, name, &root, aksi, versi.as_deref())
+        let path = self.path_proses();
+        crate::composer::jalankan_dengan_path(
+            &self.layout,
+            name,
+            &root,
+            aksi,
+            versi.as_deref(),
+            path.as_deref(),
+        )
     }
 
     /// Versi PHP yang dipakai satu situs: versi situs itu sendiri, atau versi
@@ -7534,6 +7570,54 @@ mod tests {
         std::fs::create_dir_all(&toko).expect("mkdir");
         std::fs::write(toko.join("index.php"), "<?php").expect("index");
         assert!(engine.site_services("toko").expect("daftar").is_empty());
+    }
+
+    /// Layanan dari Procfile membawa PATH komponen Larasan, supaya `node` dan
+    /// `python` yang dipasang lewat Components bisa dipakai di Procfile.
+    #[test]
+    fn layanan_procfile_membawa_path_komponen() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        std::fs::write(root.join("Procfile"), "web: node server.js\n").expect("procfile");
+
+        // Node terpasang di folder komponen Larasan.
+        let bin = engine.layout().component_version_dir("node", "22.11.0");
+        std::fs::create_dir_all(&bin).expect("folder komponen");
+        std::fs::write(bin.join("node.exe"), "").expect("tulis biner");
+        engine.state.set_active("node", "22.11.0");
+
+        let spec = engine
+            .custom_services()
+            .into_iter()
+            .find(|spec| spec.id == "blog:web")
+            .expect("spec procfile");
+        let path = spec
+            .env
+            .iter()
+            .find(|(kunci, _)| kunci.eq_ignore_ascii_case("PATH"))
+            .map(|(_, nilai)| nilai.clone())
+            .expect("spec harus membawa PATH");
+        assert!(
+            path.split(if cfg!(windows) { ';' } else { ':' })
+                .any(|bagian| bagian.ends_with("22.11.0")),
+            "PATH harus memuat folder komponen: {path}"
+        );
+
+        // Sesudah komponennya dicopot, folder itu tidak lagi masuk PATH.
+        std::fs::remove_dir_all(&bin).expect("copot");
+        let spec = engine
+            .custom_services()
+            .into_iter()
+            .find(|spec| spec.id == "blog:web")
+            .expect("spec procfile");
+        assert!(
+            spec.env.is_empty(),
+            "tanpa komponen terpasang tidak ada PATH tambahan: {:?}",
+            spec.env
+        );
     }
 
     #[test]

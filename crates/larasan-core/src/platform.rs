@@ -642,9 +642,11 @@ pub fn validate_terminal_dir(dir: &Path) -> Result<PathBuf> {
 }
 
 /// Membuka terminal di folder tertentu.
-pub fn open_terminal(dir: &Path) -> Result<()> {
+pub fn open_terminal(dir: &Path, path: Option<&std::ffi::OsStr>) -> Result<()> {
     let dir = validate_terminal_dir(dir)?;
     let text = dir.to_string_lossy().to_string();
+    // Di luar Windows hanya folder-nya yang dibuka, jadi PATH tidak dipakai.
+    let _ = path;
     #[cfg(windows)]
     {
         // Path sudah diperiksa di atas, dan tiap bagian perintah dikirim
@@ -653,6 +655,12 @@ pub fn open_terminal(dir: &Path) -> Result<()> {
         let mut cmd = Command::new("cmd");
         cmd.args(["/C", "start", "", "cmd.exe", "/K", "cd", "/d"])
             .arg(&text);
+        // PATH komponen Larasan hanya untuk jendela terminal ini, bukan PATH
+        // sistem pengguna: node, python, php, dan composer bisa langsung
+        // dipanggil di dalamnya.
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
         hide_console(&mut cmd);
         cmd.spawn()
             .map_err(|e| Error::process(format!("could not open a terminal in {text}: {e}")))?;
@@ -908,7 +916,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("tidak-ada");
         assert!(validate_terminal_dir(&missing).is_err());
-        assert!(open_terminal(&missing).is_err());
+        assert!(open_terminal(&missing, None).is_err());
     }
 
     #[test]
@@ -917,7 +925,7 @@ mod tests {
         let file = dir.path().join("berkas.txt");
         std::fs::write(&file, b"x").expect("tulis");
         assert!(validate_terminal_dir(&file).is_err());
-        assert!(open_terminal(&file).is_err());
+        assert!(open_terminal(&file, None).is_err());
     }
 
     #[test]
@@ -936,7 +944,7 @@ mod tests {
                 validate_terminal_dir(&sub).is_err(),
                 "{name:?} harus ditolak"
             );
-            assert!(open_terminal(&sub).is_err(), "{name:?} harus ditolak");
+            assert!(open_terminal(&sub, None).is_err(), "{name:?} harus ditolak");
         }
     }
 

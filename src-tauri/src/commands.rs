@@ -1027,7 +1027,9 @@ pub async fn open_path(kind: String, state: State<'_, AppState>) -> Result<(), S
                 .ok_or_else(|| "Apache is not installed".to_string())?,
             "terminal" => {
                 let root = core.layout().root().to_path_buf();
-                return larasan_core::platform::open_terminal(&root).map_err(error_text);
+                let path = core.path_proses();
+                return larasan_core::platform::open_terminal(&root, path.as_deref())
+                    .map_err(error_text);
             }
             other => return Err(format!("unknown folder: {other}")),
         };

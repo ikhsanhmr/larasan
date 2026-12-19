@@ -143,6 +143,22 @@ pub fn jalankan(
     aksi: Aksi,
     versi_php: Option<&str>,
 ) -> Result<ComposerReport> {
+    jalankan_dengan_path(layout, situs, root, aksi, versi_php, None)
+}
+
+/// Sama dengan `jalankan`, dengan PATH tambahan untuk proses Composer.
+///
+/// Composer memanggil program lain (git, unzip) dan menjalankan skrip
+/// composer.json yang sering memakai `node` atau `npm`. PATH ini yang membuat
+/// komponen Larasan ditemukan tanpa dipasang global di mesin pengguna.
+pub fn jalankan_dengan_path(
+    layout: &Layout,
+    situs: &str,
+    root: &Path,
+    aksi: Aksi,
+    versi_php: Option<&str>,
+    path: Option<&std::ffi::OsStr>,
+) -> Result<ComposerReport> {
     let (program, args) = perintah(layout, root, aksi, versi_php)?;
     let log_path = layout.logs().join(format!("{situs}.log"));
     if let Some(parent) = log_path.parent() {
@@ -180,9 +196,12 @@ pub fn jalankan(
             aksi.nama()
         );
     }
-    let keluaran = std::process::Command::new(&program)
-        .args(&args)
-        .current_dir(root)
+    let mut perintah = std::process::Command::new(&program);
+    perintah.args(&args).current_dir(root);
+    if let Some(path) = path {
+        perintah.env("PATH", path);
+    }
+    let keluaran = perintah
         .output()
         .map_err(|err| Error::process(format!("Composer could not be started: {err}")))?;
 
