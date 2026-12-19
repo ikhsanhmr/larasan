@@ -483,7 +483,7 @@ impl ServiceManager {
             spec.program.clone()
         } else {
             return Err(Error::process(format!(
-                "program for {} was not found at {}. Install the component with Quick Add first",
+                "program for {} was not found at {}. Install it from Tools > Components... first",
                 spec.display,
                 spec.program.display()
             )));
