@@ -143,6 +143,20 @@ pub struct SiteState {
     pub document_root: Option<String>,
 }
 
+/// Penanda bahwa CA lokal mkcert dipasang oleh Larasan sendiri.
+///
+/// Hanya CA yang punya penanda ini yang boleh dicabut saat pencopotan. Tanpa
+/// penanda, CA di mesin itu dipasang orang lain (mis. mkcert milik pengguna),
+/// dan mencabutnya akan mematikan HTTPS proyek lain yang tidak ada urusannya
+/// dengan Larasan.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PenandaCa {
+    /// Folder CAROOT yang dipakai mkcert saat CA dipasang.
+    pub caroot: PathBuf,
+    /// Waktu pemasangan (UTC, ISO), untuk log dan laporan.
+    pub dipasang_pada: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct State {
     /// Nomor schema berkas. Berkas dari versi Larasan yang belum menulis
@@ -173,6 +187,12 @@ pub struct State {
     /// dibersihkan, bukan ditinggal berdampingan dengan blok baru.
     #[serde(default)]
     pub hosts_identitas: Option<String>,
+    /// CA lokal mkcert yang dipasang Larasan sendiri, kalau ada. Berkas lama
+    /// tidak punya field ini, jadi dibaca sebagai `None`: CA yang dipasang
+    /// versi sebelumnya tidak dicabut, karena versi itu tidak mencatatnya dan
+    /// menebaknya berarti mencabut CA yang mungkin milik orang lain.
+    #[serde(default)]
+    pub mkcert_ca: Option<PenandaCa>,
     /// Catatan yang muncul saat berkas dimuat: cadangan yang dipakai karena
     /// berkas utama rusak, atau TLD yang dijatuhkan ke nilai aman. Tidak ikut
     /// ditulis ke state.json; UI menampilkannya di banner.
@@ -200,6 +220,7 @@ impl Default for State {
             profiles,
             desired_running: BTreeMap::new(),
             hosts_identitas: None,
+            mkcert_ca: None,
             load_notes: Vec::new(),
         }
     }

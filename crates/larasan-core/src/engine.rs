@@ -4656,6 +4656,17 @@ impl Larasan {
         // Kunci privat hasil mkcert hanya boleh dibaca pemilik. Tanpa ini
         // mkcert menulisnya dengan izin bawaan sistem.
         ssl::amankan_berkas(&plan)?;
+        // Penanda bahwa CA lokal di mesin ini dipasang Larasan sendiri. Hanya
+        // CA berpenanda ini yang boleh dicabut saat pencopotan; CA milik
+        // mkcert pengguna tidak pernah disentuh. `-install` sudah berhasil di
+        // atas, jadi catatan ini benar walaupun sertifikat situsnya gagal
+        // dibuat kemudian.
+        if let Some(caroot) = crate::copot::caroot_bawaan() {
+            self.state.mkcert_ca = Some(crate::state::PenandaCa {
+                caroot,
+                dipasang_pada: crate::state::timestamp_utc_iso(),
+            });
+        }
         self.state.set_site_tls(name, true);
         self.save()?;
         self.sync_sites()?;

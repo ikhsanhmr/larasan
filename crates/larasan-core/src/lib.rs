@@ -13,6 +13,7 @@ pub mod checksum;
 pub mod checksum_bawaan;
 pub mod cleanup;
 pub mod composer;
+pub mod copot;
 pub mod dbinit;
 pub mod download;
 pub mod engine;
