@@ -230,10 +230,10 @@ pub fn resolve_root(value: Option<PathBuf>, exe_dir: Option<&Path>) -> Result<Pa
 
 /// Folder data dan proyek pengguna di luar folder pemasangan.
 ///
-/// Windows: data di `%APPDATA%\Larasan`, proyek di
-/// `%USERPROFILE%\Documents\Larasan\www` supaya terlihat di Explorer dan
-/// ikut tercadang. Sistem lain memakai XDG/HOME untuk tes di Linux.
-fn lokasi_pengguna() -> (PathBuf, PathBuf) {
+/// Windows: data di `%APPDATA%\Larasan`, proyek di folder Documents milik
+/// pengguna (bisa dialihkan ke OneDrive) di bawah `Larasan\www`. Sistem lain
+/// memakai XDG/HOME untuk tes di Linux.
+fn lokasi_pengguna() -> (PathBuf, PathBuf, bool) {
     #[cfg(windows)]
     {
         let appdata = std::env::var_os("APPDATA")
@@ -242,9 +242,17 @@ fn lokasi_pengguna() -> (PathBuf, PathBuf) {
         let profil = std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| appdata.clone());
+        let dokumen = documents_pengguna().unwrap_or_else(|| profil.join("Documents"));
+        // OneDrive Known Folder Move memindahkan Documents ke folder cloud.
+        // Proyek berisi .env, jadi pengguna harus tahu sebelum dipakai.
+        let onedrive = dokumen
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("onedrive");
         (
             appdata.join("Larasan"),
-            profil.join("Documents").join("Larasan").join("www"),
+            dokumen.join("Larasan").join("www"),
+            onedrive,
         )
     }
     #[cfg(not(windows))]
@@ -258,8 +266,210 @@ fn lokasi_pengguna() -> (PathBuf, PathBuf) {
         let dokumen = std::env::var_os("HOME")
             .map(|home| PathBuf::from(home).join("Documents"))
             .unwrap_or_else(std::env::temp_dir);
-        (dasar.join("larasan"), dokumen.join("Larasan").join("www"))
+        (
+            dasar.join("larasan"),
+            dokumen.join("Larasan").join("www"),
+            false,
+        )
     }
+}
+
+/// Folder Documents yang benar-benar dipakai pengguna.
+///
+/// `%USERPROFILE%\Documents` bukan selalu Documents pengguna: OneDrive Known
+/// Folder Move mengalihkannya lewat `User Shell Folders`. Nilainya dibaca dari
+/// registri lewat `reg query`, tanpa dependency baru; kalau gagal, pemanggil
+/// memakai jalur bawaan.
+#[cfg(windows)]
+fn documents_pengguna() -> Option<PathBuf> {
+    let output = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            "/v",
+            "Personal",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let teks = String::from_utf8_lossy(&output.stdout);
+    for baris in teks.lines() {
+        let Some(posisi) = baris.find("REG_") else {
+            continue;
+        };
+        let nilai = baris[posisi..].split_whitespace().nth(1)?;
+        if nilai.is_empty() {
+            continue;
+        }
+        return Some(PathBuf::from(perluas_env(nilai)));
+    }
+    None
+}
+
+/// Mengganti `%VAR%` di nilai registri dengan nilai lingkungannya.
+#[cfg(windows)]
+fn perluas_env(nilai: &str) -> String {
+    let mut hasil = String::new();
+    let mut sisa = nilai;
+    while let Some(mulai) = sisa.find('%') {
+        hasil.push_str(&sisa[..mulai]);
+        let sesudah = &sisa[mulai + 1..];
+        match sesudah.find('%') {
+            Some(akhir) => {
+                let nama = &sesudah[..akhir];
+                match std::env::var(nama) {
+                    Ok(isi) => hasil.push_str(&isi),
+                    Err(_) => {
+                        hasil.push('%');
+                        hasil.push_str(nama);
+                        hasil.push('%');
+                    }
+                }
+                sisa = &sesudah[akhir + 1..];
+            }
+            None => {
+                hasil.push_str(&sisa[mulai..]);
+                sisa = "";
+            }
+        }
+    }
+    hasil.push_str(sisa);
+    hasil
+}
+
+/// Berkas penunjuk lokasi data: satu baris jalur absolut folder data, dan
+/// baris kedua (opsional) jalur absolut folder proyek.
+///
+/// Disimpan di `%APPDATA%\Larasan\home.txt`, bukan di folder pemasangan:
+/// lokasi itu tetap sama berapa pun folder data yang dipilih, dan tidak hilang
+/// saat aplikasi dipasang ulang.
+pub fn penunjuk_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from)?;
+        Some(appdata.join("Larasan").join("home.txt"))
+    }
+    #[cfg(not(windows))]
+    {
+        let dasar = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })?;
+        Some(dasar.join("larasan").join("home.txt"))
+    }
+}
+
+/// Hasil membaca berkas penunjuk.
+pub struct Penunjuk {
+    pub home: Option<PathBuf>,
+    pub projects: Option<PathBuf>,
+    /// Sebab berkas penunjuk tidak bisa dipakai. Selama ini terisi, aplikasi
+    /// TIDAK boleh diam-diam memakai lokasi bawaan.
+    pub masalah: Option<String>,
+}
+
+/// Membaca berkas penunjuk. Berkas yang tidak ada bukan masalah: itu artinya
+/// pengguna belum pernah memilih folder.
+pub fn baca_penunjuk(path: &Path) -> Penunjuk {
+    let kosong = Penunjuk {
+        home: None,
+        projects: None,
+        masalah: None,
+    };
+    let teks = match std::fs::read_to_string(path) {
+        Ok(teks) => teks,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return kosong,
+        Err(err) => {
+            return Penunjuk {
+                masalah: Some(format!(
+                    "the folder pointer {} could not be read ({err}), so Larasan does not know where your data is",
+                    path.display()
+                )),
+                ..kosong
+            }
+        }
+    };
+    let mut baris = teks
+        .lines()
+        .map(str::trim)
+        .filter(|baris| !baris.is_empty());
+    let Some(home) = baris.next() else {
+        return Penunjuk {
+            masalah: Some(format!(
+                "the folder pointer {} is empty, so Larasan does not know where your data is",
+                path.display()
+            )),
+            ..kosong
+        };
+    };
+    let home = PathBuf::from(home);
+    if !home.is_absolute() {
+        return Penunjuk {
+            masalah: Some(format!(
+                "the folder pointer {} does not contain an absolute path (it says {}), so Larasan does not know where your data is",
+                path.display(),
+                home.display()
+            )),
+            ..kosong
+        };
+    }
+    let projects = baris
+        .next()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    Penunjuk {
+        home: Some(home),
+        projects,
+        masalah: None,
+    }
+}
+
+/// Menulis berkas penunjuk. Jalur harus absolut: jalur relatif akan mengikuti
+/// folder kerja proses dan menunjuk tempat yang berbeda setiap kali dijalankan.
+pub fn tulis_penunjuk(path: &Path, home: &Path, projects: Option<&Path>) -> Result<()> {
+    if !home.is_absolute() {
+        return Err(Error::config(format!(
+            "the data folder must be an absolute path; got {}",
+            home.display()
+        )));
+    }
+    if let Some(projects) = projects {
+        if !projects.is_absolute() {
+            return Err(Error::config(format!(
+                "the projects folder must be an absolute path; got {}",
+                projects.display()
+            )));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
+    }
+    let mut isi = format!("{}\n", home.to_string_lossy());
+    if let Some(projects) = projects {
+        isi.push_str(&format!("{}\n", projects.to_string_lossy()));
+    }
+    write_atomic(path, isi.as_bytes())
+}
+
+/// Ukuran isi sebuah folder, dipakai untuk menyebut berapa besar data yang
+/// akan dipindah sebelum memindahkannya.
+pub fn ukuran_folder(folder: &Path) -> u64 {
+    let Ok(isi) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for item in isi.flatten() {
+        let path = item.path();
+        match item.file_type() {
+            Ok(tipe) if tipe.is_dir() => total += ukuran_folder(&path),
+            Ok(_) => total += item.metadata().map(|meta| meta.len()).unwrap_or(0),
+            Err(_) => {}
+        }
+    }
+    total
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,6 +481,12 @@ pub struct Layout {
     /// Folder proyek pengguna di luar folder pemasangan
     /// (`Documents\Larasan\www`). `None` berarti mode portabel.
     projects: Option<PathBuf>,
+    /// Folder proyek berada di bawah OneDrive: proyek berisi `.env` dan akan
+    /// ikut tersinkron ke cloud. Pengguna diberi tahu sekali, bukan diblokir.
+    onedrive: bool,
+    /// Berkas penunjuk folder ada tetapi tidak bisa dipakai. Selama ini
+    /// terisi, aplikasi tidak boleh memakai lokasi bawaan secara diam-diam.
+    penunjuk_gagal: Option<String>,
 }
 
 impl Layout {
@@ -281,6 +497,8 @@ impl Layout {
             root: root.into(),
             home: None,
             projects: None,
+            onedrive: false,
+            penunjuk_gagal: None,
         }
     }
 
@@ -295,7 +513,35 @@ impl Layout {
             root: root.into(),
             home: Some(home.into()),
             projects: Some(projects.into()),
+            onedrive: false,
+            penunjuk_gagal: None,
         }
+    }
+
+    /// Sama seperti `with_home`, dengan keterangan tambahan untuk pengujian:
+    /// peringatan OneDrive dan kegagalan berkas penunjuk.
+    pub fn with_detail(
+        root: impl Into<PathBuf>,
+        home: impl Into<PathBuf>,
+        projects: impl Into<PathBuf>,
+        onedrive: bool,
+        penunjuk_gagal: Option<String>,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            home: Some(home.into()),
+            projects: Some(projects.into()),
+            onedrive,
+            penunjuk_gagal,
+        }
+    }
+
+    pub fn proyek_di_onedrive(&self) -> bool {
+        self.onedrive
+    }
+
+    pub fn penunjuk_gagal(&self) -> Option<&str> {
+        self.penunjuk_gagal.as_deref()
     }
 
     pub fn home(&self) -> Option<&Path> {
@@ -319,8 +565,34 @@ impl Layout {
             // dalam satu folder, termasuk data dan proyek.
             return Ok(Self::new(root));
         }
-        let (home, projects) = lokasi_pengguna();
-        Ok(Self::with_home(root, home, projects))
+        let (home, projects, onedrive) = lokasi_pengguna();
+        let mut layout = Self::with_detail(root, home, projects, onedrive, None);
+        // Berkas penunjuk di %APPDATA%\Larasan\home.txt: pengguna boleh
+        // memilih folder data lain, dan pilihan itu harus dibaca sebelum data
+        // dimuat. Berkas yang rusak atau menunjuk folder hilang TIDAK boleh
+        // membuat aplikasi memakai lokasi bawaan secara diam-diam.
+        if let Some(pointer) = penunjuk_path() {
+            let hasil = baca_penunjuk(&pointer);
+            if let Some(masalah) = hasil.masalah {
+                layout.penunjuk_gagal = Some(masalah);
+            }
+            if let Some(home) = hasil.home {
+                if home.is_dir() {
+                    layout.home = Some(home);
+                } else {
+                    layout.penunjuk_gagal = Some(format!(
+                        "the data folder chosen in {} was not found ({}), so Larasan does not know where your data is",
+                        pointer.display(),
+                        home.display()
+                    ));
+                    layout.home = Some(home);
+                }
+            }
+            if let Some(projects) = hasil.projects {
+                layout.projects = Some(projects);
+            }
+        }
+        Ok(layout)
     }
 
     pub fn root(&self) -> &Path {
@@ -766,5 +1038,51 @@ mod tests {
             "sumber tetap utuh"
         );
         assert!(sumber.join("situs-b").is_dir(), "sumber tetap utuh");
+    }
+
+    #[test]
+    fn penunjuk_folder_dibaca_dan_ditulis_bolak_balik() {
+        let dir = crate::testutil::tempdir_aman();
+        let pointer = dir.path().join("home.txt");
+        let home = dir.path().join("data-pilihan");
+        let projects = dir.path().join("www-pilihan");
+        tulis_penunjuk(&pointer, &home, Some(&projects)).expect("tulis penunjuk");
+        let hasil = baca_penunjuk(&pointer);
+        assert!(hasil.masalah.is_none(), "{:?}", hasil.masalah);
+        assert_eq!(hasil.home.as_deref(), Some(home.as_path()));
+        assert_eq!(hasil.projects.as_deref(), Some(projects.as_path()));
+        // Isinya satu baris jalur data, dan baris kedua opsional.
+        let isi = std::fs::read_to_string(&pointer).expect("isi");
+        assert_eq!(isi.lines().count(), 2, "{isi}");
+    }
+
+    #[test]
+    fn penunjuk_relatif_atau_kosong_dilaporkan_bukan_ditebak() {
+        let dir = crate::testutil::tempdir_aman();
+        let pointer = dir.path().join("home.txt");
+        // Relatif: ditolak saat ditulis.
+        assert!(tulis_penunjuk(&pointer, Path::new("data"), None).is_err());
+        // Isi yang bukan jalur absolut: dibaca sebagai masalah, bukan ditebak.
+        std::fs::write(&pointer, "data\n").expect("tulis");
+        let hasil = baca_penunjuk(&pointer);
+        assert!(hasil.masalah.is_some(), "jalur relatif harus dilaporkan");
+        assert!(hasil.home.is_none());
+        // Berkas kosong: juga masalah.
+        std::fs::write(&pointer, "\n\n").expect("tulis");
+        assert!(baca_penunjuk(&pointer).masalah.is_some());
+        // Berkas tidak ada: bukan masalah, pengguna belum pernah memilih.
+        std::fs::remove_file(&pointer).expect("hapus");
+        let hasil = baca_penunjuk(&pointer);
+        assert!(hasil.masalah.is_none() && hasil.home.is_none());
+    }
+
+    #[test]
+    fn ukuran_folder_menjumlahkan_isi() {
+        let dir = crate::testutil::tempdir_aman();
+        let folder = dir.path().join("data");
+        std::fs::create_dir_all(folder.join("sub")).expect("sub");
+        std::fs::write(folder.join("a.bin"), vec![0u8; 1000]).expect("a");
+        std::fs::write(folder.join("sub/b.bin"), vec![0u8; 24]).expect("b");
+        assert_eq!(ukuran_folder(&folder), 1024);
     }
 }

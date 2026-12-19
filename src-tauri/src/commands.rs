@@ -544,6 +544,32 @@ pub async fn stop_profile(
 /// belum aktif selama beberapa PHP-FPM belum bisa berjalan berdampingan,
 /// ditolak dengan pesan yang menyebut versinya.
 #[tauri::command]
+pub async fn ukuran_data_lama(state: State<'_, AppState>) -> Result<u64, String> {
+    state.with(|core| Ok(core.ukuran_data_lama()))
+}
+
+#[tauri::command]
+pub async fn pilih_folder_data(
+    folder: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state.with(|core| core.pilih_folder_data(&folder).map_err(error_text))
+}
+
+#[tauri::command]
+pub async fn pilih_folder_proyek(
+    folder: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state.with(|core| core.pilih_folder_proyek(&folder).map_err(error_text))
+}
+
+#[tauri::command]
+pub async fn setujui_onedrive(state: State<'_, AppState>) -> Result<(), String> {
+    state.with(|core| core.setujui_onedrive().map_err(error_text))
+}
+
+#[tauri::command]
 pub async fn migrasi_ulang(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state.with(|core| Ok(core.migrasi_ulang()))
 }

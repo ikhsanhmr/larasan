@@ -91,6 +91,7 @@ type Snapshot = {
   www_path?: string;
   peringatan_lokasi?: string | null;
   migrasi_gagal?: string | null;
+  peringatan_onedrive?: string | null;
 };
 
 // Keterangan sambungan database awal yang dibuat engine setelah service
@@ -1327,6 +1328,72 @@ function openSettings(): void {
       warn.textContent = snapshot.peringatan_lokasi;
       body.appendChild(warn);
     }
+    // Peringatan OneDrive: tidak memblokir, muncul sekali sampai pengguna
+    // memilih. Tidak ada yang dipindahkan tanpa persetujuan.
+    if (snapshot?.peringatan_onedrive) {
+      const box = document.createElement("div");
+      box.className = "settings-warning";
+      box.setAttribute("role", "status");
+      const teks = document.createElement("p");
+      teks.className = "settings-warning-text";
+      teks.textContent = snapshot.peringatan_onedrive;
+      const aksi = document.createElement("div");
+      aksi.className = "migrasi-actions";
+      const tetap = document.createElement("button");
+      tetap.className = "link-btn panel-btn";
+      tetap.textContent = "Keep Documents";
+      tetap.addEventListener("click", () => {
+        tetap.disabled = true;
+        void (async () => {
+          try {
+            await call("setujui_onedrive");
+            banner("Projects stay in Documents, inside OneDrive.", "info");
+            await refresh();
+          } catch (failure) {
+            banner(`That choice was not saved: ${String(failure)}`, "error");
+            tetap.disabled = false;
+          }
+        })();
+      });
+      const lain = document.createElement("button");
+      lain.className = "link-btn panel-btn";
+      lain.textContent = "Choose another folder...";
+      lain.addEventListener("click", () => {
+        void (async () => {
+          const isian = await askForm(
+            "Folder for projects",
+            [
+              {
+                key: "folder",
+                label: "Absolute folder path outside OneDrive",
+                hint: "Your projects move there the next time Larasan starts. Nothing is copied now.",
+                placeholder: "D:\\Larasan\\www",
+                validate: (raw) =>
+                  /^([A-Za-z]:[\\/]|\\\\|\/)/.test(raw.trim())
+                    ? null
+                    : "Use an absolute path, for example D:\\Larasan\\www",
+              },
+            ],
+            "Save this folder",
+          );
+          if (!isian) {
+            return;
+          }
+          try {
+            const pesan = await call<string>("pilih_folder_proyek", {
+              folder: isian.folder.trim(),
+            });
+            banner(pesan, "info");
+            await refresh();
+          } catch (failure) {
+            banner(`That folder was not saved: ${String(failure)}`, "error");
+          }
+        })();
+      });
+      aksi.append(tetap, lain);
+      box.append(teks, aksi);
+      body.appendChild(box);
+    }
     if (snapshot?.www_path) {
       const where = document.createElement("div");
       where.className = "settings-path";
@@ -2103,6 +2170,77 @@ function renderMigrasiGagal(target: HTMLElement, pesan: string): void {
     void call("open_path", { kind: "logs" }).catch(() => undefined);
   });
 
+  // Pilih folder lain: tujuan dan besar data disebut LEBIH DULU, dan
+  // pemindahan baru terjadi saat aplikasi dibuka lagi.
+  const pilih = document.createElement("button");
+  pilih.className = "link-btn panel-btn";
+  pilih.textContent = "Choose another folder...";
+  pilih.addEventListener("click", () => {
+    pilih.disabled = true;
+    void (async () => {
+      const isian = await askForm(
+        "Choose a folder for your data",
+        [
+          {
+            key: "folder",
+            label: "Absolute folder path",
+            hint: "Larasan will move your data there the next time it starts. Nothing is copied now.",
+            placeholder: "D:\\Larasan\\data",
+            validate: (raw) => {
+              const nilai = raw.trim();
+              if (nilai === "") {
+                return "Type the folder path.";
+              }
+              if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(nilai)) {
+                return "Use an absolute path, for example D:\\Larasan\\data";
+              }
+              return null;
+            },
+          },
+        ],
+        "Continue",
+      );
+      pilih.disabled = false;
+      if (!isian) {
+        return;
+      }
+      const folder = isian.folder.trim();
+      let ukuran = "";
+      try {
+        const bytes = await call<number>("ukuran_data_lama");
+        const mb = bytes / (1024 * 1024);
+        ukuran = mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      } catch {
+        ukuran = "your data";
+      }
+      const konfirmasi = await askForm(
+        "Move your data?",
+        [
+          {
+            key: "confirm",
+            label: `Type move to send ${ukuran} to ${folder}`,
+            hint: `Larasan will move ${ukuran} from the old data folder to ${folder} the next time it starts. Nothing is copied now, and the old folder is left empty only if the move succeeds.`,
+            validate: (raw) =>
+              raw.trim().toLowerCase() === "move"
+                ? null
+                : "Type move to confirm, or Cancel to keep looking.",
+          },
+        ],
+        "Save this folder",
+      );
+      if (!konfirmasi) {
+        return;
+      }
+      try {
+        const pesan = await call<string>("pilih_folder_data", { folder });
+        banner(pesan, "info");
+        await refresh();
+      } catch (failure) {
+        banner(`That folder was not saved: ${String(failure)}`, "error");
+      }
+    })();
+  });
+
   const bawaan = document.createElement("button");
   bawaan.className = "link-btn panel-btn";
   bawaan.textContent = "Use default settings instead";
@@ -2140,7 +2278,7 @@ function renderMigrasiGagal(target: HTMLElement, pesan: string): void {
     })();
   });
 
-  actions.append(coba, log, bawaan);
+  actions.append(coba, log, pilih, bawaan);
   box.append(title, body, actions);
   target.appendChild(box);
 }

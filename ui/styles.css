@@ -1318,3 +1318,4 @@ select:focus-visible,
 .migrasi-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--fg); }
 .migrasi-body { margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--teks-redup, #5B616E); overflow-wrap: anywhere; }
 .migrasi-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.settings-warning-text { margin: 0 0 8px; }
