@@ -371,6 +371,20 @@ pub async fn runtime_versions(
     state.with(|core| core.runtime_versions(&id).map_err(error_text))
 }
 
+/// Daftar versi Composer yang bisa dipasang, dari getcomposer.org.
+#[tauri::command]
+pub async fn composer_versions(
+    state: State<'_, AppState>,
+) -> Result<Vec<larasan_core::composer::VersiTersedia>, String> {
+    state.with(|core| core.composer_versions().map_err(error_text))
+}
+
+/// Versi Composer yang akan dipakai, kalau ada yang terpasang.
+#[tauri::command]
+pub async fn composer_terpasang(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.with(|core| Ok(core.composer_terpasang()))
+}
+
 #[tauri::command]
 pub async fn switch_version(
     id: String,

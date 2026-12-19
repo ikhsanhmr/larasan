@@ -207,6 +207,8 @@ pub fn run() -> Result<(), String> {
             commands::install_component,
             commands::repair_component,
             commands::runtime_versions,
+            commands::composer_versions,
+            commands::composer_terpasang,
             commands::switch_version,
             commands::profiles,
             commands::start_profile,

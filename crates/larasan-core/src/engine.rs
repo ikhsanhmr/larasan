@@ -804,6 +804,20 @@ impl Larasan {
         crate::runtime::daftar_versi(id, &crate::download::CurlFetcher::system())
     }
 
+    /// Daftar versi Composer yang bisa dipasang, dari getcomposer.org.
+    pub fn composer_versions(&self) -> Result<Vec<crate::composer::VersiTersedia>> {
+        crate::composer::daftar_versi(&crate::download::CurlFetcher::system())
+    }
+
+    /// Versi Composer yang akan dipakai Larasan, kalau ada yang terpasang.
+    ///
+    /// Dibaca dari folder komponen, bukan dari pengaturan: satu-satunya
+    /// composer.phar yang benar-benar bisa dijalankan adalah yang ada di
+    /// folder versi, dan itulah yang dilaporkan.
+    pub fn composer_terpasang(&self) -> Option<String> {
+        crate::composer::berkas_terpasang(&self.layout).map(|(versi, _)| versi)
+    }
+
     /// PATH untuk proses yang dijalankan Larasan: folder bin komponen aktif di
     /// depan, PATH mesin di belakang.
     ///

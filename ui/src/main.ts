@@ -3355,6 +3355,24 @@ function openSiteDetail(name: string): void {
     composerBox.className = "composer-actions";
     const composerStatus = document.createElement("p");
     composerStatus.className = "site-card-hint composer-status hidden";
+    // Versi Composer yang akan dipakai dibaca dari backend, bukan ditebak dari
+    // urutan daftar di UI: yang dilaporkan adalah composer.phar yang benar-benar
+    // ada di folder komponen.
+    const composerVersi = document.createElement("p");
+    composerVersi.className = "site-card-hint composer-version";
+    composerVersi.textContent = "Checking which Composer version is installed...";
+    void (async () => {
+      try {
+        const versi = await call<string | null>("composer_terpasang", {});
+        composerVersi.textContent =
+          versi === null || versi === ""
+            ? "Composer is not installed yet. Install it in Tools > Components..., then these buttons work."
+            : `Composer ${versi} is installed and runs with this site's PHP version.`;
+      } catch {
+        composerVersi.textContent =
+          "The installed Composer version could not be read. The buttons below still try to run it.";
+      }
+    })();
     const composerButtons: HTMLButtonElement[] = [];
     const runComposer = (action: "install" | "update"): void => {
       void (async () => {
@@ -3420,6 +3438,10 @@ function openSiteDetail(name: string): void {
         }
       })();
     };
+    // Kalimat versi ditaruh sebelum tombolnya: itu keterangan yang dibaca
+    // lebih dulu, dan tombol yang tidak bisa jalan karena Composer belum
+    // terpasang jadi masuk akal.
+    composerBox.appendChild(composerVersi);
     for (const [label, action] of [
       ["Composer install", "install"],
       ["Composer update", "update"],
@@ -7035,19 +7057,25 @@ function openComponents(): void {
         });
         controls.append(versionInput, checksumInput, install, repair);
 
-        // Node dan Python: versi yang bisa dipasang dibaca dari indeks resmi
-        // vendor, supaya pengguna tidak perlu mengetik nomor versi dari
-        // ingatan. Memilih satu versi hanya mengisi kolom; pemasangannya tetap
-        // lewat tombol Install yang sama.
+        // Node, Python, dan Composer: versi yang bisa dipasang dibaca dari
+        // indeks resmi vendor, supaya pengguna tidak perlu mengetik nomor versi
+        // dari ingatan. Memilih satu versi hanya mengisi kolom; pemasangannya
+        // tetap lewat tombol Install yang sama.
+        const indeksVendor: Record<string, { sumber: string; pesan: string }> = {
+          node: { sumber: "nodejs.org", pesan: "Fill in the checksum, then press Install." },
+          python: { sumber: "python.org", pesan: "Fill in the checksum, then press Install." },
+          composer: {
+            sumber: "getcomposer.org",
+            pesan: "getcomposer.org publishes the SHA256 next to the phar, so leave the checksum field empty.",
+          },
+        };
+        const indeks = indeksVendor[template.id];
         let runtimeList: HTMLDivElement | null = null;
-        if (template.id === "node" || template.id === "python") {
+        if (indeks) {
           const daftar = document.createElement("button");
           daftar.className = "link-btn";
           daftar.textContent = "Available versions";
-          daftar.title =
-            template.id === "node"
-              ? "Read the version list from nodejs.org"
-              : "Read the version list from python.org";
+          daftar.title = `Read the version list from ${indeks.sumber}`;
           const list = document.createElement("div");
           list.className = "runtime-versions";
           list.hidden = true;
@@ -7056,7 +7084,10 @@ function openComponents(): void {
             void (async () => {
               daftar.disabled = true;
               try {
-                const versi = await call<RuntimeVersion[]>("runtime_versions", { id: template.id });
+                const versi =
+                  template.id === "composer"
+                    ? await call<RuntimeVersion[]>("composer_versions", {})
+                    : await call<RuntimeVersion[]>("runtime_versions", { id: template.id });
                 list.innerHTML = "";
                 for (const satu of versi.slice(0, 12)) {
                   const pilih = document.createElement("button");
@@ -7068,7 +7099,9 @@ function openComponents(): void {
                     versionInput.dispatchEvent(new Event("input", { bubbles: true }));
                     list.hidden = true;
                     status.textContent = `${template.display} ${satu.versi} selected. ${
-                      satu.catatan ?? "Fill in the checksum, then press Install."
+                      satu.catatan === null || satu.catatan === undefined
+                        ? indeks.pesan
+                        : `${satu.catatan} ${indeks.pesan}`
                     }`;
                   });
                   list.appendChild(pilih);

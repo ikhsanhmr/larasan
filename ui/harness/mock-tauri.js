@@ -380,7 +380,8 @@
         { id: "apache", display: "Apache", homepage: "https://www.apachelounge.com", url_template: "https://x/{v}.zip", checksum_url_template: null, notes: "" },
         { id: "php", display: "PHP", homepage: "https://windows.php.net", url_template: "https://x/{v}.zip", checksum_url_template: "https://x/{v}.sha256", notes: "" },
         { id: "node", display: "Node.js", homepage: "https://nodejs.org", url_template: "https://nodejs.org/dist/v{v}/node-v{v}-win-x64.zip", checksum_url_template: "https://nodejs.org/dist/v{v}/SHASUMS256.txt", notes: "" },
-        { id: "python", display: "Python (embeddable)", homepage: "https://www.python.org", url_template: "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip", checksum_url_template: null, notes: "" }
+        { id: "python", display: "Python (embeddable)", homepage: "https://www.python.org", url_template: "https://www.python.org/ftp/python/{v}/python-{v}-embed-amd64.zip", checksum_url_template: null, notes: "" },
+        { id: "composer", display: "Composer", homepage: "https://getcomposer.org/download/", url_template: "https://getcomposer.org/download/{v}/composer.phar", checksum_url_template: "https://getcomposer.org/download/{v}/composer.phar.sha256sum", notes: "Official composer.phar, checksum from getcomposer.org." }
       ];
       if (cmd === "runtime_versions") {
         if (args.id === "node") {
@@ -395,6 +396,16 @@
           ];
         }
         return [];
+      }
+      // getcomposer.org/versions: stable dulu, preview di bawahnya walaupun
+      // nomor versinya lebih tinggi.
+      if (cmd === "composer_versions") return [
+        { versi: "2.8.4", url: "https://getcomposer.org/download/2.8.4/composer.phar", checksum_url: "https://getcomposer.org/download/2.8.4/composer.phar.sha256sum", saluran: "stable", catatan: "Needs PHP 7.2.5 or newer." },
+        { versi: "2.7.9", url: "https://getcomposer.org/download/2.7.9/composer.phar", checksum_url: "https://getcomposer.org/download/2.7.9/composer.phar.sha256sum", saluran: "stable", catatan: "Needs PHP 7.2.5 or newer." },
+        { versi: "2.9.0-RC1", url: "https://getcomposer.org/download/2.9.0-RC1/composer.phar", checksum_url: "https://getcomposer.org/download/2.9.0-RC1/composer.phar.sha256sum", saluran: "preview", catatan: "Preview channel: this is not the stable release. Needs PHP 7.2.5 or newer." }
+      ];
+      if (cmd === "composer_terpasang") {
+        return PARAMS.get("composerbelum") === "1" ? null : "2.8.4";
       }
       if (cmd === "setup_plan") return {
         missing: ["apache", "mariadb"],

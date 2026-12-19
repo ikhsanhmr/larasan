@@ -293,3 +293,6 @@ Database: PostgreSQL disebut dengan port konfigurasinya dan tombol SQLsan
 Database: tombol buat database contoh memanggil perintahnya
 komponen: daftar versi Node.js dibaca dari indeks vendor
 komponen: memilih versi mengisi kolom versi, bukan langsung memasang
+komponen: daftar versi Composer dibaca dari getcomposer.org
+komponen: versi preview Composer disebut preview dan checksum tidak perlu diketik
+composer: versi terpasang disebut dari backend, bukan ditebak UI

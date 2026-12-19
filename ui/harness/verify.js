@@ -1164,6 +1164,39 @@ const openPath = async (doc, labels) => {
     !!nodeVersionInput && nodeVersionInput.value === "22.11.0" &&
       !window.__CALLS__.some((call) => call.cmd === "install_component" && call.args.id === "node"),
     nodeVersionInput ? nodeVersionInput.value : "tidak ada kolom");
+
+  // Composer: daftar versinya dari getcomposer.org, stable di atas preview.
+  const composerRow = [...document.querySelectorAll("#panel-body .setup-name")]
+    .find((name) => name.textContent.includes("Composer"))
+    ?.closest(".setup-row") ?? null;
+  const composerDaftar = composerRow
+    ? [...composerRow.querySelectorAll(".link-btn")].find((b) => b.textContent === "Available versions")
+    : null;
+  if (composerDaftar) {
+    composerDaftar.click();
+    await wait(400);
+  }
+  // Daftar Node di atas masih ada di DOM, jadi daftar Composer dicari di
+  // barisnya sendiri.
+  const composerVersiTombol = [...(composerRow?.querySelectorAll(".runtime-version") ?? [])];
+  ok("komponen: daftar versi Composer dibaca dari getcomposer.org",
+    !!composerDaftar &&
+      composerVersiTombol.map((b) => b.textContent).join(",") === "2.8.4,2.7.9,2.9.0-RC1",
+    composerVersiTombol.map((b) => b.textContent).join(",") || "tidak ada daftar");
+  const composerPreview = composerVersiTombol[2] ?? null;
+  if (composerPreview) {
+    composerPreview.click();
+    await wait(200);
+  }
+  const composerVersionInput = composerRow ? composerRow.querySelector("input") : null;
+  const composerStatusText = document.querySelector("#panel-body .panel-status")?.textContent ?? "";
+  ok("komponen: versi preview Composer disebut preview dan checksum tidak perlu diketik",
+    !!composerPreview && !!composerVersionInput &&
+      composerVersionInput.value === "2.9.0-RC1" &&
+      composerStatusText.includes("Preview channel") &&
+      composerStatusText.includes("leave the checksum field empty"),
+    (composerVersionInput ? composerVersionInput.value : "tidak ada kolom") + " / " +
+      composerStatusText.slice(0, 120));
   document.getElementById("panel-close").click();
   await wait(150);
 
@@ -2400,6 +2433,14 @@ const openPath = async (doc, labels) => {
       composerButtons.every((b) => !b.classList.contains("primary")) &&
       !!document.querySelector("#panel-body .site-cards .site-card .composer-actions"),
     composerButtons.map((b) => b.textContent).join(","));
+  // Versi Composer yang dipakai dibaca dari backend, bukan dari urutan daftar
+  // komponen di UI: yang dilaporkan adalah composer.phar yang benar-benar ada.
+  const composerVersiLine = document.querySelector("#panel-body .composer-version");
+  ok("composer: versi terpasang disebut dari backend, bukan ditebak UI",
+    !!composerVersiLine &&
+      composerVersiLine.textContent.includes("Composer 2.8.4 is installed") &&
+      window.__CALLS__.some((call) => call.cmd === "composer_terpasang"),
+    composerVersiLine ? composerVersiLine.textContent : "tidak ada keterangan versi");
   if (composerButtons[0]) {
     composerButtons[0].click();
     await wait(500);
