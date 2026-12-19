@@ -5223,7 +5223,19 @@ let fatalRetry: "retry" | "defaults" | null = null;
 
 // Keadaan galat: jendela tidak boleh kosong dengan pesan teknis mentah dan
 // tombol yang tetap bisa ditekan.
-function renderFatalError(message: string): void {
+/// L4: dua jalur yang sampai ke layar ini, dan kalimatnya harus berbeda.
+///
+/// "buka" = aplikasi dibuka dan pembacaan gagal: belum ada yang ditulis, jadi
+/// "nothing was changed" benar. "bawaan" = pengguna menekan Start with default
+/// settings: berkas lamanya sudah dipindahkan lebih dulu, jadi "nothing was
+/// changed" salah, dan yang benar adalah menyebut ke mana berkasnya pergi.
+type JalurGalat = "buka" | "bawaan";
+
+function renderFatalError(
+  message: string,
+  jalur: JalurGalat = "buka",
+  karantina: string | null = null,
+): void {
   snapshot = null;
   stopLogTimer();
   el("service-list").innerHTML = "";
@@ -5235,8 +5247,15 @@ function renderFatalError(message: string): void {
   const title = document.createElement("h2");
   title.textContent = "Larasan could not read its data folder";
   const text = document.createElement("p");
+  // L4: tidak ada kalimat yang mendorong pengguna menghapus berkasnya. Berkas
+  // itu berisi daftar situs dan pengaturannya, jadi "may be damaged" membuat
+  // satu klik menghapus pekerjaan seminggu.
   text.textContent =
-    "The dashboard stays empty until the snapshot loads. data/state.json may be damaged, or another copy of Larasan may be using the folder.";
+    jalur === "bawaan"
+      ? karantina === null
+        ? "Larasan moved your old settings aside but could not open the new ones. Your old file is still in the data folder."
+        : `Larasan moved your old settings aside to ${karantina} but could not open the new ones. Your old file is still in the data folder.`
+      : "Your sites and settings are not loaded, and nothing was changed. Close any other copy of Larasan, then press Try again. If it still fails, open the data folder and check what is there.";
   const actions = document.createElement("div");
   actions.className = "dash-error-actions";
   const retry = document.createElement("button");
@@ -5304,7 +5323,14 @@ function renderFatalError(message: string): void {
           // membersihkan banner itu; tanpa baris alasan di bawah tombol,
           // penolakan backend hilang dari layar.
           fatalRetry = "defaults";
-          renderFatalError(String(error));
+          // Backend mengirim objek { message, quarantine } untuk jalur ini.
+          const isi = error as { message?: unknown; quarantine?: unknown } | string;
+          const pesan = typeof isi === "string" ? isi : String(isi?.message ?? isi);
+          const karantina =
+            typeof isi === "object" && isi !== null && typeof isi.quarantine === "string"
+              ? isi.quarantine
+              : null;
+          renderFatalError(pesan, "bawaan", karantina);
         })
         .finally(() => {
           defaults.disabled = false;

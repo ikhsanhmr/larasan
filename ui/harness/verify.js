@@ -2377,6 +2377,38 @@ const openPath = async (doc, labels) => {
     ndButtons.join(","));
   noDefaultsFrame.remove();
 
+  // L4 jalur 1: aplikasi dibuka dan pembacaan gagal. Belum ada yang ditulis,
+  // jadi kalimatnya harus mengatakan itu, dan tidak boleh ada kata yang
+  // mendorong pengguna menghapus berkasnya.
+  // Kalimat yang dibaca pengguna: paragraf penjelasan, bukan blok Details
+  // teknis yang memang memuat pesan backend apa adanya.
+  const teksBuka = ndDoc.querySelector("#dashboard-error > p")?.textContent ?? "";
+  ok("layar galat: jalur buka menyatakan tidak ada yang berubah",
+    teksBuka.includes("nothing was changed"), teksBuka.slice(0, 120));
+  ok("layar galat: tidak ada kalimat yang mendorong penghapusan berkas",
+    !/damaged|corrupt|state\.json/i.test(teksBuka), teksBuka.slice(0, 160));
+
+  // L4 jalur 2: berkas lama sudah dipindah, lalu pembukaan gagal. Kalimatnya
+  // harus menyebut nama berkas karantina dan tidak boleh mengaku tidak ada
+  // yang berubah.
+  const moveFrame = await frame("fail=1&defaults=1&defaultsmovefail=1");
+  const mDoc = moveFrame.contentWindow.document;
+  await wait(600);
+  const moveButton = [...mDoc.querySelectorAll("#dashboard-error button")]
+    .find((node) => node.textContent === "Start with default settings");
+  if (moveButton) {
+    moveButton.click();
+    await wait(600);
+  }
+  const teksPindah = mDoc.querySelector("#dashboard-error > p")?.textContent ?? "";
+  ok("layar galat: jalur pemulihan menyebut nama berkas karantina",
+    teksPindah.includes("state.json.corrupt-20261219-101500"), teksPindah.slice(0, 160));
+  ok("layar galat: jalur pemulihan tidak mengaku tidak ada yang berubah",
+    teksPindah.includes("still in the data folder") &&
+      !teksPindah.includes("nothing was changed"),
+    teksPindah.slice(0, 200));
+  moveFrame.remove();
+
   // Build lama tanpa perintah itu: tidak ada tombol, dan tidak ada galat yang
   // bocor ke pengguna.
   const noCmdFrame = await frame("fail=1&defaultsmissing=1");

@@ -6,6 +6,29 @@ use larasan_core::engine::Larasan;
 use larasan_core::Layout;
 use serde::Serialize;
 
+/// Kegagalan "mulai dengan pengaturan bawaan".
+///
+/// L4: jalur ini memindahkan berkas state pengguna lebih dulu (quarantine),
+/// baru membuka engine. Kalau langkah kedua gagal, "tidak ada yang berubah"
+/// adalah kalimat yang salah, dan pengguna berhak tahu ke mana berkasnya
+/// pergi. Karena itu nama berkas karantina ikut dikirim, bukan hanya pesan.
+#[derive(Debug, Clone, Serialize)]
+pub struct DefaultsError {
+    pub message: String,
+    /// Nama berkas tempat state lama dipindahkan, kalau pemindahan sudah
+    /// terjadi sebelum kegagalan.
+    pub quarantine: Option<String>,
+}
+
+impl DefaultsError {
+    fn pesan(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            quarantine: None,
+        }
+    }
+}
+
 /// Salinan Larasan lain yang sedang berjalan, untuk keadaan 2 katalog.
 #[derive(Debug, Clone, Serialize)]
 pub struct Konflik {
@@ -120,20 +143,27 @@ impl AppState {
     /// Mengganti nama state.json yang rusak lalu membuka Larasan dengan
     /// pengaturan bawaan. Berkas lama tidak dihapus, hanya diganti nama, jadi
     /// pengguna tetap bisa memeriksanya nanti.
-    pub fn start_with_defaults(&self) -> Result<larasan_core::engine::Snapshot, String> {
+    pub fn start_with_defaults(&self) -> Result<larasan_core::engine::Snapshot, DefaultsError> {
         // Berkas state yang ditulis versi lebih baru bukan berkas rusak:
         // mengganti namanya lalu mulai dari kosong akan menghapus pengaturan
         // pengguna yang sebenarnya masih baik.
         if self.schema_error {
-            return Err(
-                "this state file was written by a newer Larasan, so it cannot be opened by this version. Install the newer Larasan instead of starting with default settings."
-                    .to_string(),
-            );
+            return Err(DefaultsError::pesan(
+                "this state file was written by a newer Larasan, so it cannot be opened by this version. Install the newer Larasan instead of starting with default settings.",
+            ));
         }
-        let layout = Layout::discover().map_err(|err| err.to_string())?;
+        let layout = Layout::discover().map_err(|err| DefaultsError::pesan(err.to_string()))?;
         let pindah = larasan_core::state::State::quarantine(&layout.state_file())
-            .map_err(|err| err.to_string())?;
-        let mut core = Larasan::open(layout).map_err(|err| err.to_string())?;
+            .map_err(|err| DefaultsError::pesan(err.to_string()))?;
+        // Sesudah baris ini berkas pengguna sudah berpindah. Kegagalan membuka
+        // engine dilaporkan bersama nama berkas karantinanya.
+        let mut core = Larasan::open(layout).map_err(|err| DefaultsError {
+            message: err.to_string(),
+            quarantine: pindah
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .map(|nama| nama.to_string_lossy().to_string()),
+        })?;
         let mut notes: Vec<String> = core
             .cleanup_orphans()
             .into_iter()

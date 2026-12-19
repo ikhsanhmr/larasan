@@ -100,7 +100,7 @@ pub async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
 #[tauri::command]
 pub async fn start_with_defaults(
     state: State<'_, AppState>,
-) -> Result<larasan_core::engine::Snapshot, String> {
+) -> Result<larasan_core::engine::Snapshot, crate::state::DefaultsError> {
     state.start_with_defaults()
 }
 

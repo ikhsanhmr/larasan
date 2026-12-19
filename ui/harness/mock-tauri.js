@@ -59,6 +59,7 @@
 //   quickfail=1            quick_app gagal seperti composer create-project yang gagal
 //   noready=1              database bawaan belum dibuat (ready: false)
 //   defaultsrefuse=1       start_with_defaults ditolak karena state dari versi lebih baru
+//   defaultsmovefail=1     start_with_defaults memindahkan state lalu gagal membuka
 //   portmove=<port>         port HTTP baru setelah choose_free_ports (default 8889)
 //   stopall=sebagian        stop_all berhenti sebagian: mysql tetap menyala
 //   detail=<teks>           keterangan satu layanan (php) diisi teks itu;
@@ -523,6 +524,14 @@
       if (cmd === "start_with_defaults") {
         if (PARAMS.get("defaultsrefuse") === "1") {
           throw "this state file was written by a newer Larasan, so it cannot be opened by this version. Install the newer Larasan instead of starting with default settings.";
+        }
+        // L4 jalur 2: berkas lama sudah dipindah, lalu pembukaan gagal. Backend
+        // mengirim objek, bukan string.
+        if (PARAMS.get("defaultsmovefail") === "1") {
+          throw {
+            message: "the data folder could not be opened after the old settings were moved aside",
+            quarantine: "state.json.corrupt-20261219-101500",
+          };
         }
         const snap = JSON.parse(JSON.stringify(SNAPSHOT));
         snap.notes = ["the unreadable state file was renamed to C:\\larasan\\data\\state.unreadable-20231219-021500.json"];
