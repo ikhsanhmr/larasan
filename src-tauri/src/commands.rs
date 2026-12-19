@@ -12,7 +12,7 @@ use larasan_core::quicksite::{QuickAppKind, QuickAppPlan};
 use larasan_core::state::Settings;
 use tauri::{AppHandle, Manager, State};
 
-use crate::state::AppState;
+use crate::state::{AppState, Kegiatan};
 
 /// Memasang ulang satu komponen dan mengembalikan kalimat hasilnya.
 ///
@@ -27,6 +27,7 @@ pub async fn repair_component(
     checksum: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    let _kegiatan = state.mulai_kegiatan(Kegiatan::Komponen);
     let template = catalog::find_template(&id)
         .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
     if let Some(pesan) = state.with(|core| Ok(core.apache_sudah_lengkap()))? {
@@ -341,6 +342,9 @@ pub async fn install_component(
     checksum: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<InstallReport, String> {
+    // Unduhan dan penulisan folder komponen sama-sama panjang; pemasangan
+    // pembaruan menunggu sampai keduanya selesai.
+    let _kegiatan = state.mulai_kegiatan(Kegiatan::Komponen);
     let template = catalog::find_template(&id)
         .ok_or_else(|| format!("component '{id}' is not in the catalog"))?;
     let component =
@@ -364,6 +368,7 @@ pub async fn switch_version(
     version: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    let _kegiatan = state.mulai_kegiatan(Kegiatan::Komponen);
     state.with(|core| core.switch_version(&id, &version).map_err(error_text))
 }
 
@@ -460,6 +465,9 @@ pub async fn backup_now(
     database: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    // Penjaga pemasangan pembaruan: backup yang sedang menulis tidak boleh
+    // ditimpa versi baru di tengah jalan.
+    let _kegiatan = state.mulai_kegiatan(Kegiatan::Backup);
     state.with(|core| {
         core.backup_now(&engine, &database)
             .map(|path| path.to_string_lossy().to_string())
@@ -520,6 +528,7 @@ pub async fn restore_database(
     confirmed: bool,
     state: State<'_, AppState>,
 ) -> Result<RestoreReport, String> {
+    let _kegiatan = state.mulai_kegiatan(Kegiatan::Restore);
     state.with(|core| {
         core.restore_backup(&engine, &database, std::path::Path::new(&dump), confirmed)
             .map_err(error_text)
@@ -576,6 +585,7 @@ pub async fn restore_database_paksa(
     confirmed: bool,
     state: State<'_, AppState>,
 ) -> Result<RestoreReport, String> {
+    let _kegiatan = state.mulai_kegiatan(Kegiatan::Restore);
     state.with(|core| {
         core.restore_backup_paksa(&database, std::path::Path::new(&dump), confirmed)
             .map_err(error_text)
@@ -624,6 +634,9 @@ pub async fn composer_run(
     // menuntut nilai yang bisa hidup sendiri.
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Penanda dibuat di dalam tugas ini, jadi ia hidup selama Composer
+        // berjalan dan lepas lagi kalau Composer gagal.
+        let _kegiatan = state.mulai_kegiatan(Kegiatan::Composer);
         state.with(|core| core.composer_run(&name, &action).map_err(error_text))
     })
     .await
@@ -938,6 +951,7 @@ pub async fn hosts_preview(state: State<'_, AppState>) -> Result<String, String>
 pub async fn clean_postgres_remnants(
     state: State<'_, AppState>,
 ) -> Result<larasan_core::cleanup::CleanupReport, String> {
+    let _kegiatan = state.mulai_kegiatan(Kegiatan::Pembersihan);
     state.with(|core| Ok(larasan_core::cleanup::bersihkan(core.layout())))
 }
 

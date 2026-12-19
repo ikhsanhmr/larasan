@@ -264,7 +264,7 @@ pub fn run() -> Result<(), String> {
             update::check_update,
             update::update_status,
             update::download_update,
-            update::install_update,
+            update::set_unsaved_input,
             update::restart_app,
             commands::set_ui_zoom,
             setup::setup_plan,
@@ -280,11 +280,11 @@ pub fn run() -> Result<(), String> {
             app_handle.state::<AppState>().stop_all_quietly();
         }
         tauri::RunEvent::Exit => {
-            // Pemasangan saat keluar belum diaktifkan; lihat
-            // `update::install_on_exit_enabled`.
-            if update::install_on_exit_enabled() {
-                update::install_on_exit(app_handle);
-            }
+            // Kesempatan terakhir memasang pembaruan: MSI memang menunggu
+            // aplikasi ditutup (izin Windows), dan NSIS yang tertahan pekerjaan
+            // sampai penutupan dipasang di sini juga. Service sudah dihentikan
+            // di `ExitRequested` di atas.
+            update::install_on_exit(app_handle);
         }
         _ => {}
     });

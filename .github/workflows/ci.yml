@@ -132,6 +132,12 @@ jobs:
       - name: Check lapisan Tauri
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
+      # Clippy dan check tidak menjalankan tes. Dua uji penjaga pekerjaan
+      # (predikat pemasangan pembaruan) ada di lapisan Tauri, jadi tesnya harus
+      # benar-benar dijalankan, bukan hanya dikompilasi.
+      - name: Tes lapisan Tauri
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Tidak ada unwrap/expect/panic di kode produksi
         if: runner.os == 'Linux'
         run: python3 scripts/check-no-unwrap.py

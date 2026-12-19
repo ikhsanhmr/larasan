@@ -349,12 +349,12 @@
       if (cmd === "check_update") return { available: true, current_version: "0.1.3", version: "0.1.4", notes: "Fixed the port handling on non standard ports." };
       if (cmd === "update_status") {
         if (PARAMS.get("updateready") === "1") {
-          return { stage: "ready", version: "0.1.4", notes: null, downloaded: 3145728, total: 3145728, error: null, ready: true };
+          return { stage: "ready", version: "0.1.4", notes: null, downloaded: 3145728, total: 3145728, error: null, ready: true, hold: null };
         }
-        return { stage: "idle", version: null, notes: null, downloaded: 0, total: null, error: null, ready: false };
+        return { stage: "idle", version: null, notes: null, downloaded: 0, total: null, error: null, ready: false, hold: null };
       }
       if (cmd === "download_update") return null;
-      if (cmd === "install_update") return null;
+      if (cmd === "set_unsaved_input") return null;
       if (cmd === "quick_app") {
         // Perintah ini bisa lama di backend (Laravel memakai Composer), jadi
         // harness perlu bisa menahannya untuk memeriksa keadaan "Working...".
