@@ -7,6 +7,7 @@
 pub mod autostart;
 pub mod backup;
 pub mod bootstrap;
+pub mod bundled;
 pub mod catalog;
 pub mod checksum;
 pub mod checksum_bawaan;
