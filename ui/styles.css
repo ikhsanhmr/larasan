@@ -1190,6 +1190,23 @@ select:focus-visible,
 }
 .site-process-state { color: var(--muted); font-size: 11.5px; text-align: right; white-space: nowrap; }
 .site-process.is-running .site-process-state { color: var(--status-ok); }
+/* Dua tombol di satu baris proses; barisnya tetap setinggi 26 px. */
+.site-process-actions { display: inline-flex; gap: 6px; align-items: center; }
+/* Log proses tampil di bawah barisnya, membungkus, dan bisa digulir: satu
+   baris log panjang tidak boleh melebarkan panel. */
+.site-process-log {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+  border-radius: 6px;
+}
 .site-process .link-btn { font-size: 12px; }
 /* Tombol composer di kartu PHP: aksi kedua, sebaris, tidak menonjol. */
 .composer-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }

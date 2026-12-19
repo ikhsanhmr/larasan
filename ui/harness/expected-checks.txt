@@ -194,6 +194,7 @@ composer: keluaran gagal menyebut kode keluar dan berkas lognya
 proses: bagian Processes tampil dari list_site_services
 proses: keadaan berjalan atau berhenti terbaca, perintah dipotong dengan tooltip lengkap
 proses: entri berhenti menawarkan Start, entri menyala menawarkan Stop
+proses: tombol Log menampilkan baris terakhir proses itu
 proses: Start mengirim nama situs dan nama entri, lalu keadaan diperbarui
 Catatan: penolakan karena lebih dari 1 MB ditampilkan apa adanya
 Berkas: folder kosong dikatakan kosong

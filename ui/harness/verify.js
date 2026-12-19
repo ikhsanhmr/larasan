@@ -2604,11 +2604,32 @@ const openPath = async (doc, labels) => {
       Math.round(processRows[1].getBoundingClientRect().height) <= 26,
     (commandCell ? getComputedStyle(commandCell).textOverflow + " " + getComputedStyle(commandCell).whiteSpace : "tidak ada perintah") + " / tinggi " +
       Math.round(processRows[1]?.getBoundingClientRect().height ?? 0));
-  const workerAction = processRows[1]?.querySelector(".link-btn");
+  // Tombol aksi dicari dari namanya, bukan dari urutannya: baris yang sama
+  // juga punya tombol Log.
+  const tombolDi = (row, teks) =>
+    row ? [...row.querySelectorAll(".link-btn")].find((b) => b.textContent === teks) : null;
+  const stopAction = tombolDi(processRows[0], "Stop");
+  const workerAction = tombolDi(processRows[1], "Start");
   ok("proses: entri berhenti menawarkan Start, entri menyala menawarkan Stop",
-    processRows[0]?.querySelector(".link-btn")?.textContent === "Stop" &&
-      workerAction?.textContent === "Start",
-    (processRows[0]?.querySelector(".link-btn")?.textContent ?? "") + "/" + (workerAction?.textContent ?? ""));
+    !!stopAction && !!workerAction &&
+      !tombolDi(processRows[1], "Stop"),
+    (stopAction?.textContent ?? "") + "/" + (workerAction?.textContent ?? ""));
+
+  // Log proses: backend yang tahu berkasnya (proses Procfile menulis ke log
+  // situs), jadi UI hanya mengirim id layanannya.
+  const logAction = tombolDi(processRows[0], "Log");
+  if (logAction) {
+    logAction.click();
+    await wait(300);
+  }
+  const logCall = window.__CALLS__.filter((call) => call.cmd === "tail_log").pop();
+  const logPre = processRows[0]?.parentElement?.querySelector(".site-process-log");
+  ok("proses: tombol Log menampilkan baris terakhir proses itu",
+    !!logAction && !!logCall && logCall.args.service === "laravel-app:web" &&
+      !!logPre && !logPre.classList.contains("hidden") &&
+      logPre.textContent.includes("Larasan dev server listening"),
+    (logCall ? String(logCall.args.service) : "tidak ada panggilan") + " / " +
+      (logPre ? logPre.textContent.slice(0, 60) : "tidak ada log"));
   if (workerAction) {
     workerAction.click();
     await wait(600);
@@ -2618,7 +2639,8 @@ const openPath = async (doc, labels) => {
   ok("proses: Start mengirim nama situs dan nama entri, lalu keadaan diperbarui",
     !!startServiceCall && startServiceCall.args.name === "laravel-app" && startServiceCall.args.service === "worker" &&
       workerRowAfter?.classList.contains("is-running") === true &&
-      workerRowAfter?.querySelector(".link-btn")?.textContent === "Stop",
+      !!tombolDi(workerRowAfter, "Stop") &&
+      !tombolDi(workerRowAfter, "Start"),
     JSON.stringify(startServiceCall && startServiceCall.args) + " / " +
       (workerRowAfter?.querySelector(".site-process-state")?.textContent ?? ""));
   document.getElementById("panel-close").click();

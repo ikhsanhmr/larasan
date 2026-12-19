@@ -3790,8 +3790,39 @@ function openSiteDetail(name: string): void {
           action.title = entry.running
             ? `Stop ${entry.name} (${entry.command})`
             : `Start ${entry.name} (${entry.command})`;
-          row.append(nameCell, commandCell, stateCell, action);
+          // Log proses ini. Berkasnya log situs (proses Procfile menulis ke
+          // sana), dan backend yang tahu namanya - UI tidak menyusun jalur.
+          const logPre = document.createElement("pre");
+          logPre.className = "site-process-log hidden";
+          const logButton = actionButton("Log", () => {
+            void (async () => {
+              logButton.disabled = true;
+              try {
+                const baris = await call<string[]>("tail_log", {
+                  service: entry.id,
+                  lines: 40,
+                });
+                logPre.textContent = baris.length
+                  ? baris.join("\n")
+                  : "The log for this process is still empty.";
+              } catch {
+                logPre.textContent = `The log for ${entry.name} could not be read.`;
+              } finally {
+                logPre.classList.remove("hidden");
+                logButton.disabled = false;
+              }
+            })();
+          });
+          logButton.title = `Show the last lines this process wrote`;
+          // Dua tombol dibungkus satu wadah: baris proses harus tetap satu
+          // baris setinggi 26 px, dan tombol kedua yang berdiri sendiri membuat
+          // barisnya membungkus.
+          const actionsCell = document.createElement("span");
+          actionsCell.className = "site-process-actions";
+          actionsCell.append(logButton, action);
+          row.append(nameCell, commandCell, stateCell, actionsCell);
           processList.appendChild(row);
+          processList.appendChild(logPre);
         }
       } catch (error) {
         // Situs tanpa Procfile bukan galat; galat lain tetap dikatakan.

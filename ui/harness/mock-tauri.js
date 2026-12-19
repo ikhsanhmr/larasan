@@ -366,6 +366,10 @@
       if (cmd === "set_site_paused") return syncReport();
       if (cmd === "tail_log") {
         if (LOGFAIL) throw "could not read C:\\laragon\\logs\\apache.log: access is denied";
+        // Log proses Procfile: yang ditulis proses itu, bukan log Apache.
+        if (String(args.service || "").includes(":")) {
+          return ["Larasan dev server listening on http://127.0.0.1:8081", "GET / 200 4ms"];
+        }
         // C2: berkas biner ditolak backend dengan pesan yang bisa dibaca.
         if (PARAMS.get("logbiner") === "1") {
           throw "C:\\laragon\\logs\\apache.log is not a text log: it contains binary data, so Larasan will not show it. Open it with the program that wrote it.";

@@ -4764,7 +4764,15 @@ impl Larasan {
         if !known {
             return Err(Error::config(format!("unknown service: {service}")));
         }
-        let file_name = format!("{service}.log");
+        // Nama berkas log mengikuti cara `start` menamainya: service Procfile
+        // menulis ke log situsnya (log_name), bukan ke id "situs:web" yang
+        // memuat titik dua dan tidak pernah jadi nama berkas di Windows.
+        let dasar = self
+            .manager
+            .spec(service)
+            .and_then(|spec| spec.log_name.clone())
+            .unwrap_or_else(|| service.to_string());
+        let file_name = format!("{dasar}.log");
         if file_name.contains('/') || file_name.contains('\\') || file_name.contains("..") {
             return Err(Error::config(format!("unknown service: {service}")));
         }
@@ -9388,6 +9396,34 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn log_proses_procfile_dibaca_dari_log_situsnya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("situs");
+        std::fs::write(root.join("Procfile"), "web: node server.js\n").expect("procfile");
+        engine.rebuild_specs();
+
+        // Proses Procfile menulis ke log situsnya, jadi itu berkas yang harus
+        // dibaca tail_log - bukan "blog:web.log" yang tidak pernah dibuat.
+        let log = engine.layout().logs().join("blog.log");
+        std::fs::create_dir_all(engine.layout().logs()).expect("folder log");
+        std::fs::write(&log, "siap di port 3000\n").expect("log situs");
+
+        let baris = engine
+            .tail_log("blog:web", 10)
+            .expect("log proses harus terbaca");
+        assert_eq!(baris, vec!["siap di port 3000".to_string()]);
+
+        // Service yang tidak dikenal tetap ditolak.
+        let pesan = engine
+            .tail_log("tidak-ada", 10)
+            .expect_err("service tak dikenal harus ditolak")
+            .to_string();
+        assert!(pesan.contains("unknown service"), "{pesan}");
+    }
+
     #[test]
     fn tunnel_ngrok_menunjuk_situs_yang_diminta_dan_menggantikan_yang_lama() {
         use std::os::unix::fs::PermissionsExt;
