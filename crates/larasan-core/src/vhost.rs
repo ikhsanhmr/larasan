@@ -382,6 +382,12 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str(&format!("    ssl_certificate \"{cert}\";\n"));
         out.push_str(&format!("    ssl_certificate_key \"{key}\";\n"));
         out.push_str("    index index.php index.html index.htm;\n");
+        // Blok HTTPS harus menyajikan halaman dengan cara yang sama seperti
+        // blok HTTP. Tanpa try_files, jalur dalam yang tidak punya berkas
+        // fisik dijawab 404 hanya pada situs HTTPS, padahal situs HTTP yang
+        // sama menyajikannya lewat index.php: halaman depan tampil, lalu
+        // memuat ulang di /artikel/1 memberi 404.
+        out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
         if site.php {
             out.push_str("    location ~ \\.php$ {\n");
             out.push_str(&format!(
@@ -391,6 +397,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
             // B-08: include relatif dicari dari prefix nginx, bukan dari folder
             // conf, sehingga nginx menolak start. Pakai path absolut.
             out.push_str("        include fastcgi_params;\n");
+            out.push_str("        try_files $fastcgi_script_name =404;\n");
             out.push_str(
                 "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
             );
@@ -1793,5 +1800,330 @@ mod tests {
             "mod_ssl harus aktif"
         );
         assert!(!conf.contains("#LoadModule ssl_module"));
+    }
+
+    /// Situs uji dengan sertifikat yang terbaca, supaya blok HTTPS ikut dibuat.
+    fn site_https_uji(dir: &Path, layout: &Layout, nama: &str) -> Site {
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder sertifikat");
+        // Sertifikat uji dengan struktur ASN.1 yang benar dan tanggal berlaku
+        // di 2040: cert_aktif harus menerimanya, bukan sekadar has_cert, karena
+        // vhost HTTPS hanya dibuat untuk sertifikat yang masih berlaku.
+        let (cert, kunci) = crate::ssl::uji_kedaluwarsa::sertifikat_uji("400101000000Z");
+        std::fs::write(layout.cert_dir().join(format!("{nama}.pem")), cert).expect("cert");
+        std::fs::write(layout.cert_dir().join(format!("{nama}-key.pem")), kunci).expect("key");
+        assert!(
+            crate::ssl::cert_aktif(layout, nama),
+            "prasyarat: sertifikat uji harus aktif, kalau tidak blok HTTPS tidak dibuat"
+        );
+        let mut site = Site::new(nama, dir.join("www").join(nama));
+        site.tls = true;
+        site
+    }
+
+    /// Blok HTTPS membawa try_files yang sama dengan blok HTTP.
+    ///
+    /// Ini penjaga yang selalu jalan, juga di mesin tanpa nginx: tanpa
+    /// try_files di `location /`, jalur dalam yang tidak punya berkas fisik
+    /// dijawab 404 hanya pada situs HTTPS. Blok HTTP tidak boleh berubah, jadi
+    /// keduanya diperiksa.
+    #[test]
+    fn nginx_https_membawa_try_files_yang_sama_dengan_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let site = site_https_uji(dir.path(), &layout, "blog");
+        let conf = nginx_server(&site, &settings, &layout);
+
+        let blok_https = conf
+            .rsplit("\nserver {\n")
+            .next()
+            .expect("blok HTTPS harus ada");
+        assert!(
+            conf.matches("location / { try_files $uri $uri/ /index.php?$query_string; }")
+                .count()
+                == 2,
+            "blok HTTP dan HTTPS sama-sama harus punya try_files di location /: {conf}"
+        );
+        assert!(
+            blok_https.contains("try_files $fastcgi_script_name =404;"),
+            "location php di blok HTTPS harus punya try_files: {blok_https}"
+        );
+        assert!(
+            conf.matches("try_files $fastcgi_script_name =404;").count() == 2,
+            "location php di kedua blok harus sama: {conf}"
+        );
+    }
+
+    /// nginx sungguhan menyajikan jalur dalam lewat index.php dan berkas statis
+    /// dari blok HTTPS hasil generator.
+    ///
+    /// Uji nginx yang lain hanya menjalankan `nginx -t`, jadi ia membuktikan
+    /// conf-nya sah, bukan bahwa halaman dilayani. Uji ini benar-benar menyajikan:
+    /// satu jalur dalam tanpa berkas fisik harus dijawab index.php (bukan 404),
+    /// dan satu berkas statis harus terkirim isinya.
+    ///
+    /// Dua hal pada conf diubah, dan hanya ini: baris `listen ... ssl` diganti
+    /// listen biasa dan baris ssl_certificate dibuang, karena klien di uji ini
+    /// tidak berbicara TLS. Blok lokasi yang diuji dipakai apa adanya, dan
+    /// upstream PHP diganti stub FastCGI kecil di dalam uji ini - stub itu
+    /// hanya menjawab, keputusan 404 atau tidak tetap milik nginx.
+    ///
+    /// Dilewati dengan pesan jelas kalau nginx tidak ada di mesin uji; arahkan
+    /// LARASAN_NGINX ke berkas nginx untuk menjalankannya. Di CI nginx tidak
+    /// terpasang, jadi di sana penjaganya adalah uji bentuk di atas.
+    #[test]
+    fn nginx_https_menyajikan_jalur_dalam_lewat_index_php() {
+        let Some(nginx) = cari_nginx() else {
+            eprintln!(
+                "dilewati: nginx tidak ada di mesin ini; set LARASAN_NGINX untuk menjalankan uji perilaku ini"
+            );
+            return;
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let mut settings = Settings::default();
+        let site = site_https_uji(dir.path(), &layout, "blog");
+
+        // Berkas situs: index.php (dijawab stub) dan satu berkas statis.
+        let akar = layout.www().join("blog");
+        std::fs::create_dir_all(&akar).expect("folder situs");
+        std::fs::write(akar.join("index.php"), "<?php echo 'halo';").expect("index.php");
+        let isi_statis = "body { color: #123456; }";
+        std::fs::write(akar.join("gaya.css"), isi_statis).expect("gaya.css");
+
+        let http_port = port_bebas();
+        let https_port = port_bebas();
+        let fastcgi_port = port_bebas();
+        settings.http_port = http_port;
+        settings.https_port = https_port;
+        settings.php_fastcgi_port = fastcgi_port;
+
+        // Stub FastCGI: menjawab setiap permintaan dengan 200 dan penanda.
+        let penanda = "index.php reached";
+        let pendengar =
+            std::net::TcpListener::bind(("127.0.0.1", fastcgi_port)).expect("stub bind");
+        let stub = std::thread::spawn(move || {
+            for koneksi in pendengar.incoming() {
+                let Ok(mut aliran) = koneksi else { break };
+                if jawab_fastcgi(&mut aliran, penanda).is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Conf apa adanya, lalu hanya listener dan sertifikatnya yang diganti.
+        let conf = nginx_server(&site, &settings, &layout);
+        let conf = conf
+            .replace(
+                &format!("    listen 127.0.0.1:{https_port} ssl;\n"),
+                &format!("    listen 127.0.0.1:{https_port};\n"),
+            )
+            .lines()
+            .filter(|baris| {
+                !baris.trim_start().starts_with("ssl_certificate ")
+                    && !baris.contains("ssl_certificate_key")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !conf.contains(" ssl;") && !conf.contains("ssl_certificate"),
+            "penyesuaian uji gagal: {conf}"
+        );
+
+        let prefix = dir.path().join("nginx");
+        std::fs::create_dir_all(prefix.join("conf")).expect("conf");
+        std::fs::create_dir_all(prefix.join("logs")).expect("logs");
+        std::fs::create_dir_all(layout.logs()).expect("log larasan");
+        std::fs::write(prefix.join("conf").join("fastcgi_params"), "").expect("fastcgi_params");
+        // Generator menulis satu server block saja; di produksi blok itu
+        // disisipkan ke konteks http di nginx.conf. Pembungkus ini yang
+        // menyediakannya, tanpa mengubah isi bloknya.
+        let conf_penuh = format!(
+            "worker_processes 1;\npid \"{}/logs/nginx.pid\";\nerror_log \"{}/logs/error.log\";\nevents {{ worker_connections 64; }}\nhttp {{\n    access_log off;\n{conf}}}\n",
+            prefix.display(),
+            prefix.display()
+        );
+        let conf_path = prefix.join("conf").join("nginx.conf");
+        std::fs::write(&conf_path, &conf_penuh).expect("nginx.conf");
+
+        let anak = std::process::Command::new(&nginx)
+            .arg("-p")
+            .arg(format!("{}/", prefix.display()))
+            .arg("-c")
+            .arg(&conf_path)
+            .arg("-g")
+            .arg("daemon off;")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("nginx harus bisa dijalankan");
+        // Penjaga: nginx dimatikan juga kalau salah satu pemeriksaan di bawah
+        // gagal, supaya uji yang merah tidak meninggalkan proses yang menahan
+        // port di mesin pengembang.
+        struct PenjagaNginx(std::process::Child);
+        impl Drop for PenjagaNginx {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut penjaga = PenjagaNginx(anak);
+
+        // Tunggu portnya siap; kalau nginx mati, sebabnya dibaca dari stderr.
+        let siap = tunggu_port(https_port, std::time::Duration::from_secs(10));
+        if !siap {
+            let _ = penjaga.0.kill();
+            let keluaran = penjaga
+                .0
+                .stderr
+                .take()
+                .map(|mut aliran| {
+                    let mut teks = String::new();
+                    let _ = std::io::Read::read_to_string(&mut aliran, &mut teks);
+                    teks
+                })
+                .unwrap_or_default();
+            panic!("nginx tidak menyala. conf:\n{conf}\nkeluaran nginx:\n{keluaran}");
+        }
+
+        // Jalur dalam tanpa berkas fisik: harus dijawab index.php, bukan 404.
+        let (status, badan) = minta_http(https_port, "/artikel/2026/desember");
+        assert_ne!(
+            status, 404,
+            "jalur dalam tidak boleh 404 di situs HTTPS: {badan}"
+        );
+        assert_eq!(status, 200, "jalur dalam harus dilayani index.php: {badan}");
+        assert!(
+            badan.contains(penanda),
+            "jawaban harus datang dari index.php: {badan}"
+        );
+
+        // Berkas statis yang ada harus terkirim isinya.
+        let (status, badan) = minta_http(https_port, "/gaya.css");
+        assert_eq!(status, 200, "berkas statis harus dilayani: {badan}");
+        assert!(
+            badan.contains(isi_statis),
+            "isi berkas statis harus terkirim: {badan}"
+        );
+
+        drop(stub);
+    }
+
+    /// nginx dari LARASAN_NGINX atau dari PATH.
+    fn cari_nginx() -> Option<std::path::PathBuf> {
+        if let Some(jalur) = std::env::var_os("LARASAN_NGINX") {
+            let jalur = std::path::PathBuf::from(jalur);
+            if jalur.is_file() {
+                return Some(jalur);
+            }
+        }
+        let kandidat = [
+            "/usr/sbin/nginx",
+            "/usr/local/sbin/nginx",
+            "/usr/bin/nginx",
+            "/usr/local/bin/nginx",
+            "/opt/homebrew/bin/nginx",
+        ];
+        for jalur in kandidat {
+            let jalur = std::path::PathBuf::from(jalur);
+            if jalur.is_file() {
+                return Some(jalur);
+            }
+        }
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|folder| folder.join("nginx"))
+            .find(|jalur| jalur.is_file())
+    }
+
+    /// Port yang kemungkinan bebas: diambil dari bind sementara lalu dilepas.
+    fn port_bebas() -> u16 {
+        let pendengar = std::net::TcpListener::bind("127.0.0.1:0").expect("port bebas");
+        let port = pendengar.local_addr().expect("alamat").port();
+        drop(pendengar);
+        port
+    }
+
+    fn tunggu_port(port: u16, batas: std::time::Duration) -> bool {
+        let mulai = std::time::Instant::now();
+        while mulai.elapsed() < batas {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Satu permintaan HTTP sederhana: status dan badan.
+    fn minta_http(port: u16, jalur: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let mut aliran = std::net::TcpStream::connect(("127.0.0.1", port)).expect("koneksi");
+        aliran
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("timeout");
+        write!(
+            aliran,
+            "GET {jalur} HTTP/1.1\r\nHost: blog.test\r\nConnection: close\r\n\r\n"
+        )
+        .expect("kirim");
+        let mut jawaban = Vec::new();
+        aliran.read_to_end(&mut jawaban).expect("baca");
+        let teks = String::from_utf8_lossy(&jawaban).to_string();
+        let status = teks
+            .split_whitespace()
+            .nth(1)
+            .and_then(|kode| kode.parse().ok())
+            .unwrap_or(0);
+        (status, teks)
+    }
+
+    /// Stub FastCGI: baca permintaan sampai STDIN kosong, lalu jawab 200.
+    ///
+    /// Bukan PHP: hanya cukup untuk membuat nginx menyelesaikan permintaan,
+    /// sehingga keputusan 404 atau tidak tetap milik nginx.
+    fn jawab_fastcgi(aliran: &mut std::net::TcpStream, penanda: &str) -> std::io::Result<()> {
+        use std::io::{Read, Write};
+        loop {
+            let mut kepala = [0u8; 8];
+            aliran.read_exact(&mut kepala)?;
+            let tipe = kepala[1];
+            let panjang = u16::from_be_bytes([kepala[4], kepala[5]]) as usize;
+            let padding = kepala[6] as usize;
+            let mut isi = vec![0u8; panjang + padding];
+            aliran.read_exact(&mut isi)?;
+            // STDIN kosong: permintaan selesai dikirim nginx.
+            if tipe == 5 && panjang == 0 {
+                break;
+            }
+        }
+        let badan = format!("Status: 200 OK\r\nContent-Type: text/html\r\n\r\n{penanda}");
+        kirim_record(aliran, 6, badan.as_bytes())?;
+        kirim_record(aliran, 6, &[])?;
+        let mut akhir = vec![0u8; 8];
+        akhir[4] = 0;
+        kirim_record(aliran, 3, &akhir)?;
+        aliran.flush()
+    }
+
+    fn kirim_record(aliran: &mut std::net::TcpStream, tipe: u8, isi: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let panjang = isi.len() as u16;
+        let padding = (8 - (isi.len() % 8)) % 8;
+        let mut kepala = [0u8; 8];
+        kepala[0] = 1;
+        kepala[1] = tipe;
+        kepala[2] = 0;
+        kepala[3] = 1;
+        kepala[4] = (panjang >> 8) as u8;
+        kepala[5] = panjang as u8;
+        kepala[6] = padding as u8;
+        aliran.write_all(&kepala)?;
+        aliran.write_all(isi)?;
+        if padding > 0 {
+            aliran.write_all(&vec![0u8; padding])?;
+        }
+        Ok(())
     }
 }
