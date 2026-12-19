@@ -1236,6 +1236,9 @@ impl Larasan {
         // httpd berhenti sebelum membuka port dengan pesan yang tidak menyebut
         // penyebabnya. Lebih baik gagal di sini dengan alasan yang jelas.
         if id == "apache" || id == "nginx" {
+            // B-19: vhost TLS yang sertifikatnya hilang membuat web server
+            // gagal menyala. Diperbaiki sebelum start, bukan dibiarkan.
+            self.periksa_tls_situs();
             self.prepare_component_config(id)?;
         }
         // B-23: datadir MariaDB harus diinisialisasi lebih dulu. Tanpa ini
@@ -1538,8 +1541,46 @@ impl Larasan {
         Ok(())
     }
 
+    /// B-19: mematikan TLS situs yang sertifikatnya sudah tidak ada.
+    ///
+    /// Menghapus sertifikat di Windows tidak menyentuh vhost yang sudah
+    /// ditulis, jadi vhost itu tetap memuat SSLEngine on dan menunjuk berkas
+    /// yang hilang. Apache dan Nginx lalu gagal menyala, dan satu-satunya jalan
+    /// keluar adalah Sync sites yang tidak disebut di mana pun. Sekarang
+    /// pemeriksaan ini berjalan sebelum web server dinyalakan: situs seperti
+    /// itu dimatikan TLS-nya, vhost ditulis ulang tanpa TLS, dan pengguna
+    /// mendapat satu kalimat tentang apa yang terjadi.
+    pub fn periksa_tls_situs(&mut self) -> Vec<String> {
+        let mut catatan = Vec::new();
+        let situs: Vec<String> = self
+            .state
+            .sites
+            .iter()
+            .filter(|(_, site)| site.tls)
+            .map(|(nama, _)| nama.clone())
+            .collect();
+        let mut berubah = false;
+        for nama in situs {
+            let (cert, key) = crate::ssl::cert_paths(&self.layout, &nama);
+            if cert.is_file() && key.is_file() {
+                continue;
+            }
+            self.state.set_site_tls(&nama, false);
+            catatan.push(format!(
+                "the certificate for {nama} is no longer in the certificates folder, so its vhost now runs without HTTPS. Run SSL on that site to make a new certificate."
+            ));
+            berubah = true;
+        }
+        if berubah {
+            let _ = self.save();
+            let _ = self.sync_sites();
+        }
+        catatan
+    }
+
     pub fn start_all(&mut self, fetcher: &dyn crate::download::Fetcher) -> ActionReport {
-        let notes = self.rebuild_specs();
+        let mut notes = self.periksa_tls_situs();
+        notes.extend(self.rebuild_specs());
         let mut report = ActionReport {
             notes,
             ..Default::default()
@@ -7573,6 +7614,57 @@ mod tests {
         std::fs::create_dir_all(&toko).expect("mkdir");
         std::fs::write(toko.join("index.php"), "<?php").expect("index");
         assert!(engine.site_services("toko").expect("daftar").is_empty());
+    }
+
+    /// B-19: sertifikat yang dihapus tidak boleh meninggalkan vhost TLS yang
+    /// menunjuk berkas hilang. Start All harus memperbaikinya dan memberi tahu
+    /// pengguna, bukan membiarkan web server gagal menyala tanpa sebab.
+    #[test]
+    fn start_all_mematikan_tls_situs_yang_sertifikatnya_hilang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let root = engine.layout().www().join("toko");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        engine.state.set_site_tls("toko", true);
+
+        // Vhost TLS yang ditinggalkan versi sebelumnya: berkasnya memuat
+        // SSLEngine on dan menunjuk sertifikat yang sudah tidak ada.
+        let (cert, key) = crate::ssl::cert_paths(engine.layout(), "toko");
+        let vhost = engine.layout().vhost_dir().join("apache-toko.conf");
+        std::fs::create_dir_all(vhost.parent().expect("folder vhost")).expect("folder vhost");
+        std::fs::write(
+            &vhost,
+            "Listen 443\n<VirtualHost *:443>\n    SSLEngine on\n</VirtualHost>\n",
+        )
+        .expect("tulis vhost lama");
+
+        // Sertifikatnya tidak ada sama sekali, seperti sesudah dihapus pengguna.
+        assert!(
+            !cert.exists() && !key.exists(),
+            "sertifikat harus tidak ada"
+        );
+
+        // Start All adalah jalur yang dipakai pengguna.
+        let report = engine.start_all(&crate::download::CurlFetcher::system());
+        let catatan = report.notes.join(" | ");
+        assert!(
+            catatan.contains("the certificate for toko is no longer"),
+            "pengguna harus diberi tahu: {catatan}"
+        );
+        assert!(
+            catatan.contains("without HTTPS"),
+            "catatan harus menyebut akibatnya: {catatan}"
+        );
+        assert!(
+            !engine.state.sites.get("toko").expect("situs").tls,
+            "TLS situs harus dimatikan"
+        );
+        let isi = std::fs::read_to_string(&vhost).expect("vhost");
+        assert!(
+            !isi.contains("SSLEngine on"),
+            "vhost harus ditulis ulang tanpa TLS: {isi}"
+        );
     }
 
     /// Layanan dari Procfile membawa PATH komponen Larasan, supaya `node` dan
