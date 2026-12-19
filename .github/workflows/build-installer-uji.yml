@@ -116,7 +116,7 @@ jobs:
       # bahwa pengaturan, daftar situs, dan entri autostart selamat saat
       # installer baru dipasang menimpa versi lama. Dipakai aset rilis publik
       # (bisa diunduh tanpa token), bukan artefak CI.
-      - name: Pasang di atas versi lama: pengaturan, situs, dan autostart harus selamat
+      - name: "Pasang di atas versi lama: pengaturan, situs, dan autostart harus selamat"
         shell: pwsh
         run: |
           $lama = Join-Path $env:RUNNER_TEMP "Larasan_0.1.14_x64-setup.exe"
