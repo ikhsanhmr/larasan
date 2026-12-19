@@ -892,6 +892,17 @@ pub fn cadangan_lama_boleh_dihapus(ukuran_lama: u64, ukuran_salinan: Option<u64>
     matches!(ukuran_salinan, Some(ukuran) if ukuran == ukuran_lama)
 }
 
+/// Apakah bagian cap waktu pada nama cadangan lama boleh dipakai sebagai nama
+/// folder: hanya angka dan tanda hubung, dengan panjang yang wajar.
+pub fn cap_waktu_cadangan_sah(tanggal: &str) -> bool {
+    if tanggal.len() < 8 || tanggal.len() > 20 {
+        return false;
+    }
+    tanggal
+        .chars()
+        .all(|huruf| huruf.is_ascii_digit() || huruf == '-')
+}
+
 /// Memindahkan cadangan `*.bak-<tanggal>` yang masih tertinggal di folder vhost
 /// ke folder data.
 ///
@@ -914,15 +925,56 @@ pub fn migrasi_cadangan(layout: &Layout) -> Vec<String> {
         if !path.is_file() {
             continue;
         }
+        // Cap waktu dipakai sebagai NAMA FOLDER, jadi hanya angka dan tanda
+        // hubung yang diterima. Tanpa ini nama seperti "x.bak-.." menulis ke
+        // data/vhost-backup/../x, yaitu di luar folder cadangan.
+        if !cap_waktu_cadangan_sah(tanggal) {
+            catatan.push(format!(
+                "an old vhost backup was left in place because its timestamp is not a date: {}",
+                path.display()
+            ));
+            continue;
+        }
+        if asli.is_empty() || asli == "." || asli == ".." {
+            catatan.push(format!(
+                "an old vhost backup was left in place because its name has no file name before the timestamp: {}",
+                path.display()
+            ));
+            continue;
+        }
         let tujuan = folder_cadangan(&layout.data(), tanggal).join(asli);
-        if tulis_cadangan(&tujuan, &std::fs::read(&path).unwrap_or_default()).is_err() {
+        // Berkas yang tidak bisa dibaca diperlakukan seperti galat tulis: tidak
+        // ada salinan yang ditulis. Dulu galat baca menjadi isi kosong, jadi
+        // salinan 0 byte tertinggal dan catatannya menyalahkan ukuran.
+        let isi = match std::fs::read(&path) {
+            Ok(isi) => isi,
+            Err(err) => {
+                catatan.push(format!(
+                    "an old vhost backup could not be read and was left in place ({err}): {}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        if tulis_cadangan(&tujuan, &isi).is_err() {
             catatan.push(format!(
                 "an old vhost backup could not be copied and was left in place: {}",
                 path.display()
             ));
             continue;
         }
-        let ukuran_lama = std::fs::metadata(&path).map(|m| m.len()).ok();
+        let ukuran_lama = match std::fs::metadata(&path) {
+            Ok(meta) => Some(meta.len()),
+            Err(err) => {
+                // Tanpa ukuran asli, "salinannya sama" tidak bisa dibuktikan,
+                // jadi berkas lama tidak dihapus.
+                catatan.push(format!(
+                    "an old vhost backup was copied but left in place because its size could not be read ({err}): {}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
         let ukuran_salinan = std::fs::metadata(&tujuan).map(|m| m.len()).ok();
         if !cadangan_lama_boleh_dihapus(ukuran_lama.unwrap_or(0), ukuran_salinan) {
             catatan.push(format!(
@@ -1118,6 +1170,78 @@ mod tests {
     /// data, isinya identik, dan berkas lama hilang hanya setelah salinannya
     /// terbukti ada.
     #[test]
+    /// Nama berkas dipakai sebagai nama folder cadangan. Cap waktu yang bukan
+    /// tanggal tidak boleh menulis di luar folder cadangan: "x.bak-.." dulu
+    /// menghasilkan data/vhost-backup/../x.
+    #[test]
+    fn migrasi_cadangan_menolak_cap_waktu_yang_bukan_tanggal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let vdir = layout.vhost_dir();
+        std::fs::create_dir_all(&vdir).expect("folder vhost");
+        let lama = vdir.join("x.bak-..");
+        std::fs::write(&lama, "isi lama\n").expect("tulis");
+
+        let catatan = migrasi_cadangan(&layout);
+        assert!(
+            !layout.data().join("x").exists(),
+            "tidak boleh ada berkas di luar folder cadangan"
+        );
+        assert!(lama.exists(), "berkas lama harus dibiarkan");
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("timestamp is not a date")),
+            "catatan harus menyebut cap waktunya bukan tanggal: {catatan:?}"
+        );
+        assert!(!cap_waktu_cadangan_sah(".."), "\"..\" bukan tanggal");
+        assert!(
+            !cap_waktu_cadangan_sah("2026/01/01"),
+            "garis miring bukan tanggal"
+        );
+        assert!(cap_waktu_cadangan_sah("20260101-101500"));
+    }
+
+    /// Berkas lama yang tidak bisa dibaca tidak boleh menghasilkan salinan 0
+    /// byte dengan catatan yang menyalahkan ukuran.
+    #[cfg(unix)]
+    #[test]
+    fn migrasi_cadangan_tidak_menulis_salinan_kosong_saat_berkas_tidak_terbaca() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let vdir = layout.vhost_dir();
+        std::fs::create_dir_all(&vdir).expect("folder vhost");
+        let lama = vdir.join("apache-b.test.conf.bak-20260101-101500");
+        std::fs::write(&lama, "isi lama\n").expect("tulis");
+        std::fs::set_permissions(&lama, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+
+        let catatan = migrasi_cadangan(&layout);
+        std::fs::set_permissions(&lama, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let salinan = layout
+            .data()
+            .join("vhost-backup")
+            .join("20260101-101500")
+            .join("apache-b.test.conf");
+        assert!(
+            !salinan.exists(),
+            "tidak boleh ada salinan untuk berkas yang tidak terbaca"
+        );
+        assert!(lama.exists(), "berkas lama harus dibiarkan");
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("could not be read")),
+            "catatan harus menyebut berkasnya tidak terbaca: {catatan:?}"
+        );
+        assert!(
+            !catatan
+                .iter()
+                .any(|baris| baris.contains("size could not be confirmed")),
+            "catatan tidak boleh menyalahkan ukuran: {catatan:?}"
+        );
+    }
+
     fn cadangan_lama_dipindah_ke_folder_data() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = layout_for(dir.path());

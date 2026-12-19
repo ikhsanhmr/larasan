@@ -60,6 +60,10 @@ pub struct AppState {
     /// ditolak: jendela ini hanya boleh menampilkan penjelasan dan tombol
     /// menutup diri.
     konflik: Arc<Mutex<Option<Konflik>>>,
+    /// Nomor urut perintah layanan terakhir yang diterima. Pekerjaan layanan
+    /// berjalan di tugas latar, jadi urutan tugas bukan urutan klik; nomor ini
+    /// yang membuat klik terakhir pengguna menang.
+    urutan_layanan: Arc<Mutex<larasan_core::urutan::Urutan>>,
 }
 
 impl AppState {
@@ -101,6 +105,7 @@ impl AppState {
                     startup_notes: Arc::new(Mutex::new(notes)),
                     schema_error: false,
                     konflik: Arc::new(Mutex::new(None)),
+                    urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
                 }
             }
             Err(err) => Self {
@@ -109,6 +114,7 @@ impl AppState {
                 startup_notes: Arc::new(Mutex::new(Vec::new())),
                 schema_error: err.soal_schema(),
                 konflik: Arc::new(Mutex::new(None)),
+                urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
             },
         }
     }
@@ -128,6 +134,20 @@ impl AppState {
             startup_notes: Arc::new(Mutex::new(Vec::new())),
             schema_error: true,
             konflik: Arc::new(Mutex::new(Some(konflik))),
+            urutan_layanan: Arc::new(Mutex::new(larasan_core::urutan::Urutan::baru())),
+        }
+    }
+
+    /// Menerima perintah layanan dengan nomor urut ini.
+    ///
+    /// `false` berarti pengguna sudah menekan perintah lain sesudahnya, jadi
+    /// perintah ini tidak boleh mengubah keadaan lagi. Kunci yang rusak tidak
+    /// boleh memblokir pengguna: kalau kuncinya tidak terbaca, perintah
+    /// dijalankan seperti biasa.
+    pub fn terima_perintah_layanan(&self, urutan: u64) -> bool {
+        match self.urutan_layanan.lock() {
+            Ok(mut isi) => isi.terima(urutan),
+            Err(_) => true,
         }
     }
 

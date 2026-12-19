@@ -1321,6 +1321,25 @@ const openPath = async (doc, labels) => {
         ", instance_conflict " + panggilan + " kali" +
         ", body '" + d.body.className + "'" +
         ", display " + w.getComputedStyle(kepala).display);
+    // C23: pendengar fokus tidak boleh menyegarkan di layar konflik. Refresh
+    // yang gagal di sana mengganti kartu konflik dengan kartu galat lain, dan
+    // tombol yang baru diklik pengguna ikut hilang.
+    const sebelumFokus = kartu.textContent;
+    const tombolTutup = [...kartu.querySelectorAll("button")]
+      .find((node) => /Close this window/i.test(node.textContent));
+    w.dispatchEvent(new w.Event("focus"));
+    await wait(600);
+    const sesudahFokus = kartu.textContent;
+    const tombolMasihAda = [...kartu.querySelectorAll("button")]
+      .some((node) => /Close this window/i.test(node.textContent));
+    const kartuMasihTampil = !kartu.classList.contains("hidden") &&
+      w.getComputedStyle(kartu).display !== "none";
+    ok("kartu salinan lain berjalan tetap utuh sesudah jendela kembali fokus",
+      !!tombolTutup && sebelumFokus === sesudahFokus && tombolMasihAda && kartuMasihTampil &&
+        sesudahFokus.includes("Larasan is already running"),
+      "berubah: " + String(sebelumFokus !== sesudahFokus) +
+        " / tombol tutup " + (tombolMasihAda ? "ada" : "HILANG") +
+        " / " + sesudahFokus.slice(0, 60));
     f.remove();
   }
 
@@ -2019,9 +2038,14 @@ const openPath = async (doc, labels) => {
     return salinan.textContent;
   };
   const teksPanelSebelum = isiPanelTanpaCap();
-  // PHP dimatikan SEKARANG, di belakang panel yang sudah terbuka.
+  // PHP dimatikan lewat tombol Stop aplikasi, dengan panel situs terbuka dan
+  // TANPA memindahkan fokus jendela. Ini jalur yang dipakai penguji.
   panelMatiDoc.defaultView.__MATIKAN_PHP__ = true;
-  panelMatiDoc.defaultView.dispatchEvent(new panelMatiDoc.defaultView.Event("focus"));
+  const togglePhp = [...panelMatiDoc.querySelectorAll("#service-list .toggle")]
+    .find((node) => node.getAttribute("aria-label") === "PHP service");
+  if (togglePhp) {
+    togglePhp.click();
+  }
   await wait(1400);
   const teksPanelSesudah = isiPanelTanpaCap();
   ok("detail situs: penyegaran menampilkan keadaan baru, bukan hanya cap waktu",

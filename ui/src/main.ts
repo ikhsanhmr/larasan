@@ -326,6 +326,16 @@ function banner(
 /// tugas latar. Selama menunggu, banner menyebut apa yang sedang dikerjakan,
 /// jadi jendela tidak terlihat membeku. Banner itu dibersihkan lagi sesudah
 /// selesai, kecuali ada kabar lain yang menggantikannya.
+/// Nomor urut perintah layanan. Pekerjaan layanan berjalan di tugas latar, jadi
+/// urutan tugas bukan urutan klik; nomor ini yang membuat klik terakhir pengguna
+/// menang (backend membuang nomor yang lebih lama).
+let urutanLayananTerakhir = 0;
+
+function urutanLayanan(): number {
+  urutanLayananTerakhir += 1;
+  return urutanLayananTerakhir;
+}
+
 function kabarKerja(teks: string): string {
   banner(teks, "info");
   return teks;
@@ -783,10 +793,10 @@ function renderServices(services: ServiceStatus[]): void {
       );
       try {
         if (service.running) {
-          await call("stop_service", { id: service.id });
+          await call("stop_service", { id: service.id, urutan: urutanLayanan() });
           serviceFailures.delete(service.id);
         } else {
-          const detail = await call<string>("start_service", { id: service.id });
+          const detail = await call<string>("start_service", { id: service.id, urutan: urutanLayanan() });
           serviceFailures.delete(service.id);
           // Pemasangan ulang otomatis terjadi tanpa pengguna menekan apa pun:
           // ia harus tahu kenapa aplikasinya berubah sendiri.
@@ -998,14 +1008,11 @@ function segarkanPanelTerbuka(): void {
     if (kotak && catatanSitus) {
       catatanSitus.text = kotak.value;
     }
-    // C23: keadaan dibaca ulang lebih dulu. Membangun ulang panel dari snapshot
-    // lama hanya mengubah cap waktunya, sedangkan isinya tetap keadaan saat
-    // panel dibuka.
-    void refresh()
-      .catch(() => undefined)
-      .then(() => {
-        panelSegarkan?.();
-      });
+    // C23: panel dibangun ulang dari snapshot terakhir. Snapshot itu sendiri
+    // diperbarui oleh renderSnapshot (polling status dan sesudah tiap aksi
+    // layanan), jadi pengguna yang menekan Stop melihat panelnya berubah tanpa
+    // harus memindahkan fokus jendela.
+    panelSegarkan?.();
   }
 }
 
@@ -4325,9 +4332,9 @@ function serviceMenu(serviceId: string): MenuNode[] {
       icon: running ? "m_stop" : "m_start",
       action: async () => {
         if (running) {
-          await call("stop_service", { id: serviceId });
+          await call("stop_service", { id: serviceId, urutan: urutanLayanan() });
         } else {
-          await call("start_service", { id: serviceId });
+          await call("start_service", { id: serviceId, urutan: urutanLayanan() });
         }
         await refresh();
       },
@@ -4338,7 +4345,7 @@ function serviceMenu(serviceId: string): MenuNode[] {
       label: `Restart ${display}`,
       icon: "m_restart",
       action: async () => {
-        await call("restart_service", { id: serviceId });
+        await call("restart_service", { id: serviceId, urutan: urutanLayanan() });
         banner(`${display} restarted.`, "success");
         await refresh();
       },
@@ -4356,7 +4363,7 @@ function serviceMenu(serviceId: string): MenuNode[] {
 async function jalankanSemuaLayanan(berhenti: boolean): Promise<void> {
   const kerja = kabarKerja(berhenti ? "Working... stopping all services" : "Working... starting all services");
   try {
-    const report = await call<ActionReport>(berhenti ? "stop_all" : "start_all");
+    const report = await call<ActionReport>(berhenti ? "stop_all" : "start_all", { urutan: urutanLayanan() });
     selesaiKerja(kerja);
     banner(
       reportText(report, berhenti ? "stopped" : "started") ||
@@ -5129,7 +5136,7 @@ function profileReportText(name: string, report: ActionReport): { text: string; 
 async function startProfile(name: string): Promise<void> {
   const kerja = kabarKerja(`Working... starting ${name}`);
   try {
-    const report = await call<ActionReport>("start_profile", { name });
+    const report = await call<ActionReport>("start_profile", { name, urutan: urutanLayanan() });
     selesaiKerja(kerja);
     const { text, kind } = profileReportText(name, report);
     banner(text, kind, report.notes.join(" | "));
@@ -5281,7 +5288,7 @@ function openProfiles(): void {
               return;
             }
             try {
-              const report = await call<ActionReport>("stop_profile", { name: profile.name });
+              const report = await call<ActionReport>("stop_profile", { name: profile.name, urutan: urutanLayanan() });
               const text = reportText(report, "stopped");
               if (text) {
                 banner(text, report.failed.length ? "error" : "success");
@@ -5453,8 +5460,8 @@ function renderFatalError(
   text.textContent =
     jalur === "bawaan"
       ? karantina === null
-        ? "Larasan moved your old settings aside but could not open the new ones. Your old file is still in the data folder."
-        : `Larasan moved your old settings aside to ${karantina} but could not open the new ones. Your old file is still in the data folder.`
+        ? "Larasan moved your old settings aside but could not open the new ones. Your old file is still in the data folder. Press Open data folder to see it, and keep it until Larasan opens again."
+        : `Larasan moved your old settings aside to ${karantina} but could not open the new ones. Your old file is still in the data folder. Press Open data folder to see it, and keep it until Larasan opens again.`
       : "Your sites and settings are not loaded, and nothing was changed. Close any other copy of Larasan, then press Try again. If it still fails, open the data folder and check what is there.";
   const actions = document.createElement("div");
   actions.className = "dash-error-actions";
@@ -5573,6 +5580,9 @@ function renderFatalError(
 
 function renderSnapshot(next: Snapshot): void {
   snapshot = next;
+  // C23: keadaan di belakang panel yang sedang terbuka baru saja berubah, jadi
+  // panel itu dibangun ulang dari snapshot ini. Dulu panel hanya mendengarkan
+  // fokus jendela, sehingga pengguna yang menekan Stop melihat panel beku.
   // Data terbaca lagi: kartu galat jalur bawaan tidak berlaku lagi.
   jalurFatal = "buka";
   karantinaFatal = null;
@@ -5619,6 +5629,9 @@ function renderSnapshot(next: Snapshot): void {
     }
   }
   syncBannerSpace();
+  // C23: panel yang sedang terbuka dibangun ulang dari snapshot ini, jadi
+  // perubahan status layanan langsung terlihat tanpa memindahkan fokus.
+  segarkanPanelTerbuka();
 }
 
 // Satu permintaan snapshot pada satu waktu. Kalau pengguna membuka-tutup
@@ -5803,7 +5816,7 @@ function wire(): void {
     const previous = button.textContent ?? "";
     button.textContent = running ? "Stopping..." : "Starting...";
     try {
-      const report = await call<ActionReport>(running ? "stop_all" : "start_all");
+      const report = await call<ActionReport>(running ? "stop_all" : "start_all", { urutan: urutanLayanan() });
       banner(
         reportText(report, running ? "stopped" : "started") ||
           (running ? "All services stopped" : "All services were asked to start"),
@@ -5903,7 +5916,16 @@ async function periksaKonflikInstance(): Promise<boolean> {
 
 // C23: jendela kembali fokus = kesempatan menyegarkan panel yang terbuka.
 window.addEventListener("focus", () => {
-  segarkanPanelTerbuka();
+  // C23: keadaan dibaca ulang lebih dulu; renderSnapshot yang membangun ulang
+  // panel yang sedang terbuka.
+  //
+  // Tidak di layar konflik dan layar galat: di sana tidak ada daftar layanan
+  // yang perlu disegarkan, dan refresh yang gagal justru mengganti kartunya
+  // dengan kartu galat lain, termasuk tombol yang baru saja diklik pengguna.
+  if (snapshot === null || konflikInstance) {
+    return;
+  }
+  void refresh().catch(() => undefined);
 });
 
 window.addEventListener("DOMContentLoaded", () => {

@@ -30,43 +30,99 @@
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
-    ; Penjaga: tidak pernah menghapus folder yang bisa menunjuk data pengguna.
-    ; Kalau $INSTDIR kosong atau sama dengan salah satu folder pengguna, tidak
-    ; ada satu berkas pun yang dihapus, dan sebabnya dicatat di log pencopotan.
-    ; Jumlah pemisah jalur di $INSTDIR. Jalur pemasangan yang wajar punya
-    ; sekurangnya tiga ("C:\Users\x\AppData\Local\Larasan"); akar drive
-    ; dan folder tingkat satu tidak. Dihitung tanpa StrFunc supaya tidak
-    ; bergantung pada include yang bisa berubah.
-    StrCpy $R0 0
-    StrCpy $R1 0
+    ; Penjaga dengan DAFTAR IZIN, bukan daftar larangan.
+    ;
+    ; Daftar larangan selalu kalah: menolak lima jalur persis tetap meloloskan
+    ; C:\Users\bob\Documents\Larasan, C:\Users\bob\Desktop, dan folder
+    ; lain yang lebih dalam dari folder pengguna. Folder pemasangan hanya
+    ; dihapus kalau DUA syarat ini benar:
+    ;   1. $INSTDIR berada di bawah $LOCALAPPDATA atau $PROGRAMFILES, dan
+    ;   2. nama folder terakhirnya sama dengan nama produk.
+    ; Selain itu tidak ada satu berkas pun yang dihapus, dan pesannya menyebut
+    ; jalur yang ditolak. Jalur seperti D:\Apps\Larasan ikut ditolak: itu
+    ; benar dan aman, dan pengguna melihat sebabnya.
+    StrCpy $R9 0
+
+    StrLen $R2 "$LOCALAPPDATA\"
+    StrCpy $R5 $INSTDIR $R2
+    ${If} $R5 == "$LOCALAPPDATA\"
+      StrCpy $R9 1
+    ${EndIf}
+
+    StrLen $R2 "$PROGRAMFILES\"
+    StrCpy $R5 $INSTDIR $R2
+    ${If} $R5 == "$PROGRAMFILES\"
+      StrCpy $R9 1
+    ${EndIf}
+
+    StrLen $R2 "$PROGRAMFILES64\"
+    StrCpy $R5 $INSTDIR $R2
+    ${If} $R5 == "$PROGRAMFILES64\"
+      StrCpy $R9 1
+    ${EndIf}
+
+    ; Nama folder terakhir: bagian sesudah pemisah terakhir.
     StrLen $R2 $INSTDIR
-    penjaga_hitung_pemisah:
-      ${If} $R1 >= $R2
-        Goto penjaga_selesai
+    StrCpy $R1 $R2
+    larasan_cari_pemisah:
+      ${If} $R1 <= 0
+        Goto larasan_dapat_nama
       ${EndIf}
+      IntOp $R1 $R1 - 1
       StrCpy $R3 $INSTDIR 1 $R1
       ${If} $R3 == "\"
-        IntOp $R0 $R0 + 1
+        Goto larasan_dapat_nama
       ${EndIf}
-      IntOp $R1 $R1 + 1
-      Goto penjaga_hitung_pemisah
-    penjaga_selesai:
+      Goto larasan_cari_pemisah
+    larasan_dapat_nama:
+    IntOp $R1 $R1 + 1
+    StrCpy $R7 $INSTDIR "" $R1
 
-    ${If} $INSTDIR == ""
-    ${OrIf} $INSTDIR == "$APPDATA"
-    ${OrIf} $INSTDIR == "$PROFILE"
-    ${OrIf} $INSTDIR == "$PROFILE\Documents"
-    ${OrIf} $INSTDIR == "$LOCALAPPDATA"
-    ${OrIf} "${PRODUCTNAME}" == ""
-    ${OrIf} $R0 < 3
-      DetailPrint "Larasan: $INSTDIR is not a Larasan install folder, so no files were removed."
-    ${Else}
+    ${If} $R9 == 1
+    ${AndIf} "${PRODUCTNAME}" != ""
+    ${AndIf} $R7 == "${PRODUCTNAME}"
       ; Seluruh folder pemasangan, bukan hanya berkas versi ini: pemasangan di
       ; atas versi lama meninggalkan berkas versi lama yang tidak dikenal
-      ; uninstaller baru, dan folder pemasangannya tetap ada sesudah copot.
-      ; Data pengguna ada di luar folder ini (Documents\Larasan dan
-      ; %APPDATA%\Larasan), jadi tidak ada yang hilang.
+      ; uninstaller baru. Data pengguna ada di luar folder ini
+      ; (Documents\Larasan dan %APPDATA%\Larasan), jadi tidak ada yang hilang.
       RMDir /r "$INSTDIR"
+    ${Else}
+      DetailPrint "Larasan: $INSTDIR is not inside $LOCALAPPDATA or $PROGRAMFILES with the folder name ${PRODUCTNAME}, so no files were removed."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Larasan did not remove the install folder:$$
+$INSTDIR$$
+$$
+Larasan only removes a folder that sits inside your local application data folder or Program Files and is named ${PRODUCTNAME}. Remove this folder yourself if you are sure it is the Larasan program folder." /SD IDOK
     ${EndIf}
+  ${EndIf}
+!macroend
+
+; P4: autostart pengguna harus selamat saat memperbarui.
+;
+; Berkas state v0.1.14 tidak punya autostart_app, jadi aplikasi baru membacanya
+; sebagai None. Kalau uninstaller lama sudah menghapus entri Run lebih dulu,
+; aplikasi baru melihat autostart mati dan menyimpan niat "dimatikan" untuk
+; selamanya. Karena itu installer membaca entri Run LAMA sebelum apa pun
+; berjalan, lalu menuliskannya kembali sesudah pemasangan. Aplikasi baru
+; membaca entri yang sudah dipulihkan itu, bukan keadaan kosong.
+Var LarasanRunLama
+Var LarasanRunAda
+
+!macro NSIS_HOOK_ONINIT
+  StrCpy $LarasanRunAda "0"
+  StrCpy $LarasanRunLama ""
+  ClearErrors
+  ReadRegStr $LarasanRunLama HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+  ${IfNot} ${Errors}
+    ${If} $LarasanRunLama != ""
+      StrCpy $LarasanRunAda "1"
+      DetailPrint "Larasan: autostart entry found and will be restored after the install."
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $LarasanRunAda == "1"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}" "$LarasanRunLama"
+    DetailPrint "Larasan: autostart entry restored."
   ${EndIf}
 !macroend

@@ -327,6 +327,12 @@ LangString choowHowToInstall 0 ""
 {{/each}}
 
 Function .onInit
+  ; P4: hook membaca entri autostart lama sebelum halaman mana pun berjalan,
+  ; termasuk sebelum halaman yang menawarkan pencopotan versi lama.
+  !ifmacrodef NSIS_HOOK_ONINIT
+    !insertmacro NSIS_HOOK_ONINIT
+  !endif
+
   ${GetParameters} $InstallerArgs
   ${GetOptions} $InstallerArgs "/P" $PassiveMode
   ${IfNot} ${Errors}
