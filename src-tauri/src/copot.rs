@@ -29,7 +29,36 @@ pub fn jalankan_dari_argumen<I: Iterator<Item = String>>(args: I) -> Option<i32>
     if args.iter().any(|arg| arg == "--copot-hosts") {
         return Some(copot_hosts());
     }
+    if args.iter().any(|arg| arg == "--hapus-data") {
+        return Some(hapus_data());
+    }
     None
+}
+
+/// Kotak "Delete app data": menghapus data aplikasi seperti yang dijanjikan
+/// daftar di halaman konfirmasi uninstaller.
+///
+/// Daftar dan penghapusannya sama-sama dari `larasan_core::copot`, jadi yang
+/// dijanjikan tidak bisa berbeda dari yang dihapus. Dipanggil dari
+/// PREUNINSTALL, selagi berkas aplikasi masih ada.
+fn hapus_data() -> i32 {
+    let layout = match larasan_core::Layout::discover() {
+        Ok(layout) => layout,
+        Err(err) => {
+            eprintln!("Larasan: the data folder could not be found, so app data was not deleted: {err}");
+            return GAGAL;
+        }
+    };
+    let state = larasan_core::State::load(&layout.state_file()).unwrap_or_default();
+    let hasil = copot::hapus_data(&layout, &state);
+    for baris in &hasil.catatan {
+        catat(&layout, &format!("uninstall: delete app data: {baris}"));
+    }
+    if hasil.berhasil {
+        SELESAI
+    } else {
+        GAGAL
+    }
 }
 
 /// Membuang blok hosts milik salinan ini.

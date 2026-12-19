@@ -315,6 +315,153 @@ pub fn copot_hosts(path: &Path, identitas: Option<&str>) -> HasilHosts {
     }
 }
 
+/// Satu baris daftar "apa yang akan dihapus" yang dibaca pengguna sebelum
+/// kotak "Delete app data" dicentang.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemHapus {
+    /// Kalimat yang dibaca pengguna: apa isinya, bukan nama variabel.
+    pub label: String,
+    pub path: PathBuf,
+}
+
+/// Daftar yang dihapus kotak "Delete app data", dihitung dari folder yang
+/// benar-benar dipakai salinan ini (folder data bisa dipindah lewat home.txt).
+///
+/// Daftar ini yang ditampilkan lebih dulu; penghapusannya memakai daftar yang
+/// sama (`hapus_data`), jadi yang dijanjikan dan yang dihapus tidak bisa
+/// berbeda.
+pub fn daftar_hapus_data(layout: &crate::Layout, state: &crate::State) -> Vec<ItemHapus> {
+    let mut item = vec![
+        ItemHapus {
+            label: "Settings, data, site certificates and logs".to_string(),
+            path: layout.data(),
+        },
+        ItemHapus {
+            label: "Projects".to_string(),
+            path: layout.www(),
+        },
+    ];
+    if let Some(penanda) = &state.mkcert_ca {
+        item.push(ItemHapus {
+            label: "The local certificate authority that Larasan installed".to_string(),
+            path: penanda.caroot.clone(),
+        });
+    }
+    item
+}
+
+/// Hasil kotak "Delete app data".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HasilHapus {
+    pub berhasil: bool,
+    pub catatan: Vec<String>,
+}
+
+/// Menghapus data aplikasi seperti yang dijanjikan `daftar_hapus_data`, plus
+/// sisa paket pembaruan di folder temp.
+///
+/// Penjaganya sengaja ketat: folder data hanya dihapus kalau namanya `Larasan`
+/// atau isinya benar-benar folder data Larasan (`state.json`), folder proyek
+/// hanya kalau namanya `www` di dalam folder bernama `Larasan`, dan CAROOT
+/// hanya lewat `hapus_caroot` (folder bernama `mkcert`). Tanpa penjaga itu,
+/// home.txt yang salah isi akan membuat pencopotan menghapus folder pengguna.
+pub fn hapus_data(layout: &crate::Layout, state: &crate::State) -> HasilHapus {
+    let mut catatan = Vec::new();
+    let mut berhasil = true;
+
+    let data = layout.data();
+    if terlihat_seperti_data_larasan(&data) {
+        match std::fs::remove_dir_all(&data) {
+            Ok(()) => catatan.push(format!("removed {}", data.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                catatan.push(format!("{} was already gone", data.display()))
+            }
+            Err(err) => {
+                berhasil = false;
+                catatan.push(format!("could not remove {}: {err}", data.display()));
+            }
+        }
+    } else {
+        berhasil = false;
+        catatan.push(format!(
+            "{} does not look like a Larasan data folder (no state.json and not named Larasan), so it was not removed",
+            data.display()
+        ));
+    }
+
+    let www = layout.www();
+    let proyek_sah = www
+        .file_name()
+        .map(|nama| nama.to_string_lossy().eq_ignore_ascii_case("www"))
+        .unwrap_or(false)
+        && www
+            .parent()
+            .and_then(|induk| induk.file_name())
+            .map(|nama| nama.to_string_lossy().eq_ignore_ascii_case("larasan"))
+            .unwrap_or(false);
+    if proyek_sah {
+        match std::fs::remove_dir_all(&www) {
+            Ok(()) => catatan.push(format!("removed {}", www.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                catatan.push(format!("{} was already gone", www.display()))
+            }
+            Err(err) => {
+                berhasil = false;
+                catatan.push(format!("could not remove {}: {err}", www.display()));
+            }
+        }
+        // Folder Documents\Larasan dibiarkan: pengguna bisa menyimpan berkas
+        // lain di sana, dan folder kosong tidak mengganggu siapa pun.
+    } else {
+        catatan.push(format!(
+            "{} is not a Larasan projects folder, so it was left in place",
+            www.display()
+        ));
+    }
+
+    if let Some(penanda) = &state.mkcert_ca {
+        match hapus_caroot(&penanda.caroot) {
+            Ok(true) => catatan.push(format!(
+                "removed the certificate authority folder {}",
+                penanda.caroot.display()
+            )),
+            Ok(false) => catatan.push(format!(
+                "{} was already gone or is not an mkcert folder",
+                penanda.caroot.display()
+            )),
+            Err(err) => {
+                berhasil = false;
+                catatan.push(format!(
+                    "could not remove the certificate authority folder {}: {err}",
+                    penanda.caroot.display()
+                ));
+            }
+        }
+    }
+
+    let sisa = crate::cleanup::bersihkan_updater(&std::env::temp_dir());
+    if !sisa.is_empty() {
+        catatan.push(format!(
+            "removed {} leftover update package(s) from {}",
+            sisa.len(),
+            std::env::temp_dir().display()
+        ));
+    }
+
+    HasilHapus { berhasil, catatan }
+}
+
+/// Apakah folder ini benar-benar folder data Larasan.
+fn terlihat_seperti_data_larasan(path: &Path) -> bool {
+    if path.join("state.json").is_file() {
+        return true;
+    }
+    path.file_name()
+        .map(|nama| nama.to_string_lossy().eq_ignore_ascii_case("larasan"))
+        .unwrap_or(false)
+        && path.is_dir()
+}
+
 /// Mencari program mkcert di folder komponen tanpa membuka engine.
 ///
 /// Bentuk foldernya `bin/mkcert/<versi>/mkcert-<versi>-windows-amd64.exe`
@@ -818,6 +965,95 @@ mod tests {
                 .any(|baris| baris.contains("could not be removed")),
             "catatan harus menyebut kegagalannya: {:?}",
             hasil.catatan
+        );
+    }
+
+    #[test]
+    fn hapus_data_menghapus_yang_dijanjikan_daftar() {
+        // Daftar yang dibaca pengguna dan yang benar-benar dihapus harus sama.
+        let dir = crate::testutil::tempdir_aman();
+        let layout = crate::Layout::new(dir.path().join("Larasan"));
+        layout.ensure().expect("folder");
+        let mut state = crate::State::default();
+        state.save(&layout.state_file()).expect("state");
+        std::fs::create_dir_all(layout.cert_dir()).expect("certs");
+        std::fs::write(layout.cert_dir().join("blog.pem"), "palsu").expect("cert");
+        std::fs::create_dir_all(layout.logs()).expect("logs");
+        std::fs::write(layout.logs().join("larasan.log"), "baris").expect("log");
+        std::fs::create_dir_all(layout.www().join("blog")).expect("situs");
+        let caroot = dir.path().join("mkcert");
+        std::fs::create_dir_all(&caroot).expect("caroot");
+        state.mkcert_ca = Some(PenandaCa {
+            caroot: caroot.clone(),
+            dipasang_pada: "2026-12-19T00:00:00Z".to_string(),
+        });
+
+        let daftar = daftar_hapus_data(&layout, &state);
+        assert_eq!(daftar.len(), 3, "data, proyek, dan CA: {daftar:?}");
+        assert!(
+            daftar
+                .iter()
+                .any(|item| sama_path(&item.path, &layout.data())),
+            "data aplikasi harus ada di daftar"
+        );
+        assert!(
+            daftar
+                .iter()
+                .any(|item| sama_path(&item.path, &layout.www())),
+            "folder proyek harus ada di daftar"
+        );
+
+        let hasil = hapus_data(&layout, &state);
+
+        assert!(hasil.berhasil, "{:?}", hasil.catatan);
+        assert!(!layout.data().exists(), "data aplikasi harus terhapus");
+        assert!(!layout.www().exists(), "folder proyek harus terhapus");
+        assert!(!caroot.exists(), "CAROOT harus terhapus");
+    }
+
+    #[test]
+    fn hapus_data_menolak_folder_yang_bukan_data_larasan() {
+        // home.txt yang salah isi tidak boleh membuat pencopotan menghapus
+        // folder pengguna yang bukan milik Larasan.
+        let dir = crate::testutil::tempdir_aman();
+        let lain = dir.path().join("Dokumen");
+        std::fs::create_dir_all(lain.join("penting")).expect("folder");
+        let layout = crate::Layout::new(lain.clone());
+        let state = crate::State::default();
+
+        let hasil = hapus_data(&layout, &state);
+
+        assert!(!hasil.berhasil, "folder yang ditolak harus dilaporkan");
+        assert!(lain.join("penting").is_dir(), "isi folder pengguna utuh");
+        assert!(
+            hasil
+                .catatan
+                .iter()
+                .any(|baris| baris.contains("does not look like a Larasan data folder")),
+            "sebab penolakan harus terbaca: {:?}",
+            hasil.catatan
+        );
+    }
+
+    #[test]
+    fn daftar_hapus_data_tanpa_ca_tidak_menyebut_ca() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = crate::Layout::new(dir.path().join("Larasan"));
+        layout.ensure().expect("folder");
+        let state = crate::State::default();
+
+        let daftar = daftar_hapus_data(&layout, &state);
+
+        assert_eq!(
+            daftar.len(),
+            2,
+            "tanpa penanda tidak ada CAROOT: {daftar:?}"
+        );
+        assert!(
+            !daftar
+                .iter()
+                .any(|item| item.label.to_lowercase().contains("certificate authority")),
+            "CA tidak boleh dijanjikan kalau tidak ada penandanya"
         );
     }
 

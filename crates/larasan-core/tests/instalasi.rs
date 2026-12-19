@@ -87,9 +87,28 @@ fn copot_membersihkan_kunci_registry_dan_berkas_program() {
         hooks.contains("vhost-backup"),
         "pesan pencopotan harus menyebut lokasi cadangan vhost yang baru"
     );
+    // Folder data pengguna hanya boleh dihapus di dalam blok kotak
+    // "Delete app data", dan hanya sebagai jalan terakhir kalau aplikasinya
+    // sudah tidak ada (jalur normal memakai --hapus-data, yang menghitung
+    // folder data yang benar-benar dipakai salinan ini).
+    let (awal, akhir) = blok_hapus_data(&hooks);
+    for baris in hooks.lines() {
+        let isi = baris.trim_start();
+        if !(isi.starts_with("RmDir") || isi.starts_with("RMDir")) {
+            continue;
+        }
+        if !baris.contains("$APPDATA\\Larasan") {
+            continue;
+        }
+        let offset = baris.as_ptr() as usize - hooks.as_ptr() as usize;
+        assert!(
+            offset >= awal && offset <= akhir,
+            "folder data pengguna hanya boleh dihapus di blok Delete app data: {baris}"
+        );
+    }
     assert!(
-        !hooks.contains("$APPDATA\\Larasan\""),
-        "hook tidak boleh menghapus folder data pengguna"
+        hooks.contains("--hapus-data"),
+        "jalur normal kotak Delete app data harus lewat aplikasi, bukan RmDir buta"
     );
 }
 
@@ -126,6 +145,19 @@ fn hook_nsis_tidak_memakai_baris_baru_di_dalam_string() {
     }
 }
 
+/// Batas blok kotak "Delete app data" di dalam hook: dari syarat kotaknya
+/// sampai label selesainya.
+fn blok_hapus_data(hooks: &str) -> (usize, usize) {
+    let awal = hooks
+        .find("${If} $DeleteAppDataCheckboxState = 1")
+        .expect("blok kotak Delete app data harus ada di hook");
+    let akhir = hooks[awal..]
+        .find("larasan_hapus_selesai:")
+        .map(|offset| awal + offset)
+        .expect("blok Delete app data harus punya label selesai");
+    (awal, akhir)
+}
+
 /// Berkas hook tidak boleh menghapus apa pun di folder pengguna, dan template
 /// hanya boleh menghapus folder appdata di dalam blok kotak "Delete app data".
 #[test]
@@ -139,9 +171,17 @@ fn copot_tidak_menyentuh_folder_pengguna() {
         {
             continue;
         }
+        if !baris.contains("$APPDATA") && !baris.contains("$PROFILE") {
+            continue;
+        }
+        // Satu-satunya pengecualian: blok kotak "Delete app data", yang hanya
+        // berjalan kalau pengguna mencentangnya, dan yang daftarnya sudah
+        // ditampilkan lebih dulu di halaman konfirmasi.
+        let (awal, akhir) = blok_hapus_data(&hooks);
+        let offset = baris.as_ptr() as usize - hooks.as_ptr() as usize;
         assert!(
-            !baris.contains("$APPDATA") && !baris.contains("$PROFILE"),
-            "hook tidak boleh menghapus di folder pengguna: {baris}"
+            offset >= awal && offset <= akhir,
+            "hook tidak boleh menghapus di folder pengguna di luar blok Delete app data: {baris}"
         );
     }
     // Daftar IZIN, bukan daftar larangan. Perbandingan jalur persis dulu

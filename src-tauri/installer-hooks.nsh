@@ -19,6 +19,7 @@
 Var LarasanCaGagal
 Var LarasanCaDilewati
 Var LarasanHostsGagal
+Var LarasanHapusGagal
 
 !macro NSIS_HOOK_PREUNINSTALL
   ; Pembaruan menjalankan uninstaller lama dengan $UpdateMode = 1. Mencabut CA
@@ -68,6 +69,34 @@ Var LarasanHostsGagal
       StrCpy $LarasanHostsGagal "1"
       DetailPrint "Larasan: the application file is missing, so the hosts block could not be removed."
     larasan_hosts_selesai:
+
+    ; Nomor 3 antrean: kotak "Delete app data". Yang dihapus adalah daftar yang
+    ; tertulis di halaman konfirmasi, dan daftarnya dihitung aplikasi dari
+    ; folder yang benar-benar dipakai salinan ini: folder data bisa dipindah
+    ; lewat home.txt, jadi jalur baku di skrip ini belum tentu jalurnya.
+    ; Dipanggil di sini karena berkas aplikasinya masih ada; di akhir Section
+    ; Uninstall berkas itu sudah dihapus.
+    StrCpy $LarasanHapusGagal "0"
+    ${If} $DeleteAppDataCheckboxState = 1
+      IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 larasan_hapus_tanpa_program
+        ClearErrors
+        ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --hapus-data' $R0
+        ${If} ${Errors}
+          StrCpy $LarasanHapusGagal "1"
+          DetailPrint "Larasan: the application could not be started to delete app data."
+        ${ElseIf} $R0 != 0
+          StrCpy $LarasanHapusGagal "1"
+          DetailPrint "Larasan: some app data could not be deleted (exit code $R0). The uninstall continues."
+        ${EndIf}
+        Goto larasan_hapus_selesai
+      larasan_hapus_tanpa_program:
+        ; Aplikasi sudah tidak ada, jadi hanya jalur baku yang bisa dihapus.
+        ; Folder data yang dipindah tidak bisa ditemukan dari sini.
+        RmDir /r "$APPDATA\Larasan"
+        RmDir /r "$PROFILE\Documents\Larasan\www"
+        DetailPrint "Larasan: the application file is missing, so only the default data folders were removed."
+      larasan_hapus_selesai:
+    ${EndIf}
   ${EndIf}
 
   ; /SD IDOK wajib: tanpa itu "setup.exe /S" menunggu klik yang tidak akan
@@ -195,6 +224,9 @@ Var LarasanHostsGagal
     ; program hilang (jadi tidak bisa menunjuk berkas mkcert).
     ${If} $LarasanCaGagal == "1"
       MessageBox MB_OK "The local certificate authority that Larasan installed is still trusted by Windows: to remove it yourself, open certmgr.msc, open Trusted Root Certification Authorities > Certificates, and delete the mkcert entry." /SD IDOK
+    ${EndIf}
+    ${If} $LarasanHapusGagal == "1"
+      MessageBox MB_OK "Some of the app data could not be deleted. The folders listed on the confirmation page may still be on this disk; remove them yourself if you want them gone." /SD IDOK
     ${EndIf}
     ${If} $LarasanHostsGagal == "1"
       MessageBox MB_OK "The hosts file still lists the site names that Larasan added. To remove them yourself, open $WINDIR\System32\drivers\etc\hosts as Administrator and delete the lines between the Larasan markers." /SD IDOK
