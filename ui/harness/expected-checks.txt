@@ -163,7 +163,7 @@ menu memuat aksi yang dulu di bar bawah
 Startup: dua centang terpisah dan yang pertama dibaca dari autostart()
 Startup: mengubah centang memanggil set_autostart dengan nilai barunya
 Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku
-detail situs: dibuka dari nama situs dengan tiga aksi dan enam kartu
+detail situs: dibuka dari nama situs dengan tiga aksi dan tujuh kartu
 blok hosts hanya-baca dirender dan bisa diklik pada 860x560
 blok hosts hanya-baca dirender dan bisa diklik pada 150 persen (573x373)
 lencana ekstensi 'not loaded' terbaca di tema gelap
@@ -182,6 +182,8 @@ Berkas: folder dibedakan dari berkas dan ukurannya terbaca
 Berkas: waktu ubah tampil dan entri tanpa waktu dibiarkan kosong
 Catatan: berkas yang belum ada dibaca sebagai catatan kosong, bukan galat
 Catatan: Save mengirim isi kotak catatan dan menandai waktu tersimpan
+ngrok: kartu situs menyebut belum ada tunnel dan tidak menampilkan tautan
+ngrok: Copy link saat tunnel mati menyalin pesan, bukan tautan lama
 composer: dua tombol di kartu PHP, bukan aksi utama
 composer: install mengirim aksi install dan menyebut berkas lognya
 composer: hasil yang berhasil menyebut skrip proyek dilewati

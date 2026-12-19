@@ -228,6 +228,17 @@
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   window.__CALLS__ = [];
+  // Harness tidak punya izin clipboard, jadi tulisannya dicatat di sini supaya
+  // pemeriksaan bisa melihat apa yang benar-benar disalin pengguna.
+  window.__COPIED__ = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text) => {
+        window.__COPIED__.push(text);
+      },
+    },
+  });
   window.__TAURI_INTERNALS__ = {
     invoke: async (cmd, args) => {
       window.__CALLS__.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
@@ -504,6 +515,15 @@
         if (PARAMS.get("stopprofilefail") === "1") throw "profile 'Web klasik' does not exist";
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
         return { started: profile.services, failed: [], skipped: [], notes: [] };
+      }
+      if (cmd === "ngrok_situs") return PARAMS.get("ngroksitus") || null;
+      if (cmd === "ngrok_start_situs") {
+        return {
+          site: args.name,
+          host: `${args.name}.test`,
+          replaced: PARAMS.get("ngrokreplace") || null,
+          log_path: "C:\\larasan\\logs\\ngrok.log",
+        };
       }
       if (cmd === "save_profile") return null;
       if (cmd === "delete_profile") {

@@ -2307,9 +2307,13 @@ const openPath = async (doc, labels) => {
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
   const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
-  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan enam kartu",
+  // Tujuh kartu sejak kartu "Port", "PHP FastCGI port" (dari main) dan
+  // "Public link" (dari cabang postgres-01) semuanya ada. Daftarnya ditulis
+  // lengkap dan berurutan seperti yang digambar halaman, bukan dihitung: kartu
+  // yang hilang harus terlihat sebagai nama yang hilang.
+  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan tujuh kartu",
     detailTitle === "Sites / laravel-app" && detailActions.length === 3 &&
-      detailCards.join(",") === "Folder,Document root,Port,PHP FastCGI port,PHP,HTTPS",
+      detailCards.join(",") === "Folder,Document root,Port,PHP FastCGI port,PHP,Public link,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
 
   // Nomor 7: port situs dibaca dari berkas vhost-nya, bukan dari pengaturan.
@@ -2450,6 +2454,28 @@ const openPath = async (doc, labels) => {
     !!notesAfterRefresh && notesAfterRefresh.value === "Draf yang belum disimpan" && bacaCatatan === 1,
     (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
       " / baca " + String(bacaCatatan));
+
+  // ---- tautan publik per situs ----
+  // Tanpa tunnel: kartu mengatakannya, dan Copy link menyalin pesan bahwa
+  // tidak ada tautan - bukan tautan lama.
+  const ngrokStatus = document.querySelector("#panel-body .ngrok-site-status");
+  const ngrokLink = document.querySelector("#panel-body .ngrok-site-link");
+  const ngrokCopy = [...document.querySelectorAll("#panel-body .ngrok-site .link-btn")]
+    .find((node) => node.textContent === "Copy link");
+  ok("ngrok: kartu situs menyebut belum ada tunnel dan tidak menampilkan tautan",
+    !!ngrokStatus && ngrokStatus.textContent.includes("Not exposed") &&
+      !!ngrokLink && ngrokLink.classList.contains("hidden"),
+    ngrokStatus ? ngrokStatus.textContent : "tidak ada status");
+  const salinSebelum = (window.__COPIED__ || []).length;
+  if (ngrokCopy) {
+    ngrokCopy.click();
+    await wait(250);
+  }
+  const salinan = (window.__COPIED__ || []).slice(salinSebelum);
+  ok("ngrok: Copy link saat tunnel mati menyalin pesan, bukan tautan lama",
+    salinan.length === 1 && salinan[0].includes("has no public link to share") &&
+      !salinan[0].startsWith("http"),
+    salinan.length ? salinan[0] : "tidak ada yang disalin");
 
   // ---- composer di kartu PHP ----
   const composerBox = document.querySelector("#panel-body .composer-actions");

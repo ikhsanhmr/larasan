@@ -3471,6 +3471,100 @@ function openSiteDetail(name: string): void {
     // pemilih versi benar-benar aktif, cukup tambahkan kontrolnya di sini.
     card("PHP", shortPhpVersion(), "PHP version for this site.", composerBox);
 
+    // Tautan publik per situs. Satu tunnel ngrok hanya menunjuk satu situs,
+    // jadi kartu ini menjawab dua hal sekaligus: situs ini yang bisa diakses
+    // dari internet atau bukan, dan lewat tautan apa.
+    const publikBox = document.createElement("div");
+    publikBox.className = "ngrok-site";
+    const publikStatus = document.createElement("p");
+    publikStatus.className = "site-card-hint ngrok-site-status";
+    publikStatus.textContent = "Checking the ngrok tunnel...";
+    const publikLink = document.createElement("a");
+    publikLink.className = "ngrok-site-link hidden";
+    publikLink.target = "_blank";
+    publikLink.rel = "noreferrer";
+    const publikTombol = actionButton("Expose with ngrok", () => {
+      publikTombol.disabled = true;
+      publikStatus.textContent = "Starting the ngrok tunnel for this site...";
+      void (async () => {
+        try {
+          const tunnel = await call<{ site: string; host: string; replaced: string | null }>(
+            "ngrok_start_situs",
+            { name: site.name },
+          );
+          const ganti = tunnel.replaced
+            ? ` ${tunnel.replaced} was exposed before and its tunnel is now replaced.`
+            : "";
+          banner(`ngrok now exposes ${tunnel.site} at ${tunnel.host}.${ganti}`, "success");
+          // ngrok butuh beberapa detik sebelum URL-nya muncul di log.
+          let url: string | null = null;
+          for (let coba = 0; coba < 4 && url === null; coba += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 700));
+            url = await call<string | null>("ngrok_url").catch(() => null);
+          }
+          tampilkanPublik(site.name, url);
+        } catch (error) {
+          publikStatus.textContent = `The ngrok tunnel could not be started: ${String(error)}`;
+        } finally {
+          publikTombol.disabled = false;
+        }
+      })();
+    });
+    // Salin selalu membaca keadaan sekarang, bukan tautan yang tersimpan di
+    // layar: tautan mati yang terkirim ke klien lebih mahal daripada satu
+    // panggilan tambahan.
+    const publikSalin = actionButton("Copy link", () => {
+      void (async () => {
+        const situs = await call<string | null>("ngrok_situs").catch(() => null);
+        const url = situs === site.name ? await call<string | null>("ngrok_url").catch(() => null) : null;
+        tampilkanPublik(situs, url);
+        if (situs === site.name && url) {
+          try {
+            await navigator.clipboard.writeText(url);
+            banner(`Public link for ${site.name} copied: ${url}`, "success");
+          } catch {
+            banner(`The link could not be copied: ${url}`, "error");
+          }
+          return;
+        }
+        const pesan =
+          situs === null || situs === ""
+            ? `The ngrok tunnel is not running, so ${site.name} has no public link to share.`
+            : `The ngrok tunnel currently exposes ${situs}, not ${site.name}, so there is no public link for ${site.name} to share.`;
+        try {
+          await navigator.clipboard.writeText(pesan);
+          banner(pesan, "info");
+        } catch {
+          banner(`${pesan} (It could not be copied either.)`, "error");
+        }
+      })();
+    });
+    const tampilkanPublik = (situs: string | null, url: string | null): void => {
+      const iniSitusIni = situs === site.name;
+      publikLink.classList.toggle("hidden", !(iniSitusIni && url));
+      if (iniSitusIni && url) {
+        publikLink.textContent = url;
+        publikLink.href = url;
+        publikStatus.textContent = "This site is reachable from the internet:";
+      } else if (situs === null || situs === "") {
+        publikStatus.textContent = "Not exposed. No ngrok tunnel is running.";
+      } else {
+        publikStatus.textContent = `Not exposed. The ngrok tunnel currently exposes ${situs}.`;
+      }
+    };
+    publikBox.append(publikTombol, publikSalin, publikStatus, publikLink);
+    void (async () => {
+      const situs = await call<string | null>("ngrok_situs").catch(() => null);
+      const url = situs === site.name ? await call<string | null>("ngrok_url").catch(() => null) : null;
+      tampilkanPublik(situs, url);
+    })();
+    card(
+      "Public link",
+      "Reachable from the internet through ngrok",
+      "One tunnel exposes one site. Starting it here replaces a tunnel that exposes another site.",
+      publikBox,
+    );
+
     const httpsBox = document.createElement("div");
     httpsBox.className = "site-card";
     const httpsLabel = document.createElement("p");

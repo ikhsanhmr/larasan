@@ -385,6 +385,12 @@ pub async fn composer_versions(
     state.with(|core| core.composer_versions().map_err(error_text))
 }
 
+/// Situs yang sedang diekspos ngrok, kalau tunnel menyala.
+#[tauri::command]
+pub async fn ngrok_situs(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.with(|core| Ok(core.ngrok_situs()))
+}
+
 /// Menyalakan tunnel ngrok untuk satu situs, dengan host header situs itu.
 #[tauri::command]
 pub async fn ngrok_start_situs(

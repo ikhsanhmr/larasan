@@ -5251,6 +5251,11 @@ impl Larasan {
         Ok(())
     }
 
+    /// Situs yang sedang diekspos ngrok, kalau tunnel menyala.
+    pub fn ngrok_situs(&self) -> Option<String> {
+        self.state.ngrok_situs.clone()
+    }
+
     pub fn ngrok_public_url(&self) -> Result<Option<String>> {
         let path = self.layout.logs().join("ngrok.log");
         let lines = logs::tail(&path, 200)?;
