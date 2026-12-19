@@ -1166,10 +1166,6 @@ mod tests {
         );
     }
 
-    /// Migrasi sekali jalan: cadangan lama di folder vhost pindah ke folder
-    /// data, isinya identik, dan berkas lama hilang hanya setelah salinannya
-    /// terbukti ada.
-    #[test]
     /// Nama berkas dipakai sebagai nama folder cadangan. Cap waktu yang bukan
     /// tanggal tidak boleh menulis di luar folder cadangan: "x.bak-.." dulu
     /// menghasilkan data/vhost-backup/../x.
@@ -1242,6 +1238,10 @@ mod tests {
         );
     }
 
+    /// Migrasi sekali jalan: cadangan lama di folder vhost pindah ke folder
+    /// data, isinya identik, dan berkas lama hilang hanya setelah salinannya
+    /// terbukti ada.
+    #[test]
     fn cadangan_lama_dipindah_ke_folder_data() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = layout_for(dir.path());
