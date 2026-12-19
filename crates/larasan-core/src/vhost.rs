@@ -250,8 +250,11 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     // dilaporkan di catatan sinkronisasi.
     let tls = site.tls && crate::ssl::cert_aktif(layout, &site.name);
     if site.paused {
+        // Penanda Larasan wajib ada di baris pertama: berkas vhost tanpa
+        // penanda dianggap milik pengguna dan tidak pernah dibersihkan saat
+        // situsnya dihapus.
         return format!(
-            "# {} dijeda lewat Larasan, virtual host tidak aktif\n",
+            "{PENANDA_LARASAN}\n# {} dijeda lewat Larasan, virtual host tidak aktif\n",
             site.name
         );
     }
@@ -303,13 +306,44 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
             "    ServerName {}\n",
             site.hostname(&settings.tld)
         ));
+        // Alias www harus ada di kedua blok: tanpa itu www.<situs> lewat HTTPS
+        // dilayani virtual host lain yang kebetulan lebih dulu, sehingga
+        // pengguna melihat situs yang salah.
+        out.push_str(&format!(
+            "    ServerAlias www.{}\n",
+            site.hostname(&settings.tld)
+        ));
         out.push_str(&format!("    DocumentRoot \"{root}\"\n"));
+        // Aturan folder yang sama dengan blok HTTP. Tanpa blok ini, berkas
+        // httpd.conf bawaan (<Directory ".../htdocs"> dengan AllowOverride
+        // None) yang berlaku: .htaccess diabaikan, jadi tautan permanen
+        // WordPress/Laravel mati di HTTPS, dan DirectoryIndex index.php hilang
+        // sehingga alamat "/" menampilkan daftar berkas, bukan halaman depan.
+        out.push_str(&format!("    <Directory \"{root}\">\n"));
+        out.push_str("        Options FollowSymLinks\n");
+        out.push_str("        AllowOverride All\n");
+        out.push_str("        Require all granted\n");
+        out.push_str("    </Directory>\n");
+        out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
         out.push_str("    SSLEngine on\n");
         out.push_str(&format!("    SSLCertificateFile \"{cert}\"\n"));
         out.push_str(&format!("    SSLCertificateKeyFile \"{key}\"\n"));
         if site.php {
             out.push_str(&apache_php_block(php_port_situs(site, settings), "    "));
+            out.push_str("    DirectoryIndex index.php index.html\n");
+        } else {
+            out.push_str("    DirectoryIndex index.html index.htm\n");
         }
+        // Log situs juga untuk permintaan HTTPS: tanpa ini, permintaan HTTPS
+        // hanya tercatat di log utama Apache dan tidak di log situsnya.
+        out.push_str(&format!(
+            "    ErrorLog \"{logs}/{}-error.log\"\n",
+            site.name
+        ));
+        out.push_str(&format!(
+            "    CustomLog \"{logs}/{}-access.log\" combined\n",
+            site.name
+        ));
         out.push_str("</VirtualHost>\n");
     }
     out
@@ -320,8 +354,11 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
     // membuat nginx menolak menyala. Situsnya turun ke HTTP biasa.
     let tls = site.tls && crate::ssl::cert_aktif(layout, &site.name);
     if site.paused {
+        // Sama seperti Apache: penanda di baris pertama membuat berkas ini
+        // dikenali sebagai milik Larasan dan ikut dibersihkan saat situsnya
+        // dihapus.
         return format!(
-            "# {} dijeda lewat Larasan, server block tidak aktif\n",
+            "{PENANDA_LARASAN}\n# {} dijeda lewat Larasan, server block tidak aktif\n",
             site.name
         );
     }
@@ -382,12 +419,23 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str(&format!("    ssl_certificate \"{cert}\";\n"));
         out.push_str(&format!("    ssl_certificate_key \"{key}\";\n"));
         out.push_str("    index index.php index.html index.htm;\n");
+        // Log situs dan header keamanan harus ada di blok HTTPS juga: tanpa
+        // access_log, permintaan HTTPS tidak pernah tercatat di log situsnya.
+        out.push_str(&format!(
+            "    access_log \"{logs}/{}-access.log\";\n",
+            site.name
+        ));
+        out.push_str(&format!(
+            "    error_log \"{logs}/{}-error.log\";\n",
+            site.name
+        ));
         // Blok HTTPS harus menyajikan halaman dengan cara yang sama seperti
         // blok HTTP. Tanpa try_files, jalur dalam yang tidak punya berkas
         // fisik dijawab 404 hanya pada situs HTTPS, padahal situs HTTP yang
         // sama menyajikannya lewat index.php: halaman depan tampil, lalu
         // memuat ulang di /artikel/1 memberi 404.
         out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
+        out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
         if site.php {
             out.push_str("    location ~ \\.php$ {\n");
             out.push_str(&format!(
@@ -1056,6 +1104,131 @@ mod tests {
 
     fn layout_for(dir: &Path) -> Layout {
         Layout::new(dir)
+    }
+
+    /// Sertifikat uji yang benar-benar terbaca `ssl::cert_aktif`: isi DER yang
+    /// sama di berkas sertifikat dan kuncinya.
+    fn pasang_sertifikat(layout: &Layout, nama: &str) {
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder sertifikat");
+        let badan = "BwcH".repeat(32);
+        std::fs::write(
+            layout.cert_dir().join(format!("{nama}.pem")),
+            format!("-----BEGIN CERTIFICATE-----\n{badan}\n-----END CERTIFICATE-----\n"),
+        )
+        .expect("cert");
+        std::fs::write(
+            layout.cert_dir().join(format!("{nama}-key.pem")),
+            format!("-----BEGIN PRIVATE KEY-----\n{badan}\n-----END PRIVATE KEY-----\n"),
+        )
+        .expect("key");
+    }
+
+    /// Blok HTTPS nginx harus membawa header keamanan dan log situs yang sama
+    /// dengan blok HTTP. Tanpa itu situs yang dibuka lewat HTTPS tidak punya
+    /// nosniff, dan permintaan HTTPS-nya tidak tercatat di log situs.
+    #[test]
+    fn nginx_https_membawa_header_dan_log_seperti_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        let teks = nginx_server(&site, &settings, &layout);
+        assert!(teks.contains("ssl_certificate"), "prasyarat: blok HTTPS ada: {teks}");
+        assert_eq!(
+            teks.matches("X-Content-Type-Options").count(),
+            2,
+            "header nosniff harus ada di blok HTTP dan HTTPS: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-access.log").count(),
+            2,
+            "access_log situs harus ada di kedua blok: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-error.log").count(),
+            2,
+            "error_log situs harus ada di kedua blok: {teks}"
+        );
+    }
+
+    /// Virtual host HTTPS Apache harus memakai aturan folder, DirectoryIndex,
+    /// header, dan log yang sama dengan blok HTTP-nya.
+    ///
+    /// Tanpa `<Directory>` di blok HTTPS, berkas httpd.conf bawaan
+    /// (`AllowOverride None`) yang berlaku: .htaccess diabaikan, jadi tautan
+    /// permanen WordPress/Laravel mati hanya pada situs HTTPS. Tanpa
+    /// DirectoryIndex, alamat "/" menampilkan daftar berkas alih-alih
+    /// index.php.
+    #[test]
+    fn apache_https_membawa_aturan_folder_dan_index_seperti_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        let teks = apache_vhost(&site, &settings, &layout);
+        assert!(teks.contains("SSLEngine on"), "prasyarat: vhost HTTPS ada: {teks}");
+        assert_eq!(
+            teks.matches("AllowOverride All").count(),
+            2,
+            "blok Directory harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("DirectoryIndex").count(),
+            2,
+            "DirectoryIndex harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("X-Content-Type-Options").count(),
+            2,
+            "header nosniff harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("ServerAlias www.").count(),
+            2,
+            "alias www harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-error.log").count(),
+            2,
+            "ErrorLog situs harus ada di kedua vhost: {teks}"
+        );
+        assert_eq!(
+            teks.matches("-access.log").count(),
+            2,
+            "CustomLog situs harus ada di kedua vhost: {teks}"
+        );
+    }
+
+    /// Berkas vhost situs yang dijeda tetap ditulis dengan penanda Larasan.
+    ///
+    /// Penanda itu yang membuat berkasnya dikenali sebagai milik Larasan, jadi
+    /// tanpa penanda berkas vhost situs yang dihapus tidak pernah dibersihkan
+    /// dan menumpuk di folder vhost selamanya.
+    #[test]
+    fn vhost_situs_dijeda_berpenanda_dan_ikut_dibersihkan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("toko");
+        site.paused = true;
+        write_vhosts(&[site], &settings, &layout).expect("tulis vhost");
+        let apache = layout.vhost_dir().join("apache-toko.conf");
+        let nginx = layout.vhost_dir().join("nginx-toko.conf");
+        for path in [&apache, &nginx] {
+            let isi = std::fs::read_to_string(path).expect("vhost situs dijeda");
+            assert!(
+                isi.starts_with(PENANDA_LARASAN),
+                "berkas vhost situs dijeda harus berpenanda Larasan: {isi}"
+            );
+        }
+        let (_, changed, _) = write_vhosts(&[], &settings, &layout).expect("sinkronisasi");
+        assert!(changed, "menghapus situs harus dilaporkan sebagai perubahan");
+        assert!(!apache.exists(), "vhost Apache situs yang dihapus harus hilang");
+        assert!(!nginx.exists(), "vhost nginx situs yang dihapus harus hilang");
     }
 
     #[test]
