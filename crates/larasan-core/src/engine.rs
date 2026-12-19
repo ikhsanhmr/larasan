@@ -1643,7 +1643,30 @@ impl Larasan {
             Ok(text) => hosts::conflicting_lines(&text, &entries),
             Err(_) => Vec::new(),
         };
-        let hosts_changed = hosts::sync_file(&self.hosts_path, &entries)?;
+        let (hosts_changed, hosts_tak_terbaca) =
+            hosts::sync_file_terperinci(&self.hosts_path, &entries)?;
+        if !hosts_tak_terbaca.is_empty() {
+            // H-1: baris hosts yang bukan UTF-8 tidak menghalangi penulisan
+            // blok, tetapi pengguna harus tahu di mana barisnya.
+            let daftar = hosts_tak_terbaca
+                .iter()
+                .map(|nomor| nomor.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let pesan = format!(
+                "The hosts file has {} line(s) that are not valid UTF-8 (line {daftar}). Those lines were left byte for byte as they were, and the Larasan block was still written.",
+                hosts_tak_terbaca.len()
+            );
+            crate::cleanup::catat(&self.layout, &pesan);
+            if !self
+                .state
+                .load_notes
+                .iter()
+                .any(|catatan| catatan == &pesan)
+            {
+                self.state.load_notes.push(pesan);
+            }
+        }
         // B-07: Apache dan Nginx hanya membaca konfigurasi saat start, jadi
         // vhost baru tidak berlaku sampai server dimuat ulang. Tanpa langkah
         // ini UI melaporkan "paused." padahal situsnya masih terbuka.

@@ -196,15 +196,25 @@ pub fn backup_path(path: &Path) -> PathBuf {
 /// di luar blok terkelola ditulis kembali byte-per-byte, jadi encoding dan
 /// akhir baris berkas pengguna tidak pernah berubah.
 pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
+    sync_file_terperinci(path, entries).map(|(berubah, _)| berubah)
+}
+
+/// Seperti `sync_file`, tetapi juga mengembalikan nomor baris hosts yang tidak
+/// terbaca sebagai UTF-8, supaya pengguna bisa diberi tahu di mana barisnya.
+pub fn sync_file_terperinci(
+    path: &Path,
+    entries: &[(String, String)],
+) -> Result<(bool, Vec<usize>)> {
     let original: Vec<u8> = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
         Err(err) => return Err(Error::io(path, err)),
     };
 
+    let tak_terbaca = baris_tak_terbaca(&original);
     let updated = apply_block_bytes(&original, entries);
     if updated == original {
-        return Ok(false);
+        return Ok((false, tak_terbaca));
     }
 
     // Cadangan sekali sebelum perubahan pertama: kalau cadangan ditulis ulang
@@ -217,9 +227,10 @@ pub fn sync_file(path: &Path, entries: &[(String, String)]) -> Result<bool> {
     }
 
     // Tulis lewat berkas sementara lalu rename, supaya hosts tidak pernah
-    // setengah tertulis kalau proses berhenti di tengah.
-    crate::paths::write_atomic(path, &updated).map_err(|err| elevation_error(path, err))?;
-    Ok(true)
+    // setengah tertulis kalau proses berhenti di tengah. Berkas yang ditahan
+    // antivirus dicoba ulang sebentar sebelum menyerah.
+    tulis_dengan_ulang(path, &updated)?;
+    Ok((true, tak_terbaca))
 }
 
 /// Apakah satu baris (termasuk akhir barisnya) kosong.
@@ -343,15 +354,118 @@ pub fn apply_block_bytes(original: &[u8], entries: &[(String, String)]) -> Vec<u
     out
 }
 
+/// Apakah berkas membawa atribut hanya-baca (`FILE_ATTRIBUTE_READONLY` di
+/// Windows). Galat "access denied" pada berkas seperti ini bukan soal hak
+/// Administrator: atributnya yang harus dibersihkan dulu, dan itu hanya boleh
+/// dilakukan setelah pengguna setuju.
+pub fn hanya_baca(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.permissions().readonly())
+        .unwrap_or(false)
+}
+
+/// Membuang atribut hanya-baca. Hanya dipanggil setelah pengguna setuju:
+/// ini perubahan pada berkas sistem milik pengguna.
+pub fn bersihkan_hanya_baca(path: &Path) -> Result<()> {
+    let meta = std::fs::metadata(path).map_err(|err| Error::io(path, err))?;
+    #[cfg(windows)]
+    {
+        // Di Windows ini hanya membuang FILE_ATTRIBUTE_READONLY; ACL tidak
+        // disentuh, jadi tidak ada berkas yang menjadi world-writable seperti
+        // arti lint ini di Unix. Atributnya tetap hanya dibersihkan setelah
+        // pengguna setuju.
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            std::fs::set_permissions(path, perms).map_err(|err| Error::io(path, err))
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Hanya bit tulis pemilik yang ditambahkan: `set_readonly(false)` di
+        // Unix berarti 0o666 dan membuat berkas world-writable.
+        let baru = std::fs::Permissions::from_mode(meta.permissions().mode() | 0o200);
+        std::fs::set_permissions(path, baru).map_err(|err| Error::io(path, err))
+    }
+}
+
+/// Galat "sharing violation" (32) dan "lock violation" (33): berkas sedang
+/// dibuka program lain, biasanya antivirus atau editor. Ini bukan soal hak
+/// akses, jadi menyarankan "jalankan sebagai Administrator" justru menyesatkan.
+fn ditahan_program_lain(err: &std::io::Error) -> bool {
+    matches!(err.raw_os_error(), Some(32) | Some(33))
+}
+
 fn elevation(path: &Path, err: std::io::Error) -> Error {
+    if ditahan_program_lain(&err) {
+        // Bukan soal hak akses: memakai ElevationRequired akan menampilkan
+        // "needs Administrator rights" di depan kalimat ini, dan pengguna akan
+        // menjalankan ulang sebagai Administrator padahal itu tidak menolong.
+        return Error::config(format!(
+            "hosts file {} is open in another program (an antivirus or an editor is holding it). Close that program and try again",
+            path.display()
+        ));
+    }
     if err.kind() == ErrorKind::PermissionDenied {
-        Error::ElevationRequired(format!(
+        if hanya_baca(path) {
+            return Error::config(format!(
+                "hosts file {} is marked read-only, so it cannot be written. Larasan can clear the read-only attribute for you",
+                path.display()
+            ));
+        }
+        return Error::ElevationRequired(format!(
             "hosts file {} cannot be written without Administrator rights",
             path.display()
-        ))
-    } else {
-        Error::io(path, err)
+        ));
     }
+    Error::io(path, err)
+}
+
+/// Menulis hosts, dengan tiga percobaan ulang singkat khusus untuk berkas yang
+/// ditahan program lain. Antivirus biasanya melepas kunci dalam hitungan
+/// milidetik, dan satu percobaan ulang menghilangkan sebagian besar keluhan.
+fn tulis_dengan_ulang(path: &Path, isi: &[u8]) -> Result<()> {
+    let mut percobaan = 0;
+    loop {
+        match crate::paths::write_atomic(path, isi) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let ditahan = match &err {
+                    Error::Io { source, .. } => ditahan_program_lain(source),
+                    _ => false,
+                };
+                if !ditahan || percobaan >= 2 {
+                    return Err(elevation_error(path, err));
+                }
+                percobaan += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+    }
+}
+
+/// Nomor baris (1-based) yang bukan UTF-8 sah. hosts Windows sering memuat
+/// byte ANSI dari alat lama; baris seperti itu tidak boleh membuat seluruh
+/// fitur hosts gagal, tetapi pengguna harus tahu di mana barisnya.
+pub fn baris_tak_terbaca(original: &[u8]) -> Vec<usize> {
+    let mut hasil = Vec::new();
+    let mut nomor = 1;
+    let mut mulai = 0usize;
+    for (posisi, byte) in original.iter().enumerate() {
+        if *byte == b'\n' {
+            if std::str::from_utf8(&original[mulai..posisi]).is_err() {
+                hasil.push(nomor);
+            }
+            nomor += 1;
+            mulai = posisi + 1;
+        }
+    }
+    if mulai < original.len() && std::str::from_utf8(&original[mulai..]).is_err() {
+        hasil.push(nomor);
+    }
+    hasil
 }
 
 fn elevation_error(path: &Path, err: Error) -> Error {
@@ -553,5 +667,118 @@ mod tests {
         );
         let isi = std::fs::read_to_string(&path).expect("baca");
         assert_eq!(isi, "127.0.0.1 localhost\n", "hosts tidak boleh berubah");
+    }
+}
+
+#[cfg(test)]
+mod tes_h1_ht1 {
+    use super::*;
+
+    fn entri() -> Vec<(String, String)> {
+        vec![("127.0.0.1".to_string(), "situs-a.test".to_string())]
+    }
+
+    fn temp_hosts(isi: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("hosts");
+        std::fs::write(&path, isi).expect("hosts awal");
+        (dir, path)
+    }
+
+    #[test]
+    fn h1_hosts_ansi_1252_utuh_dan_blok_tetap_ditulis() {
+        // Berkas gaya Windows: CRLF, komentar ANSI 1252 (0xE9 = é), dan nama
+        // .test milik pengguna lain.
+        let mut asli: Vec<u8> = Vec::new();
+        asli.extend_from_slice(b"# Caf\xE9 punya pengguna\r\n");
+        asli.extend_from_slice(b"10.0.0.5\tlain.test\r\n");
+        asli.extend_from_slice(b"127.0.0.1\tlocalhost\r\n");
+        let (_dir, path) = temp_hosts(&asli);
+
+        let (berubah, tak_terbaca) = sync_file_terperinci(&path, &entri()).expect("sync");
+        assert!(berubah, "blok Larasan harus ditulis");
+        assert_eq!(tak_terbaca, vec![1], "baris 1 bukan UTF-8 sah");
+
+        let baru = std::fs::read(&path).expect("hosts baru");
+        // Di luar blok: byte demi byte, termasuk 0xE9 dan CRLF.
+        assert!(
+            baru.starts_with(b"# Caf\xE9 punya pengguna\r\n"),
+            "komentar ANSI harus utuh: {:?}",
+            String::from_utf8_lossy(&baru)
+        );
+        assert!(
+            baru.windows(b"10.0.0.5\tlain.test\r\n".len())
+                .any(|jendela| jendela == b"10.0.0.5\tlain.test\r\n"),
+            "nama .test lain harus utuh"
+        );
+        assert!(
+            baru.windows(b"127.0.0.1\tlocalhost".len())
+                .any(|jendela| jendela == b"127.0.0.1\tlocalhost"),
+            "localhost harus utuh"
+        );
+        // Blok Larasan tertulis, dan hanya satu blok.
+        let teks = String::from_utf8_lossy(&baru);
+        assert!(teks.contains("127.0.0.1\tsitus-a.test"), "{teks}");
+        assert_eq!(teks.matches(BEGIN).count(), 1, "{teks}");
+        // Sync kedua: tidak ada perubahan, tidak menulis.
+        let (berubah_lagi, _) = sync_file_terperinci(&path, &entri()).expect("sync kedua");
+        assert!(!berubah_lagi);
+    }
+
+    #[test]
+    fn h1_nomor_baris_tak_terbaca_dilaporkan_dengan_benar() {
+        let isi: &[u8] = b"baris satu\nbaris \xE9 dua\nbaris tiga\n";
+        assert_eq!(baris_tak_terbaca(isi), vec![2]);
+        assert!(baris_tak_terbaca(b"semua utf8\n").is_empty());
+    }
+
+    #[test]
+    fn ht1_tiga_sebab_tiga_pesan_berbeda() {
+        let (_dir, path) = temp_hosts(b"127.0.0.1 localhost\r\n");
+
+        // 1) Ditahan program lain (sharing violation 32).
+        let pesan = elevation(&path, std::io::Error::from_raw_os_error(32)).to_string();
+        assert!(pesan.contains("another program"), "{pesan}");
+        assert!(
+            pesan.contains("antivirus") || pesan.contains("editor"),
+            "{pesan}"
+        );
+        assert!(
+            !pesan.contains("Administrator"),
+            "bukan soal hak akses: {pesan}"
+        );
+
+        // 2) Hak akses benar-benar kurang (access denied 5, berkas biasa).
+        // Kind dipakai, bukan nomor: di Windows access denied = 5, di Linux
+        // errno 5 justru EIO.
+        let ditolak = || std::io::Error::new(ErrorKind::PermissionDenied, "access denied");
+        let pesan = elevation(&path, ditolak()).to_string();
+        assert!(pesan.contains("Administrator rights"), "{pesan}");
+        assert!(!pesan.contains("read-only"), "{pesan}");
+
+        // 3) Berkas ber-atribut hanya-baca (access denied 5 + atribut).
+        let mut perms = std::fs::metadata(&path).expect("meta").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).expect("readonly");
+        assert!(hanya_baca(&path));
+        let pesan = elevation(&path, ditolak()).to_string();
+        assert!(pesan.contains("read-only"), "{pesan}");
+        assert!(
+            pesan.contains("clear the read-only attribute"),
+            "pengguna harus ditawari membersihkan atributnya: {pesan}"
+        );
+        // Membersihkan atribut hanya terjadi kalau dipanggil.
+        bersihkan_hanya_baca(&path).expect("bersihkan");
+        assert!(!hanya_baca(&path));
+    }
+
+    #[test]
+    fn ht1_galat_lain_tetap_galat_berkas_biasa() {
+        let (_dir, path) = temp_hosts(b"");
+        let err = elevation(&path, std::io::Error::from_raw_os_error(2));
+        assert!(
+            matches!(err, Error::Io { .. }),
+            "bukan galat hak akses: {err}"
+        );
     }
 }

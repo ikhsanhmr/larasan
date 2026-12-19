@@ -99,6 +99,21 @@ fn pindahkan_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Nama isi sebuah folder (maksimal delapan), untuk menyebut apa yang
+/// tertinggal saat pemindahan gagal.
+fn daftar_isi(folder: &Path) -> Vec<String> {
+    let Ok(isi) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut nama: Vec<String> = isi
+        .flatten()
+        .map(|item| item.file_name().to_string_lossy().to_string())
+        .collect();
+    nama.sort();
+    nama.truncate(8);
+    nama
+}
+
 fn salin_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(baru)?;
     for item in std::fs::read_dir(lama)? {
@@ -367,11 +382,22 @@ impl Layout {
                     lama.display(),
                     baru.display()
                 )),
-                Err(err) => catatan.push(format!(
-                    "{label} could not be moved from {} to {} ({err}), so they stay in the app folder and will be lost if Larasan is uninstalled",
-                    lama.display(),
-                    baru.display()
-                )),
+                Err(err) => {
+                    // Sebut berkas yang tertinggal, bukan hanya "gagal":
+                    // pengguna yang melihat folder lama masih ada perlu tahu
+                    // isinya apa.
+                    let sisa = daftar_isi(&lama);
+                    let rincian = if sisa.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" The files still there: {}.", sisa.join(", "))
+                    };
+                    catatan.push(format!(
+                        "{label} could not be moved from {} to {} ({err}), so they stay in the app folder and will be lost if Larasan is uninstalled.{rincian}",
+                        lama.display(),
+                        baru.display()
+                    ))
+                }
             }
         }
         catatan
