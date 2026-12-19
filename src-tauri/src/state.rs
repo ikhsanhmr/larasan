@@ -100,16 +100,6 @@ impl Kegiatan {
             Kegiatan::Pembersihan => "a cleanup is still running",
         }
     }
-
-    fn slot(self) -> &'static str {
-        match self {
-            Kegiatan::Backup => "backup",
-            Kegiatan::Restore => "restore",
-            Kegiatan::Composer => "composer",
-            Kegiatan::Komponen => "component",
-            Kegiatan::Pembersihan => "cleanup",
-        }
-    }
 }
 
 /// Penghitung pekerjaan berjalan. Satu penghitung per jenis, supaya pesan yang
@@ -148,18 +138,15 @@ impl Activity {
     }
 
     fn yang_berjalan(&self) -> Option<Kegiatan> {
-        for kegiatan in [
+        [
             Kegiatan::Restore,
             Kegiatan::Backup,
             Kegiatan::Komponen,
             Kegiatan::Composer,
             Kegiatan::Pembersihan,
-        ] {
-            if self.counter(kegiatan).load(Ordering::SeqCst) > 0 {
-                return Some(kegiatan);
-            }
-        }
-        None
+        ]
+        .into_iter()
+        .find(|kegiatan| self.counter(*kegiatan).load(Ordering::SeqCst) > 0)
     }
 }
 
@@ -445,14 +432,18 @@ mod tests {
     /// Penanda pekerjaan harus lepas walau pekerjaannya gagal di tengah. Ini
     /// yang membuat pemasangan pembaruan tidak tertahan selamanya gara-gara
     /// satu restore yang galat.
+    /// Pekerjaan yang gagal di tengah: penjaganya lepas lewat `Drop`, bukan
+    /// lewat jalur sukses.
+    fn pekerjaan_gagal(activity: &Arc<Activity>) -> Result<(), String> {
+        let _penjaga = mulai(activity, Kegiatan::Restore);
+        assert_eq!(activity.yang_berjalan(), Some(Kegiatan::Restore));
+        Err("restore failed halfway".to_string())
+    }
+
     #[test]
     fn penanda_lepas_walau_pekerjaan_gagal() {
         let activity = Arc::new(Activity::default());
-        let hasil: Result<(), String> = (|| {
-            let _penjaga = mulai(&activity, Kegiatan::Restore);
-            assert_eq!(activity.yang_berjalan(), Some(Kegiatan::Restore));
-            Err("restore failed halfway".to_string())
-        })();
+        let hasil = pekerjaan_gagal(&activity);
         assert!(hasil.is_err());
         assert!(
             activity.yang_berjalan().is_none(),
@@ -471,6 +462,22 @@ mod tests {
         assert_eq!(activity.yang_berjalan(), Some(Kegiatan::Composer));
         drop(dua);
         assert!(activity.yang_berjalan().is_none());
+    }
+
+    /// Setiap jenis pekerjaan punya kalimat sendiri; pesan yang salah menyebut
+    /// pekerjaan yang menahan pemasangan lebih membingungkan daripada tidak ada
+    /// pesan.
+    #[test]
+    fn setiap_kegiatan_punya_alasan() {
+        for kegiatan in [
+            Kegiatan::Backup,
+            Kegiatan::Restore,
+            Kegiatan::Composer,
+            Kegiatan::Komponen,
+            Kegiatan::Pembersihan,
+        ] {
+            assert!(!kegiatan.alasan().is_empty());
+        }
     }
 
     /// Pelepasan berlebih tidak boleh membuat penghitung di bawah nol: kalau
