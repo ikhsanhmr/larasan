@@ -8635,6 +8635,47 @@ fn include_di_luar_apache(
     None
 }
 
+/// Menyesuaikan satu direktif di berkas konfigurasi tanpa membuang baris lain.
+///
+/// B-22: dulu port berubah berarti seluruh berkas ditulis ulang dari templat,
+/// sehingga komentar dan suntingan pengguna di my.ini, httpd.conf, dan
+/// nginx.conf hilang. Fungsi ini hanya menyentuh baris direktif yang
+/// dimaksud: baris aktif pertama diganti nilainya, baris aktif lain dengan
+/// kunci yang sama dikomentari, dan semua baris lain dipertahankan apa adanya.
+pub fn sesuaikan_direktif(konten: &str, kunci: &str, nilai: &str) -> String {
+    let kunci_kecil = kunci.to_ascii_lowercase();
+    let mut hasil: Vec<String> = Vec::new();
+    let mut sudah = false;
+    for baris in konten.lines() {
+        let tanpa_spasi = baris.trim_start();
+        let aktif = !tanpa_spasi.starts_with('#') && !tanpa_spasi.starts_with(';');
+        let nama = tanpa_spasi
+            .split(|c: char| c.is_whitespace() || c == '=')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if aktif && nama == kunci_kecil {
+            if !sudah {
+                hasil.push(format!("{kunci} = {nilai}"));
+                sudah = true;
+            } else {
+                // Direktif ganda: hanya satu yang boleh aktif.
+                hasil.push(format!("# {baris}"));
+            }
+            continue;
+        }
+        hasil.push(baris.to_string());
+    }
+    if !sudah {
+        hasil.push(format!("{kunci} = {nilai}"));
+    }
+    let mut teks = hasil.join("\n");
+    if konten.ends_with('\n') || !konten.is_empty() {
+        teks.push('\n');
+    }
+    teks
+}
+
 /// Semua berkas di dalam folder Include, rekursif dengan batas kedalaman.
 fn kumpulkan_berkas_folder(
     dir: &std::path::Path,
@@ -9685,6 +9726,29 @@ mod tes_a1_a2 {
 #[cfg(test)]
 mod tes_migrasi_layar {
     use super::*;
+
+    #[test]
+    fn b22_sesuaikan_direktif_mempertahankan_suntingan_dan_hanya_satu_baris_aktif() {
+        // 1. Direktif tak dikenal dan komentar pengguna dipertahankan.
+        let awal = "# dibuat otomatis oleh Larasan\nport = 3306\n# suntingan saya\nmax_connections = 500\n";
+        let hasil = sesuaikan_direktif(awal, "port", "3307");
+        assert!(hasil.contains("port = 3307"), "{hasil}");
+        assert!(hasil.contains("# suntingan saya"), "{hasil}");
+        assert!(hasil.contains("max_connections = 500"), "{hasil}");
+        assert!(!hasil.contains("port = 3306"), "{hasil}");
+
+        // 2. Dua baris port aktif: hanya satu yang tersisa aktif.
+        let awal = "port = 3306\nport = 3306\n";
+        let hasil = sesuaikan_direktif(awal, "port", "3307");
+        assert_eq!(hasil.matches("port = 3307").count(), 1, "{hasil}");
+        assert_eq!(hasil.matches("# port = 3306").count(), 1, "{hasil}");
+
+        // 3. Baris port lama yang sudah dikomentari pengguna tidak dihidupkan.
+        let awal = "# port = 3306\nport = 3306\n";
+        let hasil = sesuaikan_direktif(awal, "port", "3307");
+        assert!(hasil.contains("# port = 3306"), "{hasil}");
+        assert_eq!(hasil.matches("port = 3307").count(), 1, "{hasil}");
+    }
 
     #[test]
     fn m1_proyek_tertinggal_memakai_layar_kegagalan_bukan_hanya_banner() {
