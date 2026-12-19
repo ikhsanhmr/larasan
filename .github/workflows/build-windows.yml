@@ -17,9 +17,69 @@ permissions:
   contents: read
 
 jobs:
+  gerbang:
+    name: Gerbang sebelum rilis (fmt + clippy + tes inti)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Penjaga termurah dan paling menentukan, dijalankan lebih dulu supaya
+      # cabang yang belum pernah lulus CI ditolak sebelum apa pun dikompilasi.
+      # Dua syarat: run CI terbaru di main harus hijau, dan commit yang
+      # ditandai harus leluhur dari commit yang diuji run itu.
+      - name: Tag harus lulus CI terbaru di main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&per_page=1"
+          runs=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$api")
+          ci_sha=$(echo "$runs" | jq -r '.workflow_runs[0].head_sha // empty')
+          ci_koncl=$(echo "$runs" | jq -r '.workflow_runs[0].conclusion // empty')
+          if [ -z "$ci_sha" ]; then
+            echo "::error::tidak ada run CI di main; rilis ditolak"
+            exit 1
+          fi
+          if [ "$ci_koncl" != "success" ]; then
+            echo "::error::run CI terbaru di main belum hijau (conclusion: ${ci_koncl:-belum selesai}). Rilis ditolak sampai main hijau."
+            exit 1
+          fi
+          git fetch --no-tags origin "$ci_sha" >/dev/null 2>&1 || true
+          if git merge-base --is-ancestor "$sha" "$ci_sha"; then
+            echo "OK: $sha adalah leluhur dari CI hijau $ci_sha"
+          else
+            echo "::error::$sha bukan leluhur dari commit yang lulus CI terbaru di main ($ci_sha). Rilis ditolak: commit ini belum lulus CI di main."
+            exit 1
+          fi
+
+      # tauri build tidak memakai -D warnings, jadi warning tingkat lint
+      # (mis. dead_code) bisa lolos ke rilis. Clippy -D warnings di sini yang
+      # menahannya sebelum apa pun dibangun atau diunggah.
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy seluruh workspace (crate inti)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tes crate inti
+        run: cargo test -p larasan-core
+
   build:
     name: Installer Windows x64 (NSIS + MSI)
     runs-on: windows-latest
+    needs: gerbang
     outputs:
       version: ${{ steps.versi.outputs.version }}
     steps:
