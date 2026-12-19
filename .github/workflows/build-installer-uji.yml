@@ -87,7 +87,7 @@ jobs:
             $isi = Get-Content $nsi.FullName -Raw
             if ($isi -match "installer-hooks\.nsh") { Write-Host "Skrip NSIS hasil generate memuat installer-hooks.nsh: OK" }
             else { Write-Error "Skrip NSIS hasil generate TIDAK memuat installer-hooks.nsh"; exit 1 }
-            foreach ($pola in @("Delete app data", "PREUNINSTALL")) {
+            foreach ($pola in @("NSIS_HOOK_PREUNINSTALL", "Larasan keeps your work")) {
               if ($isi -match [regex]::Escape($pola)) { Write-Host "Teks '$pola' ada di skrip NSIS hasil generate" }
               else { Write-Host "Teks '$pola' tidak ada di skrip NSIS hasil generate" }
             }
@@ -97,7 +97,7 @@ jobs:
           $setup = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($setup) {
             $teks = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($setup.FullName))
-            foreach ($pola in @("Delete app data", "PREUNINSTALL")) {
+            foreach ($pola in @("NSIS_HOOK_PREUNINSTALL", "Larasan keeps your work")) {
               if ($teks.Contains($pola)) { Write-Host "Teks '$pola' ditemukan di dalam installer" }
               else { Write-Host "Teks '$pola' tidak ditemukan di dalam installer; isi skrip NSIS terkompresi, jadi ini bukan bukti gagal" }
             }
