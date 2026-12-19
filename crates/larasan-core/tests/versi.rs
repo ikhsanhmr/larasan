@@ -133,3 +133,42 @@ fn versi_about_sama_dengan_versi_biner() {
         menyimpang.join(", ")
     );
 }
+
+/// Tidak ada tempat lain di UI yang menulis nomor versi sendiri. Judul jendela
+/// ("Larasan 2026 v0.1.13") memakai konstanta VERSION yang dibuat dari
+/// Cargo.toml, dan uji ini merah kalau ada berkas lain di ui/src yang menulis
+/// nomor versi langsung.
+#[test]
+fn tidak_ada_nomor_versi_lain_di_ui() {
+    let akar = akar_repo();
+    let src = akar.join("ui").join("src");
+    let mut pelanggaran: Vec<String> = Vec::new();
+    let mut berkas: Vec<PathBuf> = std::fs::read_dir(&src)
+        .expect("ui/src")
+        .flatten()
+        .map(|item| item.path())
+        .filter(|path| path.extension().map(|ext| ext == "ts").unwrap_or(false))
+        .collect();
+    berkas.sort();
+    for path in berkas {
+        let nama = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        if nama == "version.ts" {
+            continue;
+        }
+        let teks = baca(&path);
+        // Pola nomor versi aplikasi: 0.1.<angka>, sama dengan versi biner saat
+        // uji ini ditulis. Nomor lain (mis. versi Apache) tidak cocok pola ini.
+        if teks.contains(VERSI_BINER) {
+            pelanggaran.push(format!("{nama} menulis {VERSI_BINER}"));
+        }
+    }
+    assert!(
+        pelanggaran.is_empty(),
+        "nomor versi aplikasi hanya boleh ada di ui/src/version.ts (dibuat dari Cargo.toml): {}",
+        pelanggaran.join(", ")
+    );
+}

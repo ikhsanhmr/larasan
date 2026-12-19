@@ -1690,6 +1690,17 @@ impl Larasan {
             }
         }
 
+        // B-19: situs yang meminta HTTPS tetapi sertifikatnya sudah tidak ada
+        // turun ke HTTP biasa (lihat apache_vhost/nginx_server), dan keadaannya
+        // disebut di catatan supaya pengguna tahu kenapa HTTPS-nya hilang.
+        for site in &sites {
+            if site.tls && !crate::ssl::has_cert(&self.layout, &site.name) {
+                catatan_phpmyadmin.push(format!(
+                    "the certificate for {} is gone, so the site is served over http until you create a new certificate",
+                    site.hostname(&self.state.settings.tld)
+                ));
+            }
+        }
         let (written, vhosts_changed) =
             vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
         let entries = vhost::hosts_entries(&sites, &self.state.settings);

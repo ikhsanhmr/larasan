@@ -243,6 +243,12 @@ fn php_port_situs(site: &Site, settings: &Settings) -> u16 {
 }
 
 pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String {
+    // B-19: sertifikat yang sudah tidak ada tidak boleh tetap dirujuk. Dulu
+    // vhost HTTPS menunjuk berkas yang hilang, dan web server menolak menyala
+    // sama sekali (Apache: AH00526/AH02565) sehingga SEMUA situs ikut mati.
+    // Situs yang sertifikatnya hilang turun ke HTTP biasa, dan keadaannya
+    // dilaporkan di catatan sinkronisasi.
+    let tls = site.tls && crate::ssl::has_cert(layout, &site.name);
     if site.paused {
         return format!(
             "# {} dijeda lewat Larasan, virtual host tidak aktif\n",
@@ -270,7 +276,7 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     out.push_str("        Require all granted\n");
     out.push_str("    </Directory>\n");
     out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
-    if site.tls {
+    if tls {
         out.push_str("    Header always set Strict-Transport-Security \"max-age=31536000\"\n");
     }
     if site.php {
@@ -289,7 +295,7 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     ));
     out.push_str("</VirtualHost>\n");
 
-    if site.tls {
+    if tls {
         let cert = layout.config_path(&layout.cert_dir().join(format!("{}.pem", site.name)));
         let key = layout.config_path(&layout.cert_dir().join(format!("{}-key.pem", site.name)));
         out.push_str(&format!("\n<VirtualHost *:{}>\n", settings.https_port));
@@ -310,6 +316,9 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
 }
 
 pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String {
+    // B-19: sama seperti Apache, server block HTTPS yang sertifikatnya hilang
+    // membuat nginx menolak menyala. Situsnya turun ke HTTP biasa.
+    let tls = site.tls && crate::ssl::has_cert(layout, &site.name);
     if site.paused {
         return format!(
             "# {} dijeda lewat Larasan, server block tidak aktif\n",
@@ -357,7 +366,7 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
     }
     out.push_str("}\n");
 
-    if site.tls {
+    if tls {
         let cert = layout.config_path(&layout.cert_dir().join(format!("{}.pem", site.name)));
         let key = layout.config_path(&layout.cert_dir().join(format!("{}-key.pem", site.name)));
         out.push_str("\nserver {\n");
@@ -841,6 +850,60 @@ mod tests {
         assert!(validate_name("toko online").is_err());
         assert!(validate_name("").is_err());
         assert!(validate_name("-awal").is_err());
+    }
+
+    /// B-19: situs yang meminta HTTPS tetapi sertifikatnya hilang tidak boleh
+    /// tetap menghasilkan vhost HTTPS. Dulu web server menolak menyala sama
+    /// sekali karena berkas sertifikat yang dirujuk tidak ada, dan SEMUA situs
+    /// ikut mati. Uji ini merah kalau syarat has_cert dicabut.
+    #[test]
+    fn situs_tls_tanpa_sertifikat_turun_ke_http() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = crate::paths::Layout::with_home(
+            dir.path(),
+            dir.path().join("home"),
+            dir.path().join("home/www"),
+        );
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        assert!(
+            !crate::ssl::has_cert(&layout, "blog"),
+            "prasyarat: sertifikat belum ada"
+        );
+        let apache = apache_vhost(&site, &settings, &layout);
+        assert!(
+            !apache.contains("SSLEngine on"),
+            "tanpa sertifikat tidak boleh ada vhost HTTPS: {apache}"
+        );
+        assert!(!apache.contains("SSLCertificateFile"), "{apache}");
+        let nginx = nginx_server(&site, &settings, &layout);
+        assert!(
+            !nginx.contains("ssl_certificate"),
+            "tanpa sertifikat tidak boleh ada server block HTTPS: {nginx}"
+        );
+
+        // Dengan sertifikat yang benar-benar ada, vhost HTTPS kembali dibuat.
+        std::fs::create_dir_all(layout.cert_dir()).expect("folder sertifikat");
+        // Isi DER yang sama di kedua berkas: pasangan cocok, dan has_cert
+        // menerimanya seperti sertifikat mkcert yang sah.
+        let badan = "BwcH".repeat(32);
+        std::fs::write(
+            layout.cert_dir().join("blog.pem"),
+            format!("-----BEGIN CERTIFICATE-----\n{badan}\n-----END CERTIFICATE-----\n"),
+        )
+        .expect("cert");
+        std::fs::write(
+            layout.cert_dir().join("blog-key.pem"),
+            format!("-----BEGIN PRIVATE KEY-----\n{badan}\n-----END PRIVATE KEY-----\n"),
+        )
+        .expect("key");
+        assert!(
+            crate::ssl::has_cert(&layout, "blog"),
+            "sertifikat uji harus terbaca"
+        );
+        let apache = apache_vhost(&site, &settings, &layout);
+        assert!(apache.contains("SSLEngine on"), "{apache}");
     }
 
     /// B-24: berkas vhost buatan pengguna tidak dihapus oleh sinkronisasi.
