@@ -1389,6 +1389,12 @@ select:focus-visible,
   .keadaan-rincian { margin: var(--sp-2, 4px) 0; }
 }
 
+/* Salinan lain berjalan: daftar situs dan kepala tabelnya tidak boleh tampil
+   di bawah kartu, termasuk kalau polling memicu render ulang. */
+body.konflik-instance #site-list,
+body.konflik-instance #site-head,
+body.konflik-instance #sites-empty { display: none !important; }
+
 /* Layar kegagalan migrasi: menutupi daftar situs sampai pengguna memilih. */
 .migrasi-panel { max-width: 620px; margin: 24px auto; padding: 18px 20px; border: 1px solid var(--border); border-left: 4px solid var(--banner-error-fg, #B3261E); border-radius: 8px; background: var(--panel-bg, #FFFFFF); }
 .migrasi-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--fg); }

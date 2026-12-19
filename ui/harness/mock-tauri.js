@@ -246,6 +246,17 @@
         }
         return snap;
       }
+      // konflik=1: salinan Larasan lain memakai folder data yang sama.
+      if (cmd === "instance_conflict") {
+        if (PARAMS.get("konflik") === "1") {
+          return {
+            pid: 4321,
+            exe: "C:\\Larasan\\Larasan.exe",
+            data: "C:\\Users\\Muhammad Ikhsan\\AppData\\Larasan",
+          };
+        }
+        return null;
+      }
       if (cmd === "service_status") {
         if (PARAMS.get("norun") === "1") {
           return SNAPSHOT.services.map((s) => ({ ...s, running: false, pid: null, uptime_secs: null }));

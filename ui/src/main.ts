@@ -2434,6 +2434,14 @@ function renderKonflikInstance(info: {
   box.innerHTML = "";
   box.classList.remove("hidden");
 
+  // Penanda di body: daftar situs dan kepala tabelnya disembunyikan lewat CSS
+  // juga, supaya render berikutnya (mis. dari polling status) tidak
+  // memunculkannya lagi di bawah kartu.
+  document.body.classList.add("konflik-instance");
+  el("site-list").classList.add("hidden");
+  el("site-head").classList.add("hidden");
+  el("sites-empty").classList.add("hidden");
+
   const title = document.createElement("h2");
   title.className = "keadaan-judul";
   title.textContent = "Larasan is already running.";
@@ -2481,6 +2489,15 @@ function renderSites(sites: SiteView[]): void {
   list.innerHTML = "";
   empty.innerHTML = "";
 
+  // Kartu "salinan lain berjalan" menutupi daftar situs. Kepala tabelnya ikut
+  // disembunyikan, karena kepala tanpa baris membuat layar terlihat rusak.
+  if (konflikInstance) {
+    list.classList.add("hidden");
+    head.classList.add("hidden");
+    empty.classList.add("hidden");
+    return;
+  }
+
   // Migrasi data lama yang gagal: daftar situs TIDAK boleh bisa dipakai,
   // karena daftar kosong membuat pengguna mengira situsnya hilang. Panel ini
   // menutupinya sampai pengguna memilih salah satu jalan keluar.
@@ -2518,21 +2535,7 @@ function renderSites(sites: SiteView[]): void {
       siteFilter = "";
       const input = el<HTMLInputElement>("site-search");
       input.value = "";
-      // Salinan lain berjalan: jendela ini hanya memberi tahu, tidak menyentuh
-  // apa pun. Diperiksa sebelum snapshot dimuat.
-  void (async () => {
-    try {
-      const konflik = await call<{ pid: number; exe: string | null; data: string | null } | null>(
-        "instance_conflict",
-      );
-      if (konflik) {
-        renderKonflikInstance(konflik);
-      }
-    } catch {
-      // Build lama tanpa perintah ini: tidak ada konflik yang bisa dilaporkan.
-    }
-  })();
-  renderSites(snapshot?.sites ?? []);
+      renderSites(snapshot?.sites ?? []);
     });
     empty.classList.remove("hidden");
     empty.append(note, clear);
@@ -5430,11 +5433,39 @@ function startStatusPolling(): void {
   }, 3000);
 }
 
+/// Salinan Larasan lain yang memakai folder data yang sama. Jendela ini hanya
+/// memberi tahu, tidak menyentuh apa pun, jadi pemeriksaannya ada di jalur
+/// pembukaan sebelum snapshot dimuat: kalau ditaruh di penangan tombol, kartunya
+/// tidak pernah tampil untuk orang yang baru membuka Larasan kedua kali.
+let konflikInstance = false;
+
+async function periksaKonflikInstance(): Promise<boolean> {
+  try {
+    const konflik = await invoke<{ pid: number; exe: string | null; data: string | null } | null>(
+      "instance_conflict",
+    );
+    if (!konflik) {
+      return false;
+    }
+    konflikInstance = true;
+    renderKonflikInstance(konflik);
+    return true;
+  } catch {
+    // Build lama tanpa perintah ini: tidak ada konflik yang bisa dilaporkan.
+    return false;
+  }
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   wire();
   pasangPintasanZoom();
   syncBannerSpace();
-  void refresh();
+  void (async () => {
+    if (await periksaKonflikInstance()) {
+      return;
+    }
+    await refresh();
+  })();
   startStatusPolling();
 });
 

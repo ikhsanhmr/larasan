@@ -21,23 +21,31 @@ pub fn run() -> Result<(), String> {
     // terblokir, tanpa engine, supaya pengguna melihat penjelasan (keadaan 2
     // katalog) dan bisa menutupnya sendiri. Tidak ada state atau berkas hosts
     // yang disentuh karena AppState::blocked tidak membuka engine.
-    let konflik = match larasan_core::instance::InstanceLock::acquire(layout.lock_file()) {
-        Ok(lock) => {
-            drop(lock);
-            None
-        }
-        Err(larasan_core::instance::LockError::AlreadyRunning(pid)) => {
-            let exe = std::env::current_exe()
-                .ok()
-                .map(|path| path.display().to_string());
-            Some(state::Konflik {
-                pid,
-                exe,
-                data: Some(layout.data().display().to_string()),
-            })
-        }
-        Err(err) => return Err(err.to_string()),
-    };
+    // Kunci harus hidup selama proses. Dulu kunci dilepas sesudah diambil
+    // (drop(lock)), jadi jendela kedua yang dibuka beberapa saat kemudian
+    // lolos, membuka engine pada folder data yang sama, lalu cleanup_orphans
+    // di jendela kedua mematikan Apache/MySQL milik jendela pertama. Kunci
+    // disimpan di variabel yang hidup sampai run() selesai.
+    let (kunci_instance, konflik) =
+        match larasan_core::instance::InstanceLock::acquire(layout.lock_file()) {
+            Ok(lock) => (Some(lock), None),
+            Err(larasan_core::instance::LockError::AlreadyRunning(pid)) => {
+                let exe = std::env::current_exe()
+                    .ok()
+                    .map(|path| path.display().to_string());
+                (
+                    None,
+                    Some(state::Konflik {
+                        pid,
+                        exe,
+                        data: Some(layout.data().display().to_string()),
+                    }),
+                )
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+    // Kunci dipegang sampai proses selesai, bukan dilepas di sini.
+    let _kunci_instance = kunci_instance;
 
     // Sisa folder unduhan pembaruan di %TEMP%\larasan-<versi>-updater-<acak>:
     // proses keluar sebelum folder itu dihapus, dan plugin updater sengaja

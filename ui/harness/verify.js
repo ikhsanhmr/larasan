@@ -1209,6 +1209,31 @@ const openPath = async (doc, labels) => {
     f.remove();
   }
 
+  // T19: dengan salinan lain berjalan, kartu harus tampil saat jendela
+  // dibuka, tanpa satu pun tindakan pengguna, dan kepala tabel situs tidak
+  // boleh menggantung di bawahnya.
+  {
+    const f = await frame("konflik=1");
+    const w = f.contentWindow;
+    const d = w.document;
+    const kartu = d.getElementById("dashboard-error");
+    const terlihat = !kartu.classList.contains("hidden") &&
+      kartu.textContent.includes("Larasan is already running");
+    const kepala = d.getElementById("site-head");
+    // Kepala tabel disembunyikan lewat kelas atau CSS body.konflik-instance.
+    const kepalaTersembunyi = kepala.classList.contains("hidden") ||
+      w.getComputedStyle(kepala).display === "none";
+    const panggilan = w.__CALLS__.filter((c) => c.cmd === "instance_conflict").length;
+    ok("kartu salinan lain berjalan tampil saat jendela dibuka tanpa tindakan pengguna",
+      terlihat && kepalaTersembunyi && panggilan === 1,
+      "kartu " + (terlihat ? "tampil" : "TIDAK") +
+        ", kepala tabel " + (kepalaTersembunyi ? "tersembunyi" : "TERLIHAT") +
+        ", instance_conflict " + panggilan + " kali" +
+        ", body '" + d.body.className + "'" +
+        ", display " + w.getComputedStyle(kepala).display);
+    f.remove();
+  }
+
   // Kartu kegagalan pemindahan pada jendela minimum 860x560: kartu harus muat
   // dan semua tombolnya terlihat tanpa menggulir, karena inilah layar pertama
   // yang dilihat pemilik kalau pemindahan folder data gagal.
