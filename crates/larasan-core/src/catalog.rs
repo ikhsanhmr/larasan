@@ -100,7 +100,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             Some("Apache24"),
-            "Official Windows build from Apache Lounge. Apache Lounge names its archives with the build date, so the version is the full build token from the download page, for example 2.4.72-261209. Paste the SHA256 from the vendor's .txt checksum file before installing.",
+            "Official Windows build from Apache Lounge. Apache Lounge names its archives with the build date, so the version is the full build token from the download page, for example 2.4.72-261209. Paste the SHA256 from the vendor's .txt checksum file before installing. Licence: Apache License 2.0.",
         ),
         template(
             "nginx",
@@ -122,7 +122,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             None,
-            "Official windows.php.net build. The toolkit follows the branch: 8.3 and older use vs16, 8.4 and 8.5 use vs17, 8.6 and newer use vs18. Copy the sha256 value from the official releases.json into the checksum field.",
+            "Official windows.php.net build. The toolkit follows the branch: 8.3 and older use vs16, 8.4 and 8.5 use vs17, 8.6 and newer use vs18. Copy the sha256 value from the official releases.json into the checksum field. Licence: PHP License 3.01.",
         ),
         template(
             "mariadb",
@@ -133,7 +133,7 @@ pub fn templates() -> Vec<ComponentTemplate> {
             None,
             InstallKind::Zip,
             None,
-            "Official MariaDB archive. The checksum is published on the MariaDB release page.",
+            "Official MariaDB archive. The checksum is published on the MariaDB release page. Licence: GNU GPL version 2; the source for the exact version is linked from LICENSE-BUNDLED.txt.",
         ),
         template(
             "node",
@@ -292,6 +292,28 @@ pub fn file_name_from_url(url: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Katalog harus menyebut lisensi komponen yang ikut dipasang, supaya
+    /// pengguna bisa membacanya sebelum memasang, bukan sesudah.
+    #[test]
+    fn katalog_menyebut_lisensi_komponen_bawaan() {
+        let semua = templates();
+        for (id, lisensi) in [
+            ("apache", "Apache License 2.0"),
+            ("php", "PHP License 3.01"),
+            ("mariadb", "GNU GPL version 2"),
+        ] {
+            let item = semua
+                .iter()
+                .find(|item| item.id == id)
+                .unwrap_or_else(|| panic!("{id} harus ada di katalog"));
+            assert!(
+                item.notes.contains(lisensi),
+                "katalog {id} harus menyebut \"{lisensi}\": {}",
+                item.notes
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
