@@ -3460,6 +3460,9 @@ function openSiteDetail(name: string): void {
       ["Composer update", "update"],
     ] as Array<[string, "install" | "update"]>) {
       const button = actionButton(label, () => runComposer(action));
+      // Gaya tombol yang sama dengan tombol lain di kartu ini; tanpa ini
+      // keduanya tampil sebagai teks biasa dan pengguna mengira bukan tombol.
+      button.classList.add("panel-btn");
       button.title = `Run composer ${action} in this site folder; the output goes to the site log`;
       composerButtons.push(button);
       composerBox.appendChild(button);

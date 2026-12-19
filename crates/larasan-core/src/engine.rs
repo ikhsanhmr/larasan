@@ -301,6 +301,12 @@ pub struct Larasan {
     /// Hak Administrator tidak berubah selama proses hidup, dan memeriksanya
     /// berarti membuat proses `net session` baru. Jadi dihitung sekali.
     elevated: bool,
+    /// Pekerjaan database yang sedang berjalan ("backup" atau "restore").
+    ///
+    /// Hanya di memori. Dua dump yang berjalan bersamaan bisa saling menimpa
+    /// berkas sementaranya, dan backup otomatis yang mulai di tengah restore
+    /// memotret database yang setengah dipulihkan.
+    sibuk: Option<&'static str>,
     /// Versi PHP yang gagal dinyalakan, beserta kalimat untuk situs yang
     /// memakainya. Hanya ada di memori: sesudah aplikasi dibuka lagi,
     /// kenyataannya dibaca ulang dari status proses.
@@ -424,6 +430,7 @@ impl Larasan {
             manager,
             hosts_path,
             elevated,
+            sibuk: None,
             php_gagal: std::collections::BTreeMap::new(),
             ekstensi_php: Vec::new(),
             migrasi_gagal: None,
@@ -4798,11 +4805,90 @@ impl Larasan {
         }
     }
 
+    /// Menandai pekerjaan database yang sedang berjalan.
+    ///
+    /// Satu penjaga untuk dua hal: dua dump bersamaan bisa saling menimpa
+    /// berkas sementara, dan backup yang mulai di tengah restore memotret
+    /// database yang setengah dipulihkan.
+    fn mulai_sibuk(&mut self, kerja: &'static str) -> Result<()> {
+        if let Some(lain) = self.sibuk {
+            return Err(Error::config(format!(
+                "a database {lain} is already running, so {kerja} was not started"
+            )));
+        }
+        self.sibuk = Some(kerja);
+        Ok(())
+    }
+
+    fn selesai_sibuk(&mut self) {
+        self.sibuk = None;
+    }
+
+    /// Apakah ada pekerjaan database yang sedang berjalan.
+    pub fn database_sibuk(&self) -> Option<&'static str> {
+        self.sibuk
+    }
+
     pub fn backup_now(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
+        self.mulai_sibuk("backup")?;
+        let hasil = self.backup_now_inner(engine, database);
+        self.selesai_sibuk();
+        hasil
+    }
+
+    fn backup_now_inner(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
         let command = self.dump_command(engine, database)?;
         let path = backup::run(&command)?;
         let _ = backup::prune(&self.layout.backups(), self.state.settings.backup_keep);
         Ok(path)
+    }
+
+    /// Backup otomatis, kalau jadwalnya sudah tiba.
+    ///
+    /// Yang terlewat karena aplikasi tidak menyala dijalankan SEKALI saat
+    /// aplikasi dibuka berikutnya, bukan dikejar satu per satu: satu backup
+    /// untuk satu jeda yang hilang sudah cukup.
+    ///
+    /// Waktu terakhir hanya dicatat kalau berhasil, dan kegagalannya disimpan
+    /// supaya panel Database bisa menyebutnya - percobaan yang gagal tidak
+    /// boleh tersembunyi di balik keberhasilan lama.
+    pub fn backup_otomatis(&mut self) -> Result<Option<PathBuf>> {
+        let sekarang = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|durasi| durasi.as_secs())
+            .unwrap_or(0);
+        if !backup::perlu_otomatis(
+            sekarang,
+            self.state.backup_terakhir_detik,
+            self.state.settings.backup_interval_hours,
+        ) {
+            return Ok(None);
+        }
+        if self.sibuk.is_some() {
+            // Restore atau backup lain sedang berjalan: lewati putaran ini,
+            // jangan antre di belakangnya.
+            return Ok(None);
+        }
+        let database = self
+            .database_akses()
+            .into_iter()
+            .find(|akses| akses.engine == backup::ENGINE)
+            .map(|akses| akses.database)
+            .unwrap_or_else(|| "larasan".to_string());
+        let hasil = self.backup_now(backup::ENGINE, &database);
+        match hasil {
+            Ok(path) => {
+                self.state.backup_terakhir_detik = Some(sekarang);
+                self.state.backup_gagal_terakhir = None;
+                self.save()?;
+                Ok(Some(path))
+            }
+            Err(err) => {
+                self.state.backup_gagal_terakhir = Some(err.to_string());
+                self.save()?;
+                Err(err)
+            }
+        }
     }
 
     /// Restore database dari berkas backup Larasan. Cadangan pengaman dibuat
@@ -4867,7 +4953,10 @@ impl Larasan {
         confirmed: bool,
     ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore_paksa(&self.layout, database, dump, confirmed)?;
-        self.restore_dengan_rencana(plan)
+        self.mulai_sibuk("restore")?;
+        let hasil = self.restore_dengan_rencana(plan);
+        self.selesai_sibuk();
+        hasil
     }
 
     pub fn restore_backup(
@@ -4878,7 +4967,10 @@ impl Larasan {
         confirmed: bool,
     ) -> Result<backup::RestoreReport> {
         let plan = backup::plan_restore(&self.layout, engine, database, dump, confirmed)?;
-        self.restore_dengan_rencana(plan)
+        self.mulai_sibuk("restore")?;
+        let hasil = self.restore_dengan_rencana(plan);
+        self.selesai_sibuk();
+        hasil
     }
 
     /// Sisa jalur restore sesudah rencananya sah: cadangan pengaman, lalu
@@ -9475,6 +9567,36 @@ mod tests {
             .expect_err("situs tidak ada harus ditolak")
             .to_string();
         assert!(pesan.contains("does not exist"), "{pesan}");
+    }
+
+    #[test]
+    fn dua_pekerjaan_database_tidak_berjalan_bersamaan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        // Penjaga yang sama dipakai backup dan restore: satu pekerjaan pada
+        // satu waktu.
+        engine.mulai_sibuk("restore").expect("penanda pertama");
+        assert_eq!(engine.database_sibuk(), Some("restore"));
+        let pesan = engine
+            .mulai_sibuk("backup")
+            .expect_err("pekerjaan kedua harus ditolak")
+            .to_string();
+        assert!(pesan.contains("already running"), "{pesan}");
+        assert!(pesan.contains("restore"), "sebabnya harus disebut: {pesan}");
+
+        // Backup otomatis tidak antre di belakang restore: putaran ini dilewati.
+        engine.state_mut().settings.backup_interval_hours = 6;
+        let hasil = engine
+            .backup_otomatis()
+            .expect("melewati putaran bukan kegagalan");
+        assert!(
+            hasil.is_none(),
+            "backup otomatis tidak boleh mulai saat restore berjalan"
+        );
+
+        engine.selesai_sibuk();
+        assert_eq!(engine.database_sibuk(), None);
     }
 
     #[test]

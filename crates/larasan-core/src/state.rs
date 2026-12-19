@@ -29,6 +29,9 @@ pub struct Settings {
     pub web_server: String,
     pub hosts_path: Option<PathBuf>,
     pub backup_keep: usize,
+    /// Interval backup otomatis dalam jam; 0 berarti mati.
+    #[serde(default)]
+    pub backup_interval_hours: u32,
     pub autostart_on_launch: bool,
     /// Folder PHP yang sudah terpasang di Windows, kalau pengguna memilihnya.
     #[serde(default)]
@@ -98,6 +101,7 @@ impl Default for Settings {
             web_server: "apache".to_string(),
             hosts_path: None,
             backup_keep: 7,
+            backup_interval_hours: 0,
             autostart_on_launch: false,
             system_php_dir: None,
             theme: default_theme(),
@@ -184,6 +188,17 @@ pub struct State {
     /// dan nilai ini bukan pilihan pengguna.
     #[serde(default)]
     pub ngrok_situs: Option<String>,
+    /// Waktu backup otomatis terakhir yang berhasil (detik epoch).
+    ///
+    /// Di state, bukan di Settings: layar Preferences mengirim pengaturan utuh,
+    /// dan nilai ini bukan pilihan pengguna.
+    #[serde(default)]
+    pub backup_terakhir_detik: Option<u64>,
+    /// Kegagalan backup otomatis terakhir, kalau ada. Ditampilkan di panel
+    /// Database supaya percobaan yang gagal tidak tersembunyi di balik
+    /// keberhasilan lama.
+    #[serde(default)]
+    pub backup_gagal_terakhir: Option<String>,
     /// Service yang diminta menyala; dipakai untuk memulihkan kondisi setelah
     /// aplikasi dibuka lagi. Berkas lama belum punya field ini, dan tanpa
     /// `serde(default)` seluruh state ditolak hanya karena field yang belum
@@ -227,6 +242,8 @@ impl Default for State {
             sites: BTreeMap::new(),
             profiles,
             ngrok_situs: None,
+            backup_terakhir_detik: None,
+            backup_gagal_terakhir: None,
             desired_running: BTreeMap::new(),
             hosts_identitas: None,
             mkcert_ca: None,

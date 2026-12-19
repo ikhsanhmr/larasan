@@ -54,6 +54,25 @@ pub fn mysql_env(layout: &Layout) -> Vec<(String, String)> {
     crate::dbinit::mysql_env(layout)
 }
 
+/// Apakah sudah waktunya backup otomatis.
+///
+/// `interval_jam` 0 berarti mati. Tanpa catatan waktu sebelumnya, backup
+/// dijalankan sekarang: itu artinya jadwal baru dinyalakan atau jadwalnya
+/// terlewat saat aplikasi tidak menyala. Yang terlewat dijalankan SEKALI, bukan
+/// dikejar satu per satu - satu backup untuk satu jeda yang hilang sudah cukup,
+/// dan mengejar semuanya hanya membuat beberapa dump berturut-turut.
+pub fn perlu_otomatis(sekarang_detik: u64, terakhir_detik: Option<u64>, interval_jam: u32) -> bool {
+    if interval_jam == 0 {
+        return false;
+    }
+    match terakhir_detik {
+        None => true,
+        Some(terakhir) => {
+            sekarang_detik >= terakhir.saturating_add(u64::from(interval_jam).saturating_mul(3600))
+        }
+    }
+}
+
 /// Berkas sementara di sebelah nama akhir. Dump tidak pernah ditulis langsung
 /// ke nama akhir, jadi dump yang terputus tidak pernah terlihat seperti backup
 /// yang sah.
@@ -1405,5 +1424,21 @@ mod tests {
         std::fs::remove_file(crate::dbinit::mysql_root_password_path(&layout)).expect("hapus");
         let kosong = mysql_dump(&layout, &Settings::default(), dir.path(), "toko");
         assert!(kosong.env.is_empty());
+    }
+    #[test]
+    fn jadwal_backup_diputuskan_dari_interval_dan_waktu_terakhir() {
+        // Mati: interval 0 tidak pernah dijalankan, apa pun riwayatnya.
+        assert!(!perlu_otomatis(10_000, None, 0));
+        assert!(!perlu_otomatis(10_000, Some(9_000), 0));
+
+        // Belum pernah jalan: jalankan sekarang.
+        assert!(perlu_otomatis(10_000, None, 6));
+
+        // Sudah lewat interval, dan belum.
+        assert!(perlu_otomatis(10_000 + 6 * 3600, Some(10_000), 6));
+        assert!(!perlu_otomatis(10_000 + 6 * 3600 - 1, Some(10_000), 6));
+
+        // Jam mesin mundur: tidak dijalankan berulang, dan tidak panik.
+        assert!(!perlu_otomatis(1_000, Some(10_000), 6));
     }
 }
