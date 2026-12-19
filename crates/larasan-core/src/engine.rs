@@ -2586,12 +2586,22 @@ impl Larasan {
         // situs dari berkas lama padahal pengganti belum ada, dan pengguna
         // kehilangan hosts sampai sync berikutnya.
         if hosts_lama != self.hosts_path {
-            if let Err(err) = hosts::sync_file(&hosts_lama, &[]) {
+            // Blok yang ditulis Larasan membawa identitas salinan ini, bukan id
+            // "lama". `sync_file(&[], ...)` hanya mengenali blok format lama,
+            // jadi blok beridentitas dulu tertinggal di berkas hosts lama dan
+            // satu hostname punya dua baris - satu dari berkas lama, satu dari
+            // berkas baru.
+            let identitas = hosts::identitas(&self.layout.data());
+            if let Err(err) = hosts::hapus_blok(&hosts_lama, &identitas) {
                 return Err(Error::config(format!(
                     "settings were saved and the new hosts file was written, but the Larasan block in the old file {} could not be removed: {err}",
                     hosts_lama.display()
                 )));
             }
+            // Berkas hosts dari versi Larasan yang lebih tua bisa memuat blok
+            // tanpa identitas; blok itu juga dibersihkan, dan kegagalannya
+            // tidak menutupi hasil di atas.
+            let _ = hosts::sync_file(&hosts_lama, &[]);
         }
         Ok(())
     }
@@ -9186,6 +9196,63 @@ mod tests {
             .join("php.ini");
         assert!(versi_ini.is_file(), "php.ini versi harus ada");
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
+    }
+
+    /// d4: berkas hosts berpindah lewat Preferences. Blok Larasan milik salinan
+    /// ini harus pindah ke berkas baru dan hilang dari berkas lama - bukan
+    /// ditinggal, karena dulu pembersihannya memakai id "lama" sehingga blok
+    /// beridentitas tidak dikenali.
+    #[test]
+    fn hosts_path_berpindah_memindahkan_blok_dan_membersihkan_berkas_lama() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let lama = engine.hosts_path.clone();
+        let baru = dir.path().join("hosts-baru");
+        std::fs::write(&lama, "127.0.0.1 localhost\n10.0.0.5 server-kantor\n").expect("hosts lama");
+        std::fs::write(&baru, "127.0.0.1 localhost\n").expect("hosts baru");
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("situs");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        engine.sync_sites().expect("sync pertama");
+        let identitas = crate::hosts::identitas(&engine.layout().data());
+        let isi_lama = std::fs::read_to_string(&lama).expect("hosts lama");
+        assert!(
+            isi_lama.contains("blog.test") && isi_lama.contains(&identitas),
+            "blok Larasan harus ada di berkas lama lebih dulu: {isi_lama}"
+        );
+
+        let mut settings = engine.settings();
+        settings.hosts_path = Some(baru.clone());
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan hosts baru");
+
+        let isi_baru = std::fs::read_to_string(&baru).expect("hosts baru");
+        assert!(
+            isi_baru.contains("blog.test") && isi_baru.contains(&identitas),
+            "blok Larasan harus pindah ke berkas baru: {isi_baru}"
+        );
+        let isi_lama = std::fs::read_to_string(&lama).expect("hosts lama sesudah pindah");
+        assert!(
+            !isi_lama.contains("blog.test"),
+            "baris situs tidak boleh tertinggal di berkas lama: {isi_lama}"
+        );
+        assert!(
+            !isi_lama.contains(&identitas),
+            "penanda blok Larasan tidak boleh tertinggal di berkas lama: {isi_lama}"
+        );
+        assert!(
+            isi_lama.contains("127.0.0.1 localhost") && isi_lama.contains("10.0.0.5 server-kantor"),
+            "baris hosts milik pengguna di berkas lama tidak boleh berubah: {isi_lama}"
+        );
+        assert_eq!(
+            crate::state::State::load(&engine.layout().state_file())
+                .expect("state")
+                .settings
+                .hosts_path,
+            Some(baru),
+            "berkas hosts baru harus tersimpan"
+        );
     }
 
     /// Sesudah folder data berpindah, blok hosts untuk folder lama harus
