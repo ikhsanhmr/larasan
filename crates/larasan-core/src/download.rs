@@ -630,6 +630,19 @@ fn ambil_arsip_ulang(component: &Component, dest: &Path, fetcher: &dyn Fetcher) 
     };
     match hasil {
         Ok(url) => Ok(url),
+        // Server yang menolak melanjutkan unduhan (curl keluar dengan kode 33)
+        // tidak bisa disambung: sisa berkas dibuang lalu arsip diambil dari
+        // awal. Penanganan ini ada di sini, bukan hanya di CurlFetcher, supaya
+        // pengunduh lain (mis. yang melaporkan kemajuan ke UI) mendapat
+        // perilaku yang sama.
+        Err(err) if range_tidak_didukung(&err.to_string()) => {
+            let _ = std::fs::remove_file(dest);
+            ambil_arsip(component, dest, fetcher).map_err(|kedua| {
+                Error::Download(format!(
+                    "{err}. The server could not continue the download, so the archive was fetched from the start, and that failed too: {kedua}"
+                ))
+            })
+        }
         Err(err) => {
             let tersimpan = dest.metadata().map(|meta| meta.len()).unwrap_or(0);
             if tersimpan > 0 {
@@ -1121,6 +1134,57 @@ mod tests {
         assert!(pesan.to_lowercase().contains("checksum"), "{pesan}");
         assert!(!sisa.exists(), "berkas sisa yang salah harus dibuang");
         assert!(!cache.exists(), "arsip yang salah tidak boleh masuk cache");
+    }
+
+    /// Pengunduh yang tidak bisa melanjutkan (curl keluar kode 33) membuat
+    /// inti mengambil arsip dari awal, bukan gagal.
+    struct TidakBisaLanjut {
+        payload: Vec<u8>,
+        jumlah_lanjut: std::cell::RefCell<usize>,
+        jumlah_penuh: std::cell::RefCell<usize>,
+    }
+
+    impl Fetcher for TidakBisaLanjut {
+        fn fetch(&self, _url: &str, dest: &Path) -> Result<()> {
+            *self.jumlah_penuh.borrow_mut() += 1;
+            std::fs::write(dest, &self.payload).map_err(|e| Error::io(dest, e))
+        }
+        fn fetch_text(&self, _url: &str) -> Result<String> {
+            Ok(String::new())
+        }
+        fn fetch_resume(&self, url: &str, _dest: &Path) -> Result<()> {
+            *self.jumlah_lanjut.borrow_mut() += 1;
+            Err(Error::Download(format!(
+                "download of {url} failed (exit status: 33): server does not support byte ranges"
+            )))
+        }
+    }
+
+    #[test]
+    fn pengunduh_yang_tidak_bisa_lanjut_mengambil_ulang_dari_awal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_uji(dir.path());
+        let payload = zip_bytes(&[("app/file.txt", "isi")]);
+        let hash = checksum::sha256_bytes(&payload);
+        let cache = cache_arsip(&layout, "uji-1.0.0.zip");
+        std::fs::create_dir_all(cache.parent().expect("induk")).expect("folder cache");
+        std::fs::write(berkas_sisa(&cache), &payload[..payload.len() / 2]).expect("sisa");
+        let fetcher = TidakBisaLanjut {
+            payload: payload.clone(),
+            jumlah_lanjut: std::cell::RefCell::new(0),
+            jumlah_penuh: std::cell::RefCell::new(0),
+        };
+        let comp = component(
+            "https://example.invalid/uji-1.0.0.zip",
+            Some(&hash),
+            InstallKind::Zip,
+            None,
+        );
+        let prepared = prepare_component(&comp, &layout, &fetcher).expect("ambil dari awal");
+        assert_eq!(prepared.path, cache);
+        assert_eq!(*fetcher.jumlah_lanjut.borrow(), 1);
+        assert_eq!(*fetcher.jumlah_penuh.borrow(), 1);
+        assert_eq!(std::fs::read(&cache).expect("cache"), payload);
     }
 
     /// Arsip di cache tetap ada sesudah dipasang, supaya pemasangan berikutnya

@@ -90,20 +90,37 @@ impl ProgressFetcher {
     }
 }
 
-impl Fetcher for ProgressFetcher {
-    fn fetch(&self, url: &str, dest: &Path) -> larasan_core::error::Result<()> {
+impl ProgressFetcher {
+    /// Satu unduhan, dengan laporan kemajuan.
+    ///
+    /// `lanjut` menambahkan `-C -`, yang menyambung ke berkas tujuan kalau
+    /// sudah ada isinya. Itu yang membuat unduhan 35 MB yang terputus tidak
+    /// diulang dari nol. Server yang menolak melanjutkan membuat curl keluar
+    /// dengan kode 33; kode itu ikut di pesan galat, dan inti yang memutuskan
+    /// membuang sisa berkas lalu mengambil ulang dari awal.
+    fn unduh(&self, url: &str, dest: &Path, lanjut: bool) -> larasan_core::error::Result<()> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
         }
         let total = self.head_size(url);
+        let sudah = if lanjut {
+            std::fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0)
+        } else {
+            0
+        };
         self.report(|progress| {
-            progress.downloaded = 0;
+            progress.downloaded = sudah;
             progress.total = total;
             progress.stage = "downloading".to_string();
         });
 
-        let mut child = Command::new("curl.exe")
-            .args(["-L", "--fail", "--silent", "--show-error", "-o"])
+        let mut command = Command::new("curl.exe");
+        command.args(["-L", "--fail", "--silent", "--show-error"]);
+        if lanjut {
+            command.args(["-C", "-"]);
+        }
+        let mut child = command
+            .arg("-o")
             .arg(dest)
             .arg(url)
             .stdout(Stdio::null())
@@ -148,6 +165,17 @@ impl Fetcher for ProgressFetcher {
                 Err(err) => return Err(Error::config(format!("curl.exe did not finish: {err}"))),
             }
         }
+    }
+}
+
+impl Fetcher for ProgressFetcher {
+    fn fetch(&self, url: &str, dest: &Path) -> larasan_core::error::Result<()> {
+        self.unduh(url, dest, false)
+    }
+
+    /// Melanjutkan unduhan yang terputus, memakai sisa berkas di folder data.
+    fn fetch_resume(&self, url: &str, dest: &Path) -> larasan_core::error::Result<()> {
+        self.unduh(url, dest, true)
     }
 
     fn fetch_text(&self, url: &str) -> larasan_core::error::Result<String> {
