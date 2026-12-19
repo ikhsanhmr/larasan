@@ -2436,7 +2436,13 @@ function renderKonflikInstance(info: {
   pid: number;
   exe: string | null;
   data: string | null;
+  alasan?: string | null;
+  kunci?: string | null;
 }): void {
+  // Dua sebab yang berbeda, dua penjelasan yang berbeda. "Berkas kunci dipegang
+  // program lain" bukan "Larasan sudah berjalan": menampilkan PID mati sebagai
+  // pelaku membuat pengguna tidak punya jalan keluar.
+  const ditahanProgramLain = info.alasan === "program_lain";
   snapshot = null;
   stopLogTimer();
   el("service-list").innerHTML = "";
@@ -2475,11 +2481,15 @@ function renderKonflikInstance(info: {
 
   const title = document.createElement("h2");
   title.className = "keadaan-judul";
-  title.textContent = "Larasan is already running.";
+  title.textContent = ditahanProgramLain
+    ? "Larasan could not start."
+    : "Larasan is already running.";
 
   const siapa = document.createElement("p");
   siapa.className = "keadaan-ket";
-  siapa.textContent = `Another copy is running from ${info.exe ?? "another folder"} (process ${info.pid}) and is using the data folder below.`;
+  siapa.textContent = ditahanProgramLain
+    ? "The instance lock file is held open by another program, not by Larasan. An antivirus scan, a backup tool, a text editor or an Explorer preview can do this."
+    : `Another copy is running from ${info.exe ?? "another folder"} (process ${info.pid}) and is using the data folder below.`;
 
   const paths = document.createElement("dl");
   paths.className = "keadaan-paths";
@@ -2488,6 +2498,13 @@ function renderKonflikInstance(info: {
   const dd = document.createElement("dd");
   dd.textContent = info.data ?? "unknown";
   paths.append(dt, dd);
+  if (ditahanProgramLain && info.kunci) {
+    const dtKunci = document.createElement("dt");
+    dtKunci.textContent = "Lock file";
+    const ddKunci = document.createElement("dd");
+    ddKunci.textContent = info.kunci;
+    paths.append(dtKunci, ddKunci);
+  }
 
   const akibat = document.createElement("p");
   akibat.className = "keadaan-ket";
@@ -2496,6 +2513,61 @@ function renderKonflikInstance(info: {
 
   const actions = document.createElement("div");
   actions.className = "dash-error-actions keadaan-actions";
+
+  // Jalan keluar di dalam aplikasi: periksa ulang, dan untuk berkas kunci yang
+  // dipegang program lain, hapus berkasnya setelah pengguna mengonfirmasi.
+  const status = document.createElement("p");
+  status.className = "keadaan-saran";
+
+  const periksa = document.createElement("button");
+  periksa.textContent = "Check again";
+  periksa.addEventListener("click", () => {
+    periksa.disabled = true;
+    status.textContent = "";
+    void invoke<string | boolean>("periksa_kunci_instance")
+      .then(() => {
+        status.textContent = "The lock is free now. Close this window, then open Larasan again.";
+      })
+      .catch((err: unknown) => {
+        status.textContent =
+          typeof err === "string" && err !== ""
+            ? err
+            : "Larasan still cannot take the lock. Close the program that has the file open, then try again.";
+      })
+      .finally(() => {
+        periksa.disabled = false;
+      });
+  });
+  actions.append(periksa);
+
+  if (ditahanProgramLain) {
+    const hapus = document.createElement("button");
+    hapus.className = "danger";
+    hapus.textContent = "Delete the lock file";
+    hapus.addEventListener("click", () => {
+      const yakin = window.confirm(
+        "Delete the lock file? Only do this if no other program is using it. Nothing else in the data folder is touched.",
+      );
+      if (!yakin) {
+        return;
+      }
+      hapus.disabled = true;
+      void invoke("hapus_kunci_instance")
+        .then(() => {
+          status.textContent =
+            "The lock file is gone. Close this window, then open Larasan again.";
+        })
+        .catch((err: unknown) => {
+          status.textContent =
+            typeof err === "string" && err !== ""
+              ? err
+              : "The lock file could not be deleted.";
+          hapus.disabled = false;
+        });
+    });
+    actions.append(hapus);
+  }
+
   const tutup = document.createElement("button");
   tutup.className = "primary";
   tutup.textContent = "Close this window";
@@ -2507,10 +2579,11 @@ function renderKonflikInstance(info: {
 
   const catatan = document.createElement("p");
   catatan.className = "keadaan-saran";
-  catatan.textContent =
-    "If you cannot see the other window, quit it from the taskbar, then open Larasan again.";
+  catatan.textContent = ditahanProgramLain
+    ? "If the file is still held, close the program that has it open, then try again."
+    : "If you cannot see the other window, quit it from the taskbar, then open Larasan again.";
 
-  box.append(title, siapa, paths, akibat, actions, catatan);
+  box.append(title, siapa, paths, akibat, actions, catatan, status);
 }
 
 function renderSites(sites: SiteView[]): void {

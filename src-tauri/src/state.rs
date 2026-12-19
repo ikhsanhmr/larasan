@@ -10,8 +10,15 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub struct Konflik {
     pub pid: u32,
+    /// Jalur exe PEMEGANG kunci (K-07), bukan exe instance yang diblokir.
     pub exe: Option<String>,
     pub data: Option<String>,
+    /// "larasan" kalau pemegangnya Larasan lain yang hidup, "program_lain"
+    /// kalau berkas kunci dipegang program lain (K-02).
+    pub alasan: String,
+    /// Jalur berkas kunci, supaya jendela terblokir bisa menawarkan
+    /// penghapusan sebagai jalan keluar.
+    pub kunci: Option<String>,
 }
 
 /// State aplikasi. Bisa di-clone: isinya `Arc`, jadi perintah yang menjalankan
@@ -89,10 +96,12 @@ impl AppState {
     pub fn blocked(konflik: Konflik) -> Self {
         Self {
             core: Arc::new(Mutex::new(None)),
-            startup_error: Arc::new(Mutex::new(Some(format!(
-                "Larasan is already running (process {}).",
-                konflik.pid
-            )))),
+            startup_error: Arc::new(Mutex::new(Some(if konflik.alasan == "program_lain" {
+                "Larasan could not start: the instance lock file is held open by another program."
+                    .to_string()
+            } else {
+                format!("Larasan is already running (process {}).", konflik.pid)
+            }))),
             startup_notes: Arc::new(Mutex::new(Vec::new())),
             schema_error: true,
             konflik: Arc::new(Mutex::new(Some(konflik))),

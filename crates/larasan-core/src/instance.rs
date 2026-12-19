@@ -50,6 +50,18 @@ fn forget(path: &Path) {
 pub enum LockError {
     /// Instance lain masih hidup dan memegang kunci.
     AlreadyRunning(u32),
+    /// Berkas kunci tidak bisa dibuka, tetapi pemegang yang tercatat di
+    /// dalamnya BUKAN Larasan yang hidup. K-02: dengan share_mode(0), berkas
+    /// gagal dibuka bukan hanya karena Larasan, tapi karena program apa pun
+    /// yang memegangnya (antivirus, alat backup, editor, pratinjau Explorer).
+    /// Keadaan ini tidak boleh dilaporkan sebagai "Larasan sudah berjalan"
+    /// dengan PID mati sebagai pelaku: pengguna jadi tidak punya jalan keluar.
+    DitahanProgramLain {
+        path: PathBuf,
+        /// PID yang tercatat dan benar-benar hidup, kalau ada. PID mati tidak
+        /// pernah dilaporkan sebagai pelaku.
+        pid: Option<u32>,
+    },
     Io(std::io::Error),
 }
 
@@ -68,6 +80,28 @@ impl fmt::Display for LockError {
                 write!(
                     f,
                     "Larasan is already running (process {pid}, {nama}, {exe})"
+                )
+            }
+            LockError::DitahanProgramLain { path, pid } => {
+                // Sebab yang berbeda, kalimat yang berbeda. PID mati tidak
+                // disebut sebagai pelaku; yang disebut adalah berkasnya dan
+                // jalan keluarnya.
+                let pelaku = match pid {
+                    Some(pid) => {
+                        let nama = crate::platform::process_name(*pid)
+                            .unwrap_or_else(|| "unknown program".to_string());
+                        format!(" Process {pid} ({nama}) has it open.")
+                    }
+                    None => String::new(),
+                };
+                write!(
+                    f,
+                    "The instance lock is held open by another program, not by Larasan: {}. \
+                     Larasan did not start because it could not take the lock.{pelaku} \
+                     Close the program that has this file open (an antivirus scan, a backup tool, \
+                     a text editor or an Explorer preview) and try again, or delete the lock file \
+                     from this window if you are sure nothing else is using it.",
+                    path.display()
                 )
             }
             LockError::Io(err) => write!(f, "could not create the instance lock: {err}"),
@@ -108,15 +142,14 @@ impl InstanceLock {
             return Err(LockError::AlreadyRunning(pid));
         }
 
+        // Isi berkas kunci disiapkan di memori: PID dan jalur exe, supaya
+        // instance berikutnya bisa membuktikan bahwa PID itu masih Larasan.
+        // Nama proses saja tidak cukup: exe yang diganti nama tetap Larasan.
+        let isi = format!("{pid}\n{}\n", exe_kita());
+
         for _ in 0..3 {
-            match buat_kunci_baru(&path) {
-                Ok(mut file) => {
-                    // PID dan jalur exe ditulis supaya instance berikutnya bisa
-                    // membuktikan bahwa PID itu masih Larasan. Nama proses saja
-                    // tidak cukup: exe yang diganti nama tetap Larasan.
-                    writeln!(file, "{pid}")?;
-                    writeln!(file, "{}", exe_kita())?;
-                    file.sync_all()?;
+            match buat_kunci_baru(&path, &isi) {
+                Ok(file) => {
                     remember(&path);
                     return Ok(Self {
                         path,
@@ -131,6 +164,17 @@ impl InstanceLock {
                     // hanya kalau kunci itu benar-benar didapat, berkas sisa
                     // boleh dibuang.
                     let lain = read_pid(&path);
+                    // H8: berkas kunci yang belum berisi PID tidak pernah
+                    // dianggap sisa. Versi lama membuat berkas kosong lalu
+                    // menulis PID sesudahnya; proses kedua yang datang di
+                    // antara kedua langkah itu membacanya sebagai sisa,
+                    // menghapusnya, dan ikut memegang kunci. Sekarang penulis
+                    // menerbitkan berkas yang sudah lengkap (lihat
+                    // buat_kunci_baru), dan pembaca menolak berkas tanpa PID
+                    // alih-alih membuangnya diam-diam.
+                    if lain.is_none() {
+                        return Err(penolakan_kunci(false, false, None, &path));
+                    }
                     let exe = read_exe(&path);
                     let hidup = lain
                         .map(|pid_lain| pid_lain != pid && crate::platform::pid_alive(pid_lain))
@@ -140,7 +184,7 @@ impl InstanceLock {
                         .unwrap_or(false);
                     let handle = buka_kunci_eksklusif(&path).ok();
                     if !kunci_boleh_dihapus(hidup, sah, handle.is_some()) {
-                        return Err(LockError::AlreadyRunning(lain.unwrap_or(0)));
+                        return Err(penolakan_kunci(hidup, sah, lain, &path));
                     }
                     // Baca ulang sesudah kunci didapat: kalau PID-nya sudah
                     // berganti, proses lain memenangkan balapan ini dan kita
@@ -156,7 +200,16 @@ impl InstanceLock {
         }
 
         // Setelah tiga percobaan berkasnya masih diperebutkan proses lain.
-        Err(LockError::AlreadyRunning(read_pid(&path).unwrap_or(0)))
+        // Keputusan yang sama dengan di atas: PID mati tidak dilaporkan
+        // sebagai Larasan yang berjalan.
+        let lain = read_pid(&path);
+        let hidup = lain
+            .map(|pid_lain| pid_lain != pid && crate::platform::pid_alive(pid_lain))
+            .unwrap_or(false);
+        let sah = lain
+            .map(|pid_lain| pemegang_sah(pid_lain, read_exe(&path).as_deref()))
+            .unwrap_or(false);
+        Err(penolakan_kunci(hidup, sah, lain, &path))
     }
 
     pub fn path(&self) -> &Path {
@@ -196,9 +249,106 @@ pub fn kunci_boleh_dihapus(pid_hidup: bool, pemegang_sah: bool, kunci_terbuka: b
     kunci_terbuka
 }
 
-/// Membuat berkas kunci baru. Di Windows berkasnya langsung dibuka dengan
-/// share_mode(0), jadi tidak ada celah antara membuat dan mengunci.
-fn buat_kunci_baru(path: &Path) -> std::io::Result<std::fs::File> {
+/// Kalimat penolakan yang tepat untuk keadaan yang sebenarnya.
+///
+/// Murni, tanpa menyentuh sistem, supaya bisa diuji tanpa proses sungguhan.
+/// Hanya pemegang sah yang hidup yang boleh disebut "Larasan sudah berjalan";
+/// selain itu berkasnya sedang dipegang program lain, dan pengguna diberi
+/// kalimat yang menyebut berkas serta jalan keluarnya.
+pub fn penolakan_kunci(
+    pid_hidup: bool,
+    pemegang_sah: bool,
+    pid_tercatat: Option<u32>,
+    path: &Path,
+) -> LockError {
+    if pid_hidup && pemegang_sah {
+        return LockError::AlreadyRunning(pid_tercatat.unwrap_or(0));
+    }
+    LockError::DitahanProgramLain {
+        path: path.to_path_buf(),
+        // PID yang hidup tapi bukan Larasan boleh disebut sebagai pemegang
+        // yang mungkin; PID mati tidak pernah disebut.
+        pid: if pid_hidup { pid_tercatat } else { None },
+    }
+}
+
+/// Menghapus berkas kunci atas permintaan pengguna dari jendela terblokir.
+///
+/// Ini jalan keluar K-02 untuk berkas yang tertinggal dan tidak lagi dipegang
+/// siapa pun. Kalau program lain masih memegangnya, penghapusan gagal dan
+/// pengguna diberi tahu apa yang harus ditutup lebih dulu.
+pub fn hapus_kunci(path: &Path) -> std::result::Result<(), String> {
+    // Kunci tingkat OS diambil dulu supaya penghapusan hanya terjadi kalau
+    // memang tidak ada proses lain yang memegang berkas ini.
+    match buka_kunci_eksklusif(path) {
+        Ok(handle) => drop(handle),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(
+                "The lock file is still open in another program. Close it, then try again."
+                    .to_string(),
+            )
+        }
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("could not delete the lock file: {err}")),
+    }
+}
+
+/// Membuat berkas kunci baru yang isinya sudah lengkap sejak terlihat.
+///
+/// H8: isi ditulis ke berkas sementara lebih dulu, di-sync, lalu ditautkan ke
+/// nama kunci. Berkas kunci tidak pernah ada dalam keadaan kosong, jadi proses
+/// lain tidak bisa membacanya sebagai "berkas sisa" lalu mengambil alih di
+/// antara pembuatan dan penulisan PID.
+fn buat_kunci_baru(path: &Path, isi: &str) -> std::io::Result<std::fs::File> {
+    let sementara = path.with_file_name(format!(
+        "{}.{}.tmp",
+        path.file_name()
+            .map(|nama| nama.to_string_lossy().to_string())
+            .unwrap_or_else(|| "larasan.lock".to_string()),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&sementara);
+    {
+        let mut berkas = buat_berkas_eksklusif(&sementara)?;
+        berkas.write_all(isi.as_bytes())?;
+        berkas.sync_all()?;
+    }
+    match std::fs::hard_link(&sementara, path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&sementara);
+            return Err(err);
+        }
+        Err(_) => {
+            // Sistem berkas tanpa hard link (mis. FAT32): berkas dibuat
+            // langsung, dan isinya ditulis sebelum handle ditutup.
+            let _ = std::fs::remove_file(&sementara);
+            let mut berkas = buat_berkas_eksklusif(path)?;
+            berkas.write_all(isi.as_bytes())?;
+            berkas.sync_all()?;
+            return Ok(berkas);
+        }
+    }
+    let _ = std::fs::remove_file(&sementara);
+    match buka_kunci_eksklusif(path) {
+        Ok(handle) => Ok(handle),
+        Err(err) => {
+            // Berkasnya sudah kita terbitkan tapi tidak bisa dibuka: jangan
+            // tinggalkan kunci yang tidak dipegang siapa pun.
+            let _ = std::fs::remove_file(path);
+            Err(err)
+        }
+    }
+}
+
+/// Membuat berkas baru dan langsung memegangnya secara eksklusif. Di Windows
+/// berkasnya dibuka dengan share_mode(0), jadi tidak ada celah antara membuat
+/// dan mengunci.
+fn buat_berkas_eksklusif(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(windows)]
@@ -394,11 +544,54 @@ mod tests {
     }
 
     #[test]
-    fn berkas_kunci_yang_rusak_diabaikan() {
-        let dir = temp_dir("rusak");
+    fn berkas_kunci_tanpa_pid_tidak_diambil_alih() {
+        // H8: berkas kunci yang belum berisi PID TIDAK boleh dianggap sisa dan
+        // dihapus. Versi lama membuat berkas kosong lebih dulu lalu menulis PID
+        // sesudahnya, jadi proses kedua yang datang di antara kedua langkah itu
+        // menghapus kunci proses pertama dan ikut memegangnya. Uji ini gagal
+        // pada versi lama: kuncinya berhasil diambil alih.
+        for isi in ["", "bukan angka"] {
+            let dir = temp_dir("rusak");
+            let path = dir.join("larasan.lock");
+            std::fs::write(&path, isi).expect("tulis kunci tanpa pid");
+            let hasil = InstanceLock::acquire(&path);
+            match hasil {
+                Err(LockError::DitahanProgramLain { .. }) => {}
+                other => panic!("berkas kunci tanpa PID tidak boleh diambil alih: {other:?}"),
+            }
+            assert!(
+                path.exists(),
+                "berkas kunci yang tidak bisa dibaca tidak boleh dihapus diam-diam"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// H8 sisi penulis: berkas kunci yang terbit sudah lengkap, dan tidak ada
+    /// berkas sementara yang tertinggal.
+    #[test]
+    fn kunci_baru_terbit_dengan_isi_lengkap() {
+        let dir = temp_dir("lengkap");
         let path = dir.join("larasan.lock");
-        std::fs::write(&path, "bukan angka").expect("tulis kunci rusak");
-        let _lock = InstanceLock::acquire(&path).expect("kunci harus bisa diambil");
+        let kunci = InstanceLock::acquire(&path).expect("kunci baru");
+        let isi = std::fs::read_to_string(&path).expect("baca kunci");
+        let baris_pertama = isi.lines().next().unwrap_or_default();
+        assert_eq!(
+            baris_pertama.trim().parse::<u32>().ok(),
+            Some(kunci.pid()),
+            "berkas kunci harus langsung berisi PID: {isi:?}"
+        );
+        let sisa: Vec<String> = std::fs::read_dir(&dir)
+            .expect("baca folder")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|nama| nama.ends_with(".tmp"))
+            .collect();
+        assert!(
+            sisa.is_empty(),
+            "tidak boleh ada berkas sementara: {sisa:?}"
+        );
+        drop(kunci);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -576,5 +769,66 @@ mod tests {
             Some(Path::new("D:\\lain\\larasan.exe")),
             Some(tercatat)
         ));
+    }
+
+    /// K-02: hanya pemegang sah yang hidup yang boleh disebut "Larasan sudah
+    /// berjalan". Berkas yang dipegang program lain tidak boleh menampilkan
+    /// PID mati sebagai pelaku.
+    #[test]
+    fn penolakan_kunci_membedakan_larasan_hidup_dari_program_lain() {
+        let path = Path::new("C:\\Data\\larasan.lock");
+
+        // Pemegang sah dan hidup: Larasan sudah berjalan, PID-nya disebut.
+        match penolakan_kunci(true, true, Some(4321), path) {
+            LockError::AlreadyRunning(pid) => assert_eq!(pid, 4321),
+            other => panic!("pemegang sah harus dilaporkan sebagai sudah berjalan: {other:?}"),
+        }
+
+        // PID tercatat mati: yang benar adalah "berkas dipegang program lain",
+        // dan PID mati itu tidak boleh ikut disebut.
+        let mati = penolakan_kunci(false, false, Some(4321), path);
+        match &mati {
+            LockError::DitahanProgramLain { path: jalur, pid } => {
+                assert_eq!(jalur, path);
+                assert_eq!(*pid, None, "PID mati tidak boleh disebut sebagai pelaku");
+            }
+            other => panic!("berkas yang dipegang program lain bukan AlreadyRunning: {other:?}"),
+        }
+        let teks = mati.to_string();
+        assert!(
+            !teks.contains("already running"),
+            "kalimatnya tidak boleh menyebut Larasan sudah berjalan: {teks}"
+        );
+        assert!(
+            teks.contains("another program"),
+            "kalimatnya harus menyebut program lain: {teks}"
+        );
+        assert!(
+            teks.contains("delete the lock file"),
+            "kalimatnya harus menyebut jalan keluarnya: {teks}"
+        );
+        assert!(
+            teks.contains("larasan.lock"),
+            "berkasnya harus disebut: {teks}"
+        );
+
+        // PID hidup tapi bukan Larasan: boleh disebut sebagai pemegang, tapi
+        // tetap bukan "Larasan sudah berjalan".
+        match penolakan_kunci(true, false, Some(777), path) {
+            LockError::DitahanProgramLain { pid, .. } => assert_eq!(pid, Some(777)),
+            other => panic!("pemegang bukan Larasan tidak boleh jadi AlreadyRunning: {other:?}"),
+        }
+    }
+
+    /// Jalan keluar K-02 benar-benar bekerja: berkas sisa yang tidak dipegang
+    /// siapa pun terhapus, dan berkas yang tidak ada dianggap beres.
+    #[test]
+    fn hapus_kunci_menghapus_berkas_sisa_dan_aman_kalau_tidak_ada() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let path = folder.path().join("larasan.lock");
+        std::fs::write(&path, "123\n").expect("tulis kunci");
+        hapus_kunci(&path).expect("berkas sisa harus bisa dihapus");
+        assert!(!path.exists(), "berkas kunci harus hilang");
+        hapus_kunci(&path).expect("berkas yang tidak ada bukan kegagalan");
     }
 }
