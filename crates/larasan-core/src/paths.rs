@@ -93,7 +93,26 @@ fn pindahkan_folder(lama: &Path, baru: &Path) -> std::io::Result<()> {
     match std::fs::rename(lama, baru) {
         Ok(()) => Ok(()),
         Err(_) => {
-            salin_folder(lama, baru)?;
+            // P2-1 audit: salinan dibuat di folder saudara sementara
+            // (`<tujuan>.migrasi`) lalu di-rename ke tempat akhir hanya setelah
+            // lengkap. Kegagalan di tengah tidak boleh meninggalkan folder
+            // tujuan setengah isi yang kemudian dipakai aplikasi.
+            let sementara = {
+                let mut nama = baru.as_os_str().to_os_string();
+                nama.push(".migrasi");
+                PathBuf::from(nama)
+            };
+            if sementara.exists() {
+                std::fs::remove_dir_all(&sementara)?;
+            }
+            if let Err(err) = salin_folder(lama, &sementara) {
+                let _ = std::fs::remove_dir_all(&sementara);
+                return Err(err);
+            }
+            if let Err(err) = std::fs::rename(&sementara, baru) {
+                let _ = std::fs::remove_dir_all(&sementara);
+                return Err(err);
+            }
             std::fs::remove_dir_all(lama)
         }
     }
@@ -368,7 +387,21 @@ impl Layout {
             if lama == baru || !lama.exists() {
                 continue;
             }
-            if baru.exists() {
+            // P1 audit: tujuan hanya dianggap sudah terisi kalau benar-benar
+            // memuat keadaan yang dipakai. Folder kosong (mis. dibuat percobaan
+            // migrasi sebelumnya) tidak boleh membuat state lama diabaikan,
+            // karena aplikasi lalu memakai pengaturan bawaan selamanya.
+            let tujuan_terisi = if label == "settings and data" {
+                baru.join("state.json").is_file()
+            } else if label == "site certificates" {
+                baru.exists()
+                    && std::fs::read_dir(&baru)
+                        .map(|isi| isi.flatten().next().is_some())
+                        .unwrap_or(false)
+            } else {
+                baru.exists()
+            };
+            if tujuan_terisi {
                 catatan.push(format!(
                     "{label} were left in {} because {} already exists; whatever is still in the app folder will be lost if Larasan is uninstalled",
                     lama.display(),
@@ -595,5 +628,96 @@ mod tests {
         let root = dir.path().join("app");
         let layout = Layout::with_home(&root, dir.path().join("AppData/Larasan"), root.join("www"));
         assert!(layout.proyek_di_folder_aplikasi());
+    }
+
+    #[test]
+    fn p1_folder_tujuan_kosong_tidak_menghalangi_migrasi_state() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("data")).expect("data lama");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state lama");
+        // Folder tujuan sudah ada dan kosong, seperti sisa percobaan sebelumnya.
+        std::fs::create_dir_all(home.join("data")).expect("tujuan kosong");
+
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        assert!(
+            catatan.iter().any(|baris| baris.starts_with("moved")),
+            "{catatan:?}"
+        );
+        let baru = std::fs::read_to_string(home.join("data/state.json")).expect("state baru");
+        assert!(
+            baru.contains("8080"),
+            "state lama harus terbaca di lokasi baru: {baru}"
+        );
+        assert!(
+            !root.join("data/state.json").exists(),
+            "tidak boleh ada salinan ganda"
+        );
+    }
+
+    #[test]
+    fn p1_tujuan_yang_sudah_punya_state_tidak_ditimpa() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(root.join("data")).expect("data lama");
+        std::fs::write(root.join("data/state.json"), "{\"http_port\":8080}").expect("state lama");
+        std::fs::create_dir_all(home.join("data")).expect("tujuan");
+        std::fs::write(home.join("data/state.json"), "{\"http_port\":9090}").expect("state baru");
+
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        assert!(
+            catatan.iter().any(|baris| baris.contains("left in")),
+            "{catatan:?}"
+        );
+        let isi = std::fs::read_to_string(home.join("data/state.json")).expect("state");
+        assert!(
+            isi.contains("9090"),
+            "state di lokasi baru tidak boleh ditimpa: {isi}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p2_1_salinan_yang_gagal_tidak_meninggalkan_folder_tujuan() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let sumber = dir.path().join("www");
+        std::fs::create_dir_all(sumber.join("situs-a")).expect("a");
+        std::fs::write(sumber.join("situs-a/index.php"), "<?php").expect("a");
+        std::fs::create_dir_all(sumber.join("situs-b")).expect("b");
+        // Tujuan di "volume lain": rename tidak mungkin, jadi jalur salin
+        // dipakai. Folder induk dibuat hanya-baca supaya salinan gagal.
+        let induk = dir.path().join("Documents/Larasan");
+        std::fs::create_dir_all(&induk).expect("induk");
+        let tujuan = induk.join("www");
+        let mut perms = std::fs::metadata(&induk).expect("meta").permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&induk, perms).expect("kunci induk");
+
+        let hasil = pindahkan_folder(&sumber, &tujuan);
+        let mut perms = std::fs::metadata(&induk).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&induk, perms).expect("buka induk");
+
+        assert!(hasil.is_err(), "salinan harus gagal pada folder hanya-baca");
+        assert!(
+            !tujuan.exists(),
+            "folder tujuan tidak boleh ada setelah gagal"
+        );
+        assert!(
+            !induk.join("www.migrasi").exists(),
+            "folder sementara harus dibersihkan"
+        );
+        assert!(
+            sumber.join("situs-a/index.php").is_file(),
+            "sumber tetap utuh"
+        );
+        assert!(sumber.join("situs-b").is_dir(), "sumber tetap utuh");
     }
 }

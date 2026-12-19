@@ -4143,7 +4143,7 @@ impl Larasan {
     pub fn peringatan_lokasi(&self) -> Option<String> {
         if self.layout.proyek_di_folder_aplikasi() {
             return Some(format!(
-                "Your projects are stored in {}, inside the Larasan program folder. Uninstalling Larasan deletes that folder, and your projects with it. Move the www folder somewhere else, for example Documents, before you uninstall.",
+                "Your projects are stored in {}, inside the Larasan program folder. Uninstalling Larasan removes the program files and leaves that folder behind, without the app that used it. Move the www folder somewhere else, for example Documents, so your projects stay usable.",
                 self.layout.www().display()
             ));
         }
