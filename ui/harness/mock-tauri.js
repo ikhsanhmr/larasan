@@ -143,6 +143,7 @@
       }
     ],
     databases: [
+      { engine: "postgres", host: "127.0.0.1", port: 5433, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\postgres-app-password.txt", ready: PARAMS.get("pgready") === "1" },
       { engine: "mysql", host: "127.0.0.1", port: 3306, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\mysql-app-password.txt", ready: true }
     ],
     components: [

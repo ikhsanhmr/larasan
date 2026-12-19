@@ -955,6 +955,12 @@ pub async fn clean_postgres_remnants(
     state.with(|core| Ok(larasan_core::cleanup::bersihkan(core.layout())))
 }
 
+/// Membuat database contoh dan pengguna PostgreSQL dari panel Database.
+#[tauri::command]
+pub async fn create_postgres_database(state: State<'_, AppState>) -> Result<String, String> {
+    state.with(|core| core.buat_database_postgres().map_err(error_text))
+}
+
 #[tauri::command]
 pub async fn save_settings(settings: Settings, state: State<'_, AppState>) -> Result<(), String> {
     state.with(|core| {

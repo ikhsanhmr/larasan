@@ -1567,6 +1567,9 @@ impl Larasan {
     /// Mengembalikan `None` untuk service yang bukan database. Galatnya tidak
     /// mematikan service yang sudah jalan; pemanggil menampilkannya apa adanya.
     fn prepare_database_access(&mut self, id: &str) -> Option<Result<String>> {
+        if id == crate::postgres::ID {
+            return Some(self.buat_database_postgres());
+        }
         if id != "mysql" {
             return None;
         }
@@ -1580,6 +1583,81 @@ impl Larasan {
                 access.password_path.display()
             )
         }))
+    }
+
+    /// Membuat database contoh dan pengguna PostgreSQL, sekali saja.
+    ///
+    /// Idempoten: kalau objeknya sudah ada, `psql` menjawab "already exists"
+    /// dan itu bukan kegagalan. Penandanya ditulis sesudah keduanya berhasil,
+    /// jadi panel tidak mengaku siap sebelum benar-benar ada.
+    pub fn buat_database_postgres(&mut self) -> Result<String> {
+        let base = self.active_dir(crate::postgres::ID).ok_or_else(|| {
+            Error::config("PostgreSQL is not installed, so it has no sample database".to_string())
+        })?;
+        let port = crate::postgres::baca_port(&self.layout)
+            .utama()
+            .ok_or_else(|| {
+                Error::config(
+                    "PostgreSQL's port could not be read from postgresql.conf, so the sample database cannot be created yet".to_string(),
+                )
+            })?;
+        if !self
+            .manager
+            .status(crate::postgres::ID)
+            .map(|status| status.running)
+            .unwrap_or(false)
+        {
+            return Err(Error::config(
+                "Start PostgreSQL first; the sample database is created while it is running."
+                    .to_string(),
+            ));
+        }
+        let psql = base.join("bin").join(crate::platform::exe_name("psql"));
+        if !psql.is_file() {
+            return Err(Error::config(format!(
+                "{} is missing from the PostgreSQL folder, so the sample database cannot be created",
+                psql.display()
+            )));
+        }
+        let access = crate::postgres::akses(&self.layout, port);
+        std::fs::create_dir_all(self.layout.secrets())
+            .map_err(|err| Error::io(self.layout.secrets(), err))?;
+        let sandi = match crate::secret::read(&access.password_path) {
+            Some(sandi) => sandi,
+            None => {
+                let baru = crate::secret::generate_password()?;
+                crate::secret::write(&access.password_path, &format!("{baru}\n"))?;
+                baru
+            }
+        };
+        for sql in crate::postgres::pernyataan_contoh(&sandi) {
+            let mut command = std::process::Command::new(&psql);
+            command.args(crate::postgres::argumen_psql(port, &sql));
+            command.stdin(std::process::Stdio::null());
+            crate::platform::hide_console(&mut command);
+            let output = command
+                .output()
+                .map_err(|err| Error::config(format!("psql could not be started: {err}")))?;
+            if output.status.success() {
+                continue;
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            if crate::postgres::sudah_ada(&stderr) {
+                continue;
+            }
+            return Err(Error::config(format!(
+                "PostgreSQL refused the sample database: {}",
+                stderr.trim()
+            )));
+        }
+        let marker = crate::postgres::marker_path(&self.layout);
+        crate::paths::write_atomic(&marker, b"ok\n")?;
+        Ok(format!(
+            "database {} and user {} are ready, the password is in {}",
+            access.database,
+            access.user,
+            access.password_path.display()
+        ))
     }
 
     /// Mencari port bebas mulai dari `mulai`, melewati port yang sudah dipakai
@@ -5025,7 +5103,7 @@ impl Larasan {
             elevated: self.elevated,
             hosts_path: self.hosts_path.clone(),
             notes,
-            databases: vec![dbinit::access(&self.layout, self.state.settings.mysql_port)],
+            databases: self.database_akses(),
             www_path: self.layout.www(),
             peringatan_lokasi: self.peringatan_lokasi(),
             migrasi_gagal: self.migrasi_gagal.clone(),
@@ -5034,6 +5112,19 @@ impl Larasan {
             folder_data_lama: Some(self.layout.root().join("data")),
             folder_data_baru: self.layout.home().map(|home| home.join("data")),
         }
+    }
+
+    /// Koneksi database yang dikenal panel: MariaDB selalu, PostgreSQL kalau
+    /// terpasang.
+    fn database_akses(&self) -> Vec<dbinit::Access> {
+        let mut daftar = vec![dbinit::access(&self.layout, self.state.settings.mysql_port)];
+        if self.active_dir(crate::postgres::ID).is_some() {
+            let port = crate::postgres::baca_port(&self.layout)
+                .utama()
+                .unwrap_or(crate::postgres::DEFAULT_PORT);
+            daftar.push(crate::postgres::akses(&self.layout, port));
+        }
+        daftar
     }
 
     /// Apakah folder proyek masih di folder pemasangan padahal tujuannya sudah
@@ -6728,6 +6819,93 @@ mod tests {
             port.berkas
         );
         assert!(port.galat.is_some());
+    }
+
+    /// Panel Database menyebut PostgreSQL hanya kalau benar-benar terpasang,
+    /// dengan port dari konfigurasinya.
+    #[test]
+    fn panel_database_menyebut_postgres_dengan_port_konfigurasinya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        assert!(
+            !engine
+                .snapshot()
+                .databases
+                .iter()
+                .any(|akses| akses.engine == "postgres"),
+            "PostgreSQL yang tidak terpasang tidak boleh muncul di panel"
+        );
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "port = 5434\n").expect("conf");
+
+        let databases = engine.snapshot().databases;
+        let postgres = databases
+            .iter()
+            .find(|akses| akses.engine == "postgres")
+            .expect("PostgreSQL terpasang harus muncul di panel Database");
+        assert_eq!(postgres.port, 5434, "port dari postgresql.conf");
+        assert_eq!(postgres.database, "larasan");
+        assert_eq!(postgres.user, "larasan");
+        assert!(!postgres.ready, "belum dibuat, jadi belum siap");
+    }
+
+    /// Membuat database contoh menolak dengan kalimat jelas kalau PostgreSQL
+    /// belum terpasang atau belum menyala.
+    #[test]
+    fn database_contoh_menolak_dengan_alasan_yang_jelas() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let pesan = engine
+            .buat_database_postgres()
+            .expect_err("tanpa PostgreSQL harus gagal")
+            .to_string();
+        assert!(pesan.contains("not installed"), "{pesan}");
+
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        std::fs::write(
+            versi
+                .join("bin")
+                .join(crate::platform::exe_name("postgres")),
+            "stub",
+        )
+        .expect("program");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "port = 5434\n").expect("conf");
+        let pesan = engine
+            .buat_database_postgres()
+            .expect_err("PostgreSQL yang berhenti harus menolak")
+            .to_string();
+        assert!(pesan.contains("Start PostgreSQL first"), "{pesan}");
     }
 
     /// Pembersihan sisa PostgreSQL versi lama tidak boleh menyentuh data

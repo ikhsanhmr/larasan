@@ -1136,6 +1136,41 @@ const openPath = async (doc, labels) => {
   tlsFrame.remove();
 
   // Chip port membuka keadaan port.
+  // Panel Database: PostgreSQL punya baris sendiri, tombol SQLsan, dan tombol
+  // membuat database contoh selama database itu belum ada.
+  click("btn-preferences");
+  await wait(400);
+  const openDb = [...document.querySelectorAll("#panel-body button")]
+    .find((b) => b.textContent === "Open Database");
+  if (openDb) {
+    openDb.click();
+    await wait(400);
+  }
+  const dbText = document.getElementById("panel-body")?.textContent ?? "";
+  const pgRowPanel = [...document.querySelectorAll("#panel-body .panel-actions.full")]
+    .find((row) => row.textContent.includes("PostgreSQL"));
+  const pgSqlsan = pgRowPanel
+    ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent === "Open in SQLsan")
+    : null;
+  const pgCreate = pgRowPanel
+    ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent === "Create sample database")
+    : null;
+  ok("Database: PostgreSQL disebut dengan port konfigurasinya dan tombol SQLsan",
+    dbText.includes("PostgreSQL: stopped, port 5433") &&
+      !!pgSqlsan && !!pgCreate &&
+      (pgSqlsan.disabled === false || /Start PostgreSQL/i.test(pgSqlsan.title)),
+    (dbText.match(/PostgreSQL[^\n]*/) || ["tidak ada baris PostgreSQL"])[0] +
+      " | sqlsan=" + String(!!pgSqlsan) + " create=" + String(!!pgCreate));
+  if (pgCreate) {
+    pgCreate.click();
+    await wait(300);
+  }
+  const pgCall = window.__CALLS__.filter((c) => c.cmd === "create_postgres_database").pop();
+  ok("Database: tombol buat database contoh memanggil perintahnya",
+    !!pgCall, JSON.stringify(pgCall && pgCall.cmd));
+  document.getElementById("panel-close").click();
+  await wait(150);
+
   // PostgreSQL: chip portnya angka dari postgresql.conf, dan "unknown"
   // beserta berkasnya kalau konfigurasinya tidak terbaca.
   const pgFrame = await frame("pgport=unknown");

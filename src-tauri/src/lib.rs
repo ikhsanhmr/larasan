@@ -229,6 +229,7 @@ pub fn run() -> Result<(), String> {
             commands::ngrok_has_token,
             commands::port_report,
             commands::hosts_preview,
+            commands::create_postgres_database,
             commands::save_settings,
             commands::clean_postgres_remnants,
             commands::autostart,

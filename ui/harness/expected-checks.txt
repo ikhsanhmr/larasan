@@ -289,3 +289,5 @@ layanan: port yang tidak terbaca ditulis unknown beserta berkas yang dicoba
 detail situs: port yang tidak terbaca ditulis unknown, bukan angka pengaturan
 layanan: port PostgreSQL yang tidak terbaca ditulis unknown beserta berkasnya
 layanan: port PostgreSQL tampil sebagai chip dari konfigurasinya
+Database: PostgreSQL disebut dengan port konfigurasinya dan tombol SQLsan
+Database: tombol buat database contoh memanggil perintahnya

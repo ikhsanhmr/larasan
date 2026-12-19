@@ -299,6 +299,78 @@ pub fn galat_siapkan(datadir: &Path, sebab: impl std::fmt::Display) -> Error {
     ))
 }
 
+/// Nama database contoh dan pengguna yang dibuat Larasan.
+pub const DATABASE_CONTOH: &str = "larasan";
+pub const USER_CONTOH: &str = "larasan";
+
+/// Berkas kata sandi pengguna contoh.
+pub fn password_path(layout: &Layout) -> PathBuf {
+    layout.secrets().join("postgres-app-password.txt")
+}
+
+/// Penanda bahwa database dan pengguna contoh sudah dibuat.
+pub fn marker_path(layout: &Layout) -> PathBuf {
+    layout.data().join("pgdata").join(".larasan-app-user-ok")
+}
+
+/// Koneksi database contoh seperti yang ditampilkan panel dan dikirim ke SQLsan.
+pub fn akses(layout: &Layout, port: u16) -> crate::dbinit::Access {
+    crate::dbinit::Access {
+        engine: ID.to_string(),
+        host: "127.0.0.1".to_string(),
+        port,
+        database: DATABASE_CONTOH.to_string(),
+        user: USER_CONTOH.to_string(),
+        password_path: password_path(layout),
+        ready: marker_path(layout).is_file() && password_path(layout).is_file(),
+    }
+}
+
+/// SQL yang membuat pengguna dan database contoh.
+///
+/// Dipisah dari penjalanannya supaya bisa diuji tanpa server. Kata sandi
+/// berasal dari `secret::generate_password` (huruf dan angka), tetapi tanda
+/// kutip tetap dilipat: satu tanda kutip yang lolos akan mengubah arti kalimat
+/// SQL, dan itu tidak boleh bergantung pada bentuk kata sandinya.
+pub fn pernyataan_contoh(kata_sandi: &str) -> Vec<String> {
+    let sandi = kata_sandi.replace('\'', "''");
+    vec![
+        format!("CREATE ROLE {USER_CONTOH} LOGIN PASSWORD '{sandi}'"),
+        format!("CREATE DATABASE {DATABASE_CONTOH} OWNER {USER_CONTOH}"),
+    ]
+}
+
+/// Argumen `psql` untuk menjalankan satu kalimat SQL.
+///
+/// Tanpa kata sandi di argumen: argumen proses terlihat oleh pengguna lain di
+/// mesin yang sama, dan server lokal memakai `--auth=trust` di loopback.
+pub fn argumen_psql(port: u16, sql: &str) -> Vec<String> {
+    vec![
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        port.to_string(),
+        "--username".to_string(),
+        "postgres".to_string(),
+        "--dbname".to_string(),
+        "postgres".to_string(),
+        "--no-psqlrc".to_string(),
+        "--quiet".to_string(),
+        "--set".to_string(),
+        "ON_ERROR_STOP=1".to_string(),
+        "--command".to_string(),
+        sql.to_string(),
+    ]
+}
+
+/// Apakah galat `psql` berarti objeknya sudah ada.
+///
+/// Pemasangan ulang atau percobaan kedua tidak boleh gagal hanya karena
+/// database dan penggunanya sudah dibuat percobaan pertama.
+pub fn sudah_ada(stderr: &str) -> bool {
+    stderr.contains("already exists")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +464,52 @@ mod tests {
         assert_eq!(terdeteksi.len(), 1);
         assert_eq!(terdeteksi[0].versi, "17.7");
         assert_eq!(terdeteksi[0].sumber, Sumber::Larasan);
+    }
+
+    #[test]
+    fn pernyataan_contoh_membuat_pengguna_lalu_database() {
+        let sql = pernyataan_contoh("rahasia123");
+        assert_eq!(sql.len(), 2);
+        assert!(sql[0].starts_with("CREATE ROLE larasan LOGIN PASSWORD '"));
+        assert!(sql[1].starts_with("CREATE DATABASE larasan OWNER larasan"));
+        // Tanda kutip di kata sandi dilipat, bukan dibiarkan memutus kalimat.
+        let aneh = pernyataan_contoh("a'b");
+        assert!(aneh[0].contains("'a''b'"), "{}", aneh[0]);
+    }
+
+    #[test]
+    fn argumen_psql_tidak_membawa_kata_sandi_dan_berhenti_pada_galat() {
+        let args = argumen_psql(5433, "SELECT 1");
+        assert!(args.contains(&"5433".to_string()));
+        assert!(args.contains(&"ON_ERROR_STOP=1".to_string()));
+        assert!(args.contains(&"SELECT 1".to_string()));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.to_lowercase().contains("password")),
+            "kata sandi tidak boleh ada di argumen proses: {args:?}"
+        );
+    }
+
+    #[test]
+    fn objek_yang_sudah_ada_dikenali_dari_pesan_psql() {
+        assert!(sudah_ada("ERROR:  database \"larasan\" already exists"));
+        assert!(sudah_ada("ERROR:  role \"larasan\" already exists"));
+        assert!(!sudah_ada("ERROR:  could not connect to server"));
+    }
+
+    #[test]
+    fn akses_menyebut_database_dan_berkas_sandi_contoh() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        let access = akses(&layout, 5433);
+        assert_eq!(access.engine, "postgres");
+        assert_eq!(access.database, "larasan");
+        assert_eq!(access.user, "larasan");
+        assert_eq!(access.port, 5433);
+        assert!(!access.ready, "belum ada penanda, jadi belum siap");
+        assert!(access.password_path.ends_with("postgres-app-password.txt"));
     }
 
     #[test]

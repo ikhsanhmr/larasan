@@ -4919,8 +4919,11 @@ function sqlsanAction(access: DatabaseAccess | undefined, running: boolean): HTM
     return button;
   }
   if (!running) {
+    // Nama layanannya disebut dari aksesnya sendiri: kalimat "Start MariaDB"
+    // pada tombol PostgreSQL membuat pengguna mencari layanan yang salah.
+    const nama = access.engine === "postgres" ? "PostgreSQL" : "MariaDB";
     button.disabled = true;
-    button.title = "Start MariaDB first: SQLsan connects to a running server.";
+    button.title = `Start ${nama} first: SQLsan connects to a running server.`;
     return button;
   }
   button.title = `Open SQLsan connected to ${access.database} at 127.0.0.1:${access.port}`;
@@ -4945,7 +4948,10 @@ function sqlsanAction(access: DatabaseAccess | undefined, running: boolean): HTM
 }
 
 function openDatabase(): void {
-  const rows = (snapshot?.services ?? []).filter((service) => service.id === "mysql");
+  // MariaDB selalu ada; PostgreSQL hanya kalau terpasang.
+  const rows = (snapshot?.services ?? []).filter(
+    (service) => service.id === "mysql" || service.id === "postgres",
+  );
   const databases = snapshot?.databases ?? [];
   openPanel("Database", (body) => {
     const pre = document.createElement("pre");
@@ -4982,6 +4988,44 @@ function openDatabase(): void {
       : "Start MariaDB once so Larasan creates its database.";
     sqlsanRow.append(sqlsanAction(access, rows.some((service) => service.running)), sqlsanNote);
     body.appendChild(sqlsanRow);
+
+    // PostgreSQL: database contoh dan penggunanya dibuat Larasan sendiri, dan
+    // tombol SQLsan-nya memakai koneksi yang dilaporkan engine - bukan angka
+    // yang diketik ulang di sini.
+    const pgAccess = databases.find((item) => item.engine === "postgres");
+    if (pgAccess) {
+      const pgRow = document.createElement("div");
+      pgRow.className = "panel-actions full";
+      const pgNote = document.createElement("span");
+      pgNote.className = "panel-note";
+      pgNote.textContent = pgAccess.ready
+        ? "SQLsan opens connected to the PostgreSQL sample database. It asks for the password itself."
+        : "The PostgreSQL sample database and user are created the first time it starts, or with the button here.";
+      const pgRunning = rows.some((service) => service.id === "postgres" && service.running);
+      pgRow.append(sqlsanAction(pgAccess, pgRunning), pgNote);
+      if (!pgAccess.ready) {
+        const buat = document.createElement("button");
+        buat.className = "link-btn panel-btn";
+        buat.textContent = "Create sample database";
+        buat.title = "Create the larasan database and user in PostgreSQL";
+        buat.addEventListener("click", () => {
+          void (async () => {
+            buat.disabled = true;
+            try {
+              const pesan = await call<string>("create_postgres_database");
+              banner(pesan, "success");
+              await refresh();
+              openDatabase();
+            } catch {
+              // call() sudah menampilkan galatnya apa adanya di banner.
+              buat.disabled = false;
+            }
+          })();
+        });
+        pgRow.appendChild(buat);
+      }
+      body.appendChild(pgRow);
+    }
 
     const backupHeading = document.createElement("h3");
     backupHeading.className = "help-heading";
