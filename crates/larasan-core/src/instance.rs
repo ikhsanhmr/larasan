@@ -104,7 +104,7 @@ impl fmt::Display for LockError {
                     path.display()
                 )
             }
-            LockError::Io(err) => write!(f, "could not create the instance lock: {err}"),
+            LockError::Io(err) => write!(f, "the instance lock could not be used: {err}"),
         }
     }
 }
@@ -158,60 +158,68 @@ impl InstanceLock {
                     });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // B-28: antara membaca PID dan menghapus berkas ada celah
-                    // yang bisa dipakai dua salinan Larasan untuk sama-sama
-                    // lolos. Kunci tingkat sistem operasi diambil lebih dulu;
-                    // hanya kalau kunci itu benar-benar didapat, berkas sisa
-                    // boleh dibuang.
-                    let lain = read_pid(&path);
-                    // H8: berkas kunci yang belum berisi PID tidak pernah
-                    // dianggap sisa. Versi lama membuat berkas kosong lalu
-                    // menulis PID sesudahnya; proses kedua yang datang di
-                    // antara kedua langkah itu membacanya sebagai sisa,
-                    // menghapusnya, dan ikut memegang kunci. Sekarang penulis
-                    // menerbitkan berkas yang sudah lengkap (lihat
-                    // buat_kunci_baru), dan pembaca menolak berkas tanpa PID
-                    // alih-alih membuangnya diam-diam.
+                    let _ = err;
+                    // Satu handle saja untuk seluruh jalur pemulihan: berkas
+                    // dibuka sekali secara eksklusif dengan FILE_SHARE_DELETE,
+                    // PID dibaca lewat handle itu, lalu berkasnya dihapus
+                    // selagi handle masih terbuka. Tidak ada pembukaan kedua
+                    // untuk membaca: di Windows pembukaan kedua pada berkas
+                    // yang sedang dipegang gagal dengan sharing violation, dan
+                    // kegagalan itulah yang dulu dilaporkan sebagai "dipegang
+                    // program lain" dengan PID kosong.
+                    let mut handle = match buka_kunci_eksklusif(&path) {
+                        Ok(handle) => handle,
+                        // Berkas benar-benar dipegang proses lain.
+                        Err(err) if kunci_dipegang_proses_lain(&err) => {
+                            return Err(penolakan_kunci(false, false, None, &path));
+                        }
+                        Err(err) => return Err(galat_tahap("open for reclaim", &path, err)),
+                    };
+                    let isi = match baca_handle(&mut handle) {
+                        Ok(isi) => isi,
+                        Err(err) => return Err(galat_tahap("read pid", &path, err)),
+                    };
+                    let lain = pid_dari_isi(&isi);
+                    // H8: berkas kunci tanpa PID tidak pernah dianggap sisa.
+                    // Versi lama menerbitkan berkas kosong lalu menulis PID
+                    // sesudahnya, jadi proses kedua bisa membacanya sebagai
+                    // sisa dan mengambil alih. Penulis sekarang menerbitkan
+                    // berkas yang sudah lengkap, dan pembaca menolak berkas
+                    // tanpa PID alih-alih membuangnya diam-diam.
                     if lain.is_none() {
                         return Err(penolakan_kunci(false, false, None, &path));
                     }
-                    let exe = read_exe(&path);
+                    let exe = exe_dari_isi(&isi);
                     let hidup = lain
                         .map(|pid_lain| pid_lain != pid && crate::platform::pid_alive(pid_lain))
                         .unwrap_or(false);
                     let sah = lain
                         .map(|pid_lain| pemegang_sah(pid_lain, exe.as_deref()))
                         .unwrap_or(false);
-                    let handle = match buka_kunci_eksklusif(&path) {
-                        Ok(handle) => Some(handle),
-                        // Berkas benar-benar dipegang proses lain.
-                        Err(err) if kunci_dipegang_proses_lain(&err) => None,
-                        // Kegagalan lain bukan "ditahan program lain": laporkan
-                        // pesan aslinya supaya bug berikutnya tidak tersembunyi.
-                        Err(err) => return Err(LockError::Io(err)),
-                    };
-                    if !kunci_boleh_dihapus(hidup, sah, handle.is_some()) {
+                    if !kunci_boleh_dihapus(hidup, sah, true) {
                         return Err(penolakan_kunci(hidup, sah, lain, &path));
                     }
-                    // Baca ulang sesudah kunci didapat: kalau PID-nya sudah
-                    // berganti, proses lain memenangkan balapan ini dan kita
-                    // tidak boleh menghapus kuncinya.
-                    if read_pid(&path) != lain {
-                        continue;
+                    // Berkas dihapus selagi handle masih terbuka. Kalau isinya
+                    // sudah berganti, proses lain memenangkan balapan ini dan
+                    // kita tidak boleh menghapus kuncinya.
+                    if pid_dari_isi(&baca_handle(&mut handle).unwrap_or_default()) != lain {
+                        return Err(galat_tahap(
+                            "read pid",
+                            &path,
+                            std::io::Error::other(
+                                "the lock file changed while it was being reclaimed",
+                            ),
+                        ));
+                    }
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) if kunci_dipegang_proses_lain(&err) => {
+                            return Err(penolakan_kunci(hidup, sah, lain, &path));
+                        }
+                        Err(err) => return Err(galat_tahap("delete stale lock", &path, err)),
                     }
                     drop(handle);
-                    if let Err(err) = std::fs::remove_file(&path) {
-                        if err.kind() == std::io::ErrorKind::NotFound {
-                            continue;
-                        }
-                        return Err(if kunci_dipegang_proses_lain(&err) {
-                            penolakan_kunci(hidup, sah, lain, &path)
-                        } else {
-                            // Gagal menghapus bukan "ditahan program lain":
-                            // pesan aslinya yang ditampilkan.
-                            LockError::Io(err)
-                        });
-                    }
                 }
                 Err(err) => return Err(LockError::Io(err)),
             }
@@ -325,12 +333,20 @@ pub fn hapus_kunci(path: &Path) -> std::result::Result<(), String> {
 /// lain tidak bisa membacanya sebagai "berkas sisa" lalu mengambil alih di
 /// antara pembuatan dan penulisan PID.
 fn buat_kunci_baru(path: &Path, isi: &str) -> std::io::Result<std::fs::File> {
+    // Nama sementara memuat cap waktu: berkas sementara yang baru dihapus di
+    // Windows bisa masih dalam keadaan "delete pending", dan memakai nama yang
+    // sama untuk percobaan berikutnya bisa gagal dengan access denied.
+    let cap = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|delta| delta.as_nanos())
+        .unwrap_or(0);
     let sementara = path.with_file_name(format!(
-        "{}.{}.tmp",
+        "{}.{}.{}.tmp",
         path.file_name()
             .map(|nama| nama.to_string_lossy().to_string())
             .unwrap_or_else(|| "larasan.lock".to_string()),
-        std::process::id()
+        std::process::id(),
+        cap
     ));
     let _ = std::fs::remove_file(&sementara);
 
@@ -550,6 +566,40 @@ pub(crate) fn sama_exe(kiri: &Path, kanan: &Path) -> bool {
 fn read_pid(path: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(path).ok()?;
     text.lines().next()?.trim().parse::<u32>().ok()
+}
+
+/// Membaca seluruh isi berkas kunci lewat handle yang sudah dipegang.
+///
+/// Tidak membuka berkas lagi: di Windows pembukaan kedua pada berkas yang
+/// sedang dipegang eksklusif gagal dengan sharing violation.
+fn baca_handle(berkas: &mut std::fs::File) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    berkas.seek(SeekFrom::Start(0))?;
+    let mut isi = String::new();
+    berkas.read_to_string(&mut isi)?;
+    Ok(isi)
+}
+
+fn pid_dari_isi(isi: &str) -> Option<u32> {
+    isi.lines().next()?.trim().parse::<u32>().ok()
+}
+
+fn exe_dari_isi(isi: &str) -> Option<PathBuf> {
+    let baris = isi.lines().nth(1)?.trim();
+    if baris.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(baris))
+    }
+}
+
+/// Galat yang menyebut tahap mana yang gagal, supaya laporan dari mesin lain
+/// tidak perlu ditebak.
+fn galat_tahap(tahap: &str, path: &Path, err: std::io::Error) -> LockError {
+    LockError::Io(std::io::Error::new(
+        err.kind(),
+        format!("{tahap} ({}) failed: {err}", path.display()),
+    ))
 }
 
 /// Jalur exe yang tercatat di berkas kunci (baris kedua). `None` untuk berkas
