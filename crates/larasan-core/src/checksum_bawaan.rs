@@ -35,6 +35,15 @@ pub const DAFTAR: &[Bawaan] = &[
         version: "8.4.29",
         sha256: "ed349675f2a8d34dd19867285465ee594e24157c4969c1fe7538366892f0eaa6",
     },
+    // MariaDB 11.4.9: mariadb-11.4.9-winx64.zip dari
+    // https://archive.mariadb.org/mariadb-11.4.9/winx64-packages/
+    // Tanpa baris ini, pemasangan ulang MariaDB versi lama tidak bisa
+    // diverifikasi dan repair menolak menebak.
+    Bawaan {
+        id: "mariadb",
+        version: "11.4.9",
+        sha256: "802f9f40a9dca774a3ba62f39c21093942954f178d6d7d458dc51453929bcdda",
+    },
     // PHP 8.3.14: arsipnya sudah dipindahkan windows.php.net ke
     // /downloads/releases/archives/, jadi URL katalog 404 dan download.rs
     // mencoba URL cadangan itu.
@@ -56,6 +65,29 @@ pub fn cari(id: &str, version: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Setiap komponen wajib di manifest paket bawaan harus punya entri di
+    /// tabel ini, untuk versi yang sama. Tanpa itu pemasangan ulang versi
+    /// bawaan tidak bisa diverifikasi dan repair menolak menebak.
+    #[test]
+    fn setiap_komponen_bawaan_punya_checksum_tertanam() {
+        let manifest = crate::bundled::semua().expect("manifest bawaan");
+        for entri in &manifest.komponen {
+            assert!(
+                cari(&entri.id, &entri.version).is_some(),
+                "{} {} belum punya checksum tertanam di checksum_bawaan.rs",
+                entri.id,
+                entri.version
+            );
+            assert_eq!(
+                cari(&entri.id, &entri.version),
+                Some(entri.sha256.as_str()),
+                "{} {}: checksum tertanam harus sama dengan manifest",
+                entri.id,
+                entri.version
+            );
+        }
+    }
 
     #[test]
     fn tabel_menemukan_versi_yang_didukung() {
