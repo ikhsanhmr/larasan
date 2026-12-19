@@ -27,6 +27,15 @@ pub enum Error {
     #[error("{0}")]
     Schema(String),
 
+    /// Berkas pengaturan (state.json) tidak bisa dipakai dan tidak ada cadangan
+    /// yang terbaca. Dibedakan dari galat lain karena hanya galat seperti ini
+    /// yang pemulihannya "mulai dari pengaturan bawaan": berkasnya sendiri yang
+    /// tidak terbaca, jadi mengganti namanya menyelesaikan masalahnya.
+    #[error(
+        "state at {path} is corrupt and was not overwritten ({sebab}). Fix or move that file first"
+    )]
+    StateRusak { path: PathBuf, sebab: String },
+
     #[error("port {port} is already in use (PID: {pid})")]
     PortInUse { port: u16, pid: String },
 
@@ -85,6 +94,20 @@ impl Error {
         matches!(self, Error::Schema(_))
     }
 
+    /// Apa yang boleh ditawarkan layar gagal buka untuk galat ini.
+    ///
+    /// Menawarkan "mulai dengan pengaturan bawaan" untuk galat yang bukan soal
+    /// berkas pengaturan berarti menawarkan kehilangan pengaturan tanpa
+    /// menyelesaikan masalahnya: izin folder data yang salah tidak berubah
+    /// dengan mengganti nama state.json.
+    pub fn pemulihan(&self) -> Pemulihan {
+        match self {
+            Error::Schema(_) => Pemulihan::VersiLebihBaru,
+            Error::StateRusak { .. } => Pemulihan::PengaturanBawaan,
+            _ => Pemulihan::TidakAda,
+        }
+    }
+
     pub fn io(path: impl AsRef<Path>, source: std::io::Error) -> Self {
         Error::Io {
             path: path.as_ref().to_path_buf(),
@@ -102,5 +125,61 @@ impl Error {
 
     pub fn process(text: impl Into<String>) -> Self {
         Error::Process(text.into())
+    }
+}
+
+/// Cara sebuah kegagalan pembukaan bisa dipulihkan, dari sudut pandang layar
+/// gagal buka.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pemulihan {
+    /// Bukan soal berkas pengaturan: pengaturan bawaan tidak akan menolong.
+    TidakAda,
+    /// Berkas pengaturan tidak terbaca: mulai dari pengaturan bawaan masuk akal.
+    PengaturanBawaan,
+    /// Berkas ditulis Larasan yang lebih baru: yang benar adalah versi barunya,
+    /// bukan pengaturan bawaan.
+    VersiLebihBaru,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hanya galat yang benar-benar soal berkas pengaturan yang menawarkan
+    /// pengaturan bawaan.
+    ///
+    /// Izin folder data yang salah tidak berubah dengan mengganti nama
+    /// state.json, jadi menawarkan tombol itu di sana hanya menghilangkan
+    /// pengaturan pengguna.
+    #[test]
+    fn pemulihan_hanya_untuk_galat_berkas_pengaturan() {
+        assert_eq!(
+            Error::StateRusak {
+                path: PathBuf::from("state.json"),
+                sebab: "not json".to_string(),
+            }
+            .pemulihan(),
+            Pemulihan::PengaturanBawaan
+        );
+        assert_eq!(
+            Error::Schema("newer schema".to_string()).pemulihan(),
+            Pemulihan::VersiLebihBaru,
+            "berkas versi lebih baru bukan alasan untuk pengaturan bawaan"
+        );
+        for galat in [
+            Error::io(
+                "data",
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            ),
+            Error::config("something else"),
+            Error::process("service failed"),
+            Error::Message("lain".to_string()),
+        ] {
+            assert_eq!(
+                galat.pemulihan(),
+                Pemulihan::TidakAda,
+                "galat ini bukan soal berkas pengaturan: {galat}"
+            );
+        }
     }
 }

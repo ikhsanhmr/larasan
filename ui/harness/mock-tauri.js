@@ -6,7 +6,9 @@
 //
 // Parameter URL:
 //   theme=light|dark|blue   paksa tema pada snapshot
-//   fail=1                  snapshot selalu gagal (menguji keadaan galat)
+//   fail=1                  snapshot selalu gagal: berkas pengaturan rusak
+//   faildata=1              snapshot selalu gagal: folder data tidak bisa diakses
+//                           (galat izin, bukan berkas pengaturan)
 //   failonce=1              snapshot gagal sekali, lalu berhasil
 //   notes=1                 tambahkan dua catatan startup
 //   noteslambat=1           catatan startup baru muncul sesudah aksi pertama
@@ -208,6 +210,7 @@
     return { sites: [], files_written: 3, hosts_changed: true, skipped_folders: [], reloaded: "apache", reload_skipped: null };
   };
   const FAIL = PARAMS.get("fail") === "1";
+  const FAILDATA = PARAMS.get("faildata") === "1";
   const FAILONCE = PARAMS.get("failonce") === "1";
   const SAVEAPPLY = PARAMS.get("nosaveapply") !== "1"; // snapshot memakai pengaturan yang terakhir disimpan
   const LOGFAIL = PARAMS.get("logfail") === "1";
@@ -249,6 +252,7 @@
       if (cmd === "snapshot") {
         if (FAILONCE && SNAP_CALLS++ === 0) throw "Larasan could not open C:\\laragon: data/state.json is unreadable (invalid JSON at line 12)";
         if (FAIL) throw "Larasan could not open C:\\laragon: data/state.json is unreadable (invalid JSON at line 12)";
+        if (FAILDATA) throw "Larasan could not open C:\\laragon: failed to access C:\\laragon\\data: Access is denied (os error 5)";
         const snap = JSON.parse(JSON.stringify(SNAPSHOT));
         if (SAVEAPPLY && SAVED) snap.settings = JSON.parse(JSON.stringify(SAVED));
         const theme = PARAMS.get("theme");

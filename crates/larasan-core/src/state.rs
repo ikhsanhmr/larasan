@@ -449,11 +449,10 @@ impl State {
             state = Some(State::default());
         }
         let Some(mut state) = state else {
-            return Err(Error::config(format!(
-                "state at {} is corrupt and was not overwritten ({}). Fix or move that file first",
-                path.display(),
-                notes.join("; ")
-            )));
+            return Err(Error::StateRusak {
+                path: path.to_path_buf(),
+                sebab: notes.join("; "),
+            });
         };
 
         state.load_notes = notes;

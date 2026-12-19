@@ -5844,6 +5844,59 @@ impl Larasan {
     }
 }
 
+/// Hasil pemulihan dengan pengaturan bawaan.
+pub struct PemulihanBawaan {
+    pub engine: Larasan,
+    /// Berkas pengaturan yang dipindahkan, kalau memang ada.
+    pub dikarantina: Option<std::path::PathBuf>,
+    /// Catatan untuk pengguna tentang apa yang terjadi pada berkasnya.
+    pub catatan: Vec<String>,
+}
+
+/// Kegagalan pemulihan, beserta berkas yang sudah dipindahkan kalau
+/// pemindahan terjadi sebelum kegagalan.
+pub struct GagalPemulihan {
+    pub galat: Error,
+    pub dikarantina: Option<std::path::PathBuf>,
+}
+
+/// Membuka Larasan dengan pengaturan bawaan, dan memindahkan berkas pengaturan
+/// hanya setelah terbukti engine tidak bisa dibuka.
+///
+/// Dulu berkasnya dipindah lebih dulu, baru engine dibuka. Pengguna yang
+/// masalahnya bukan berkas pengaturan - izin folder data, misalnya - kehilangan
+/// pengaturannya tanpa sebab. Sekarang percobaan pertama memakai berkas apa
+/// adanya: kalau ternyata bisa dibuka, tidak ada yang dipindah dan pengguna
+/// kembali ke pengaturannya sendiri.
+pub fn buka_dengan_pengaturan_bawaan(
+    layout: Layout,
+) -> std::result::Result<PemulihanBawaan, GagalPemulihan> {
+    if let Ok(engine) = Larasan::open(layout.clone()) {
+        return Ok(PemulihanBawaan {
+            engine,
+            dikarantina: None,
+            catatan: vec![
+                "Larasan opened with the settings that were already there, so the settings file was left where it is"
+                    .to_string(),
+            ],
+        });
+    }
+    let pindah =
+        crate::state::State::quarantine(&layout.state_file()).map_err(|err| GagalPemulihan {
+            galat: err,
+            dikarantina: None,
+        })?;
+    let engine = Larasan::open(layout).map_err(|err| GagalPemulihan {
+        galat: err,
+        dikarantina: pindah.clone(),
+    })?;
+    Ok(PemulihanBawaan {
+        engine,
+        dikarantina: pindah,
+        catatan: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5892,6 +5945,89 @@ mod tests {
         state.settings.hosts_path = Some(dir.join("hosts-uji"));
         state.save(&layout.state_file()).expect("simpan state");
         Larasan::open(layout).expect("buka engine")
+    }
+
+    /// Pemulihan dengan pengaturan bawaan tidak memindahkan berkas yang
+    /// ternyata masih bisa dibuka.
+    ///
+    /// Pengguna yang masalahnya izin folder data dulu kehilangan pengaturannya
+    /// karena berkasnya dipindah lebih dulu, sebelum ada yang membuktikan
+    /// engine memang tidak bisa dibuka.
+    #[test]
+    fn buka_dengan_bawaan_tidak_memindahkan_berkas_yang_masih_terbaca() {
+        crate::testutil::loloskan_penjaga();
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(dir.path().join("hosts-uji"));
+        state.settings.http_port = 8088;
+        state.save(&layout.state_file()).expect("simpan state");
+
+        let hasil = crate::engine::buka_dengan_pengaturan_bawaan(layout.clone())
+            .unwrap_or_else(|gagal| panic!("harus terbuka: {}", gagal.galat));
+
+        assert!(
+            hasil.dikarantina.is_none(),
+            "berkas yang masih terbaca tidak boleh dipindah: {:?}",
+            hasil.dikarantina
+        );
+        assert_eq!(
+            hasil.engine.settings().http_port,
+            8088,
+            "pengaturan pengguna harus tetap dipakai"
+        );
+        assert!(
+            layout.state_file().is_file(),
+            "berkas pengaturan harus tetap di tempatnya"
+        );
+        assert!(
+            hasil
+                .catatan
+                .iter()
+                .any(|catatan| catatan.contains("left where it is")),
+            "pengguna harus diberi tahu berkasnya tidak dipindah: {:?}",
+            hasil.catatan
+        );
+    }
+
+    /// Berkas pengaturan yang benar-benar tidak terbaca baru dipindahkan
+    /// sesudah engine terbukti tidak bisa dibuka.
+    #[test]
+    fn buka_dengan_bawaan_memindahkan_berkas_rusak_setelah_terbukti_gagal() {
+        crate::testutil::loloskan_penjaga();
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        std::fs::write(layout.state_file(), "{ ini bukan json").expect("state rusak");
+
+        let hasil = crate::engine::buka_dengan_pengaturan_bawaan(layout.clone())
+            .unwrap_or_else(|gagal| panic!("harus terbuka dengan bawaan: {}", gagal.galat));
+
+        let pindah = hasil
+            .dikarantina
+            .clone()
+            .expect("berkas rusak harus dipindahkan");
+        assert!(
+            pindah.is_file(),
+            "berkas lama tidak dihapus, hanya diganti nama"
+        );
+        // Berkas di tempat lama boleh ada lagi, tetapi bukan berkas rusak itu:
+        // engine menulis state baru dengan pengaturan bawaan.
+        let isi_baru = std::fs::read_to_string(layout.state_file()).unwrap_or_default();
+        assert!(
+            !isi_baru.contains("ini bukan json"),
+            "berkas rusak tidak boleh tertinggal di tempatnya: {isi_baru}"
+        );
+        assert!(
+            isi_baru.contains("\"schema_version\""),
+            "state baru harus berkas state yang sah: {isi_baru}"
+        );
+        assert_eq!(
+            hasil.engine.settings().http_port,
+            80,
+            "engine harus memakai pengaturan bawaan"
+        );
     }
 
     #[test]
