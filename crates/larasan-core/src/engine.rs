@@ -263,6 +263,58 @@ pub struct Larasan {
     migrasi_gagal: Option<String>,
 }
 
+/// Perintah inisialisasi datadir MariaDB untuk satu paket yang terpasang.
+///
+/// Nama alatnya berbeda antar paket: paket MariaDB 11.x memakai
+/// `mariadb-install-db.exe`, paket lama `mysql_install_db.exe`, dan paket tanpa
+/// alat instalasi hanya membawa servernya (`mariadbd.exe` di paket Linux,
+/// `mysqld.exe` di paket Windows) yang bisa dipakai dengan `--bootstrap`.
+/// Dipisah dari `init_mariadb` supaya pilihannya bisa diuji tanpa menjalankan
+/// program Windows.
+fn perintah_init_mariadb(
+    base: &std::path::Path,
+    data: &std::path::Path,
+    tmp: &std::path::Path,
+) -> Result<std::process::Command> {
+    let installer = ["mariadb-install-db.exe", "mysql_install_db.exe"]
+        .iter()
+        .map(|nama| base.join("bin").join(nama))
+        .find(|jalur| jalur.exists());
+    if let Some(installer) = installer {
+        let mut cmd = std::process::Command::new(&installer);
+        // Alat ini TIDAK menerima --basedir (itu opsi mariadbd/mysqld); ia
+        // menurunkan basedir dari lokasi binernya sendiri. Memberinya
+        // --basedir membuat MariaDB berhenti dengan "unknown variable
+        // 'basedir=...'". Basedir tetap ditulis di my.ini oleh
+        // ensure_mysql_conf, jadi servernya tetap tahu letaknya.
+        cmd.arg(format!("--datadir={}", data.display()));
+        return Ok(cmd);
+    }
+    let server = ["mariadbd.exe", "mysqld.exe"]
+        .iter()
+        .map(|nama| base.join("bin").join(nama))
+        .find(|jalur| jalur.exists());
+    let Some(server) = server else {
+        // Dulu ketiadaan keduanya berakhir dengan Ok(()) tanpa inisialisasi.
+        // Akibatnya datadir tetap kosong, server menyala lalu langsung mati,
+        // dan Start all melaporkan sukses padahal MariaDB berhenti. Sekarang
+        // sebabnya disebut, jadi laporan Start all memuatnya sebagai kegagalan.
+        return Err(Error::process(format!(
+            "MariaDB data directory could not be initialised: no mariadb-install-db.exe, mysql_install_db.exe, mariadbd.exe, or mysqld.exe was found in {}. Install MariaDB again from Components.",
+            base.join("bin").display()
+        )));
+    };
+    std::fs::create_dir_all(tmp).map_err(|e| Error::io(tmp, e))?;
+    let bootstrap = tmp.join("mariadb-bootstrap.sql");
+    std::fs::write(&bootstrap, "SELECT 1;\n").map_err(|e| Error::io(&bootstrap, e))?;
+    let mut cmd = std::process::Command::new(&server);
+    cmd.arg(format!("--basedir={}", base.display()))
+        .arg(format!("--datadir={}", data.display()))
+        .arg("--bootstrap")
+        .stdin(std::fs::File::open(&bootstrap).map_err(|e| Error::io(&bootstrap, e))?);
+    Ok(cmd)
+}
+
 impl Larasan {
     pub fn open(layout: Layout) -> Result<Self> {
         // U-1: pemasangan lama menyimpan proyek dan data di dalam folder
@@ -1724,36 +1776,7 @@ impl Larasan {
         }
         std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
 
-        let installer = base.join("bin").join("mysql_install_db.exe");
-        let mut command = if installer.exists() {
-            let mut cmd = std::process::Command::new(&installer);
-            // mysql_install_db.exe TIDAK menerima --basedir (itu opsi mysqld);
-            // ia menurunkan basedir dari lokasi binernya sendiri. Memberinya
-            // --basedir membuat MariaDB berhenti dengan "unknown variable
-            // 'basedir=...'". Basedir tetap ditulis di my.ini oleh
-            // ensure_mysql_conf, jadi mariadbd tetap tahu letaknya.
-            cmd.arg(format!("--datadir={}", data.display()));
-            cmd
-        } else {
-            // Paket MariaDB tanpa mysql_install_db.exe: pakai mariadbd
-            // --bootstrap lewat berkas SQL sistem, cara yang sama dipakai
-            // paket Linux.
-            let server = base.join("bin").join("mariadbd.exe");
-            if !server.exists() {
-                return Ok(());
-            }
-            let bootstrap = self.layout.tmp().join("mariadb-bootstrap.sql");
-            std::fs::create_dir_all(self.layout.tmp())
-                .map_err(|e| Error::io(self.layout.tmp(), e))?;
-            std::fs::write(&bootstrap, "SELECT 1;\n").map_err(|e| Error::io(&bootstrap, e))?;
-            let mut cmd = std::process::Command::new(&server);
-            cmd.arg(format!("--basedir={}", base.display()))
-                .arg(format!("--datadir={}", data.display()))
-                .arg("--bootstrap")
-                .stdin(std::fs::File::open(&bootstrap).map_err(|e| Error::io(&bootstrap, e))?);
-            cmd
-        };
-
+        let mut command = perintah_init_mariadb(&base, &data, &self.layout.tmp())?;
         command.current_dir(&base);
         platform::hide_console(&mut command);
         let output = command.output().map_err(|e| {
@@ -8876,6 +8899,91 @@ mod tests {
             std::fs::read_to_string(&khusus).expect("isi"),
             "memory_limit = 128M\n",
             "php.ini versi tidak boleh ditimpa lagi"
+        );
+    }
+
+    #[test]
+    fn init_mariadb_memakai_alat_instalasi_kalau_paketnya_punya() {
+        let dir = crate::testutil::tempdir_aman();
+        let base = dir.path().join("mariadb-11.4.4");
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        // Paket MariaDB 11.x: alatnya bernama mariadb-install-db.exe, bukan
+        // mysql_install_db.exe seperti paket lama.
+        std::fs::write(bin.join("mariadb-install-db.exe"), "stub").expect("alat");
+        let data = dir.path().join("data-mysql");
+        let tmp = dir.path().join("tmp");
+
+        let cmd = perintah_init_mariadb(&base, &data, &tmp).expect("perintah");
+        let program = cmd.get_program().to_string_lossy().to_string();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            program.ends_with("mariadb-install-db.exe"),
+            "alat instalasi yang ada di paket harus dipakai: {program}"
+        );
+        assert!(
+            args.iter().any(|arg| arg.starts_with("--datadir=")),
+            "datadir harus diberikan: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg.starts_with("--basedir=")),
+            "alat instalasi menolak --basedir: {args:?}"
+        );
+    }
+
+    #[test]
+    fn init_mariadb_memakai_server_bootstrap_kalau_tidak_ada_alat_instalasi() {
+        let dir = crate::testutil::tempdir_aman();
+        let base = dir.path().join("mariadb-11.4.4");
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        // Paket Windows tanpa alat instalasi: servernya bernama mysqld.exe,
+        // bukan mariadbd.exe.
+        std::fs::write(bin.join("mysqld.exe"), "stub").expect("server");
+        let data = dir.path().join("data-mysql");
+        let tmp = dir.path().join("tmp");
+
+        let cmd = perintah_init_mariadb(&base, &data, &tmp).expect("perintah");
+        let program = cmd.get_program().to_string_lossy().to_string();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            program.ends_with("mysqld.exe"),
+            "server Windows harus dipakai untuk bootstrap: {program}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == "--bootstrap"),
+            "bootstrap harus diminta: {args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg.starts_with("--basedir=")),
+            "bootstrap butuh basedir: {args:?}"
+        );
+    }
+
+    #[test]
+    fn init_mariadb_tanpa_alat_instalasi_adalah_galat_bukan_sukses_senyap() {
+        let dir = crate::testutil::tempdir_aman();
+        let base = dir.path().join("mariadb-11.4.4");
+        std::fs::create_dir_all(base.join("bin")).expect("bin");
+        let data = dir.path().join("data-mysql");
+        let tmp = dir.path().join("tmp");
+
+        let err = perintah_init_mariadb(&base, &data, &tmp)
+            .expect_err("tanpa alat instalasi harus galat, bukan Ok");
+        let pesan = err.to_string();
+        assert!(
+            pesan.contains("could not be initialised") && pesan.contains("mariadb-install-db.exe"),
+            "galat harus menyebut sebab dan alat yang dicari: {pesan}"
+        );
+        assert!(
+            pesan.contains(&base.join("bin").display().to_string()),
+            "galat harus menyebut folder yang diperiksa: {pesan}"
         );
     }
 
