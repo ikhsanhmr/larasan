@@ -42,6 +42,30 @@ const MACRO_FILEFUNC: [&str; 12] = [
 /// tidak otomatis tersedia. Tanpa baris insert, NSIS berhenti dengan
 /// "Invalid command" saat installer dibangun - dan build itu tidak jalan di
 /// Linux, jadi hanya uji teks inilah yang bisa menangkapnya sebelum CI.
+/// Include FileFunc harus ada di berkas hook, sebelum insertmacro pertama.
+///
+/// Memeriksa `!insertmacro` saja tidak cukup: build installer sempat gagal
+/// dengan "!insertmacro: macro named GetFullPathName not found" karena skrip
+/// yang dihasilkan Tauri memuat berkas hook sebelum FileFunc tersedia.
+/// Urutan di skrip hasil generate tidak bisa dijamin dari templat, jadi
+/// berkas hook wajib membawa include-nya sendiri - dan include itu harus
+/// datang sebelum macro pertama dipakai. FileFunc.nsh punya penjaga include,
+/// jadi include kedua dari templat tidak menggandakan apa pun.
+#[test]
+fn include_filefunc_ada_di_berkas_hook_sebelum_insertmacro_pertama() {
+    let hook = hooks();
+    let include = hook.find("!include FileFunc.nsh").expect(
+        "berkas hook harus meng-include FileFunc sendiri; urutan di skrip hasil generate tidak bisa diandalkan",
+    );
+    let insert_pertama = hook
+        .find("!insertmacro GetFullPathName")
+        .expect("hook harus meng-insert GetFullPathName");
+    assert!(
+        include < insert_pertama,
+        "include FileFunc harus datang sebelum insertmacro pertama"
+    );
+}
+
 #[test]
 fn setiap_macro_filefunc_yang_dipakai_sudah_di_insert() {
     let isi = hooks();

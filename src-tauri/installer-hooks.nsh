@@ -21,10 +21,17 @@ Var LarasanCaDilewati
 Var LarasanHostsGagal
 Var LarasanHapusGagal
 
-; FileFunc.nsh di-include templat Tauri, tetapi setiap macro di dalamnya tetap
-; harus di-insert sebelum dipakai. Tanpa baris ini NSIS berhenti dengan
-; "Invalid command: ${GetFullPathName}" dan installer tidak pernah terbangun,
-; walaupun uji teks di Linux senang-senang saja.
+; FileFunc.nsh dimuat DI SINI, bukan hanya di templat: templat memuat berkas
+; hook ini sebelum barisnya sendiri yang meng-include FileFunc, jadi macro
+; FileFunc belum ada saat berkas ini dibaca ("!insertmacro: macro named
+; GetFullPathName not found"). Berkas ini membawa include-nya sendiri supaya
+; urutannya tidak bergantung pada templat; FileFunc.nsh punya penjaga include,
+; jadi include kedua di templat tidak menggandakan apa pun.
+!include FileFunc.nsh
+
+; Setiap macro FileFunc yang dipakai tetap harus di-insert sebelum dipakai.
+; Tanpa baris ini NSIS berhenti dengan "Invalid command: ${GetFullPathName}"
+; dan installer tidak pernah terbangun, walaupun uji teks di Linux senang saja.
 !insertmacro GetFullPathName
 
 !macro NSIS_HOOK_PREUNINSTALL
