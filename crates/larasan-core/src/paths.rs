@@ -589,6 +589,11 @@ fn documents_pengguna() -> Option<PathBuf> {
 /// diperluas di sini. Nilai kosong, jalur relatif, atau folder yang tidak ada
 /// menghasilkan `None`, supaya pemanggil memakai `%USERPROFILE%\Documents`
 /// dan tidak pernah mendapat jalur aneh seperti "Documents" relatif.
+///
+/// Dipakai kode Windows dan tes di semua platform; di Linux tanpa tes fungsi
+/// ini tidak dikompilasi, supaya tidak jadi dead code yang menggagalkan
+/// clippy -D warnings.
+#[cfg(any(windows, test))]
 fn urai_documents(teks: &str) -> Option<PathBuf> {
     for baris in teks.lines() {
         let Some(posisi) = baris.find("REG_") else {
@@ -608,6 +613,7 @@ fn urai_documents(teks: &str) -> Option<PathBuf> {
 }
 
 /// Mengganti `%VAR%` di nilai registri dengan nilai lingkungannya.
+#[cfg(any(windows, test))]
 fn perluas_env(nilai: &str) -> String {
     let mut hasil = String::new();
     let mut sisa = nilai;

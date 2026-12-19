@@ -40,7 +40,94 @@ pub fn has_cert(layout: &Layout, name: &str) -> bool {
     let Ok((cert, key)) = cert_paths_checked(layout, name) else {
         return false;
     };
-    cert.exists() && key.exists()
+    // B-29: berkas yang ada belum tentu sertifikat. Berkas 0 byte (hasil
+    // penulisan yang gagal) dulu dilaporkan sebagai "ada", sehingga pengguna
+    // mengira HTTPS-nya jalan padahal tidak.
+    let (Ok(cert_pem), Ok(key_pem)) = (
+        std::fs::read_to_string(&cert),
+        std::fs::read_to_string(&key),
+    ) else {
+        return false;
+    };
+    if !pem_utuh(&cert_pem, "CERTIFICATE") || !pem_utuh(&key_pem, "PRIVATE KEY") {
+        return false;
+    }
+    // Sertifikat dan kunci yang tertukar (mis. sertifikat situs lain) juga
+    // bukan sertifikat yang bisa dipakai.
+    pasangan_cocok(&cert_pem, &key_pem).unwrap_or(true)
+}
+
+/// Apakah teks ini memuat satu blok PEM utuh dengan isi yang tidak kosong.
+fn pem_utuh(teks: &str, label: &str) -> bool {
+    der_pem(teks, label)
+        .map(|der| !der.is_empty())
+        .unwrap_or(false)
+}
+
+/// Isi DER dari satu blok PEM, atau `None` kalau bloknya tidak utuh.
+fn der_pem(teks: &str, label: &str) -> Option<Vec<u8>> {
+    let awal = format!("-----BEGIN {label}-----");
+    let akhir = format!("-----END {label}-----");
+    let mulai = teks.find(&awal)? + awal.len();
+    let selesai = teks[mulai..].find(&akhir)? + mulai;
+    let badan: String = teks[mulai..selesai]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    dekode_base64(&badan)
+}
+
+/// Base64 standar tanpa ketergantungan pustaka luar.
+fn dekode_base64(teks: &str) -> Option<Vec<u8>> {
+    let mut hasil = Vec::with_capacity(teks.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bit: u32 = 0;
+    for c in teks.bytes() {
+        let nilai = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | nilai;
+        bit += 6;
+        if bit >= 8 {
+            bit -= 8;
+            hasil.push((buf >> bit) as u8);
+            buf &= (1u32 << bit) - 1;
+        }
+    }
+    if hasil.is_empty() {
+        return None;
+    }
+    Some(hasil)
+}
+
+/// Apakah sertifikat dan kunci ini satu pasangan.
+///
+/// Kunci publik ada di dalam kedua berkas DER: modulus untuk RSA, titik EC
+/// untuk ECDSA (mkcert menulis kunci EC lengkap dengan titik publiknya). Jadi
+/// pasangan yang cocok berbagi potongan panjang, dan pasangan yang tertukar
+/// tidak. `None` kalau salah satu berkas tidak bisa dibaca, supaya berkas sah
+/// dengan format yang tidak dikenal tidak pernah dilaporkan hilang.
+fn pasangan_cocok(cert_pem: &str, key_pem: &str) -> Option<bool> {
+    const JENDELA: usize = 24;
+    let cert = der_pem(cert_pem, "CERTIFICATE")?;
+    let kunci = der_pem(key_pem, "PRIVATE KEY")
+        .or_else(|| der_pem(key_pem, "RSA PRIVATE KEY"))
+        .or_else(|| der_pem(key_pem, "EC PRIVATE KEY"))?;
+    if cert.len() < JENDELA || kunci.len() < JENDELA {
+        return Some(false);
+    }
+    let potongan_cert: Vec<&[u8]> = cert.windows(JENDELA).collect();
+    Some(
+        kunci
+            .windows(JENDELA)
+            .any(|jendela| potongan_cert.contains(&jendela)),
+    )
 }
 
 /// Rencana perintah mkcert untuk satu domain. `-install` dipanggil sekali
@@ -154,5 +241,79 @@ mod temuan_review {
         assert!(plan(&layout, &mkcert, "test", "../../x").is_err());
         assert!(!dir.path().join("etc").join("x.pem").exists());
         assert!(!dir.path().join("x.pem").exists());
+    }
+
+    /// Base64 untuk membuat berkas PEM palsu di tes.
+    fn ke_base64(data: &[u8]) -> String {
+        const TABEL: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut hasil = String::new();
+        for potong in data.chunks(3) {
+            let b = [
+                potong[0],
+                *potong.get(1).unwrap_or(&0),
+                *potong.get(2).unwrap_or(&0),
+            ];
+            let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+            hasil.push(TABEL[(n >> 18) as usize & 63] as char);
+            hasil.push(TABEL[(n >> 12) as usize & 63] as char);
+            hasil.push(if potong.len() > 1 {
+                TABEL[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            hasil.push(if potong.len() > 2 {
+                TABEL[n as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+        hasil
+    }
+
+    fn pem(label: &str, data: &[u8]) -> String {
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            ke_base64(data)
+        )
+    }
+
+    /// B-29: berkas yang ada belum tentu sertifikat. 0 byte dan pasangan yang
+    /// tidak cocok bukan sertifikat yang bisa dipakai.
+    #[test]
+    fn b29_sertifikat_kosong_atau_tidak_cocok_bukan_sertifikat() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let www = dir.path().join("Documents/Larasan/www");
+        let layout = crate::paths::Layout::with_home(&root, &home, &www);
+        let (cert, key) = cert_paths_checked(&layout, "blog").expect("jalur sertifikat");
+        std::fs::create_dir_all(cert.parent().expect("folder")).expect("folder");
+        // Berkas 0 byte: ada, tetapi bukan sertifikat.
+        std::fs::write(&cert, "").expect("cert");
+        std::fs::write(&key, "").expect("key");
+        assert!(!has_cert(&layout, "blog"), "berkas 0 byte bukan sertifikat");
+        // PEM utuh tetapi sertifikat dan kuncinya bukan pasangan.
+        std::fs::write(&cert, pem("CERTIFICATE", &[7u8; 96])).expect("cert");
+        std::fs::write(&key, pem("PRIVATE KEY", &[9u8; 96])).expect("key");
+        assert!(!has_cert(&layout, "blog"), "pasangan tidak cocok");
+        // Pasangan yang cocok: kunci publiknya sama.
+        std::fs::write(&key, pem("PRIVATE KEY", &[7u8; 96])).expect("key");
+        assert!(
+            has_cert(&layout, "blog"),
+            "pasangan cocok harus dianggap ada"
+        );
+    }
+
+    /// Kunci yang tidak bisa dibaca tidak boleh membuat sertifikat sah
+    /// dilaporkan hilang.
+    #[test]
+    fn b29_berkas_tak_terbaca_tidak_menghapus_sertifikat_sah() {
+        assert!(!pem_utuh("", "CERTIFICATE"));
+        assert!(!pem_utuh(
+            "-----BEGIN CERTIFICATE-----\n\n-----END CERTIFICATE-----\n",
+            "CERTIFICATE"
+        ));
+        assert!(pasangan_cocok("bukan pem", "bukan pem").is_none());
     }
 }

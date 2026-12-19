@@ -654,8 +654,12 @@ fn elevation(path: &Path, err: std::io::Error) -> Error {
                 path.display()
             ));
         }
+        // Sebabnya bisa dua: berkasnya butuh hak Administrator, atau izin
+        // foldernya yang tidak memberi akses tulis. Pesan lama hanya menyebut
+        // Administrator, jadi pengguna menjalankan ulang sebagai Administrator
+        // padahal masalahnya izin. Sekarang gejala yang disebut, bukan sebab.
         return Error::ElevationRequired(format!(
-            "hosts file {} cannot be written without Administrator rights",
+            "hosts file {} cannot be written: check the file and folder permissions, and run Larasan as Administrator",
             path.display()
         ));
     }
@@ -992,7 +996,10 @@ mod tes_h1_ht1 {
         // errno 5 justru EIO.
         let ditolak = || std::io::Error::new(ErrorKind::PermissionDenied, "access denied");
         let pesan = elevation(&path, ditolak()).to_string();
-        assert!(pesan.contains("Administrator rights"), "{pesan}");
+        // Sebabnya bisa hak Administrator atau izin folder, jadi pesannya
+        // menyebut gejala dan kedua kemungkinan, bukan hanya satu sebab.
+        assert!(pesan.contains("permissions"), "{pesan}");
+        assert!(pesan.contains("Administrator"), "{pesan}");
         assert!(!pesan.contains("read-only"), "{pesan}");
 
         // 3) Berkas ber-atribut hanya-baca (access denied 5 + atribut).

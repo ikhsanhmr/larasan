@@ -423,14 +423,12 @@ impl State {
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| Error::config(format!("state could not be serialized: {e}")))?;
         let temp = path.with_extension("json.tmp");
-        {
-            use std::io::Write;
-            let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&temp, e))?;
-            file.write_all(text.as_bytes())
-                .map_err(|e| Error::io(&temp, e))?;
-            // Tanpa sync_all, isi berkas bisa kosong walau namanya sudah
-            // berganti ketika listrik mati di tengah rename.
-            file.sync_all().map_err(|e| Error::io(&temp, e))?;
+        // Berkas sementara dihapus kalau penulisan gagal. Dulu kegagalan
+        // (mis. disk penuh) meninggalkan state.json.tmp berukuran 0 byte di
+        // folder data, dan orang yang melihatnya wajar bertanya-tanya.
+        if let Err(err) = Self::tulis_sementara(&temp, text.as_bytes()) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(err);
         }
         if path.exists() {
             let backup = path.with_extension("json.bak");
@@ -448,7 +446,21 @@ impl State {
                 let _ = std::fs::copy(path, &backup);
             }
         }
-        std::fs::rename(&temp, path).map_err(|e| Error::io(path, e))?;
+        if let Err(err) = std::fs::rename(&temp, path) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(Error::io(path, err));
+        }
+        Ok(())
+    }
+
+    /// Menulis isi state ke berkas sementara dan memaksa isinya sampai ke
+    /// disk. Tanpa sync_all, isi berkas bisa kosong walau namanya sudah
+    /// berganti ketika listrik mati di tengah rename.
+    fn tulis_sementara(temp: &Path, isi: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(temp).map_err(|e| Error::io(temp, e))?;
+        file.write_all(isi).map_err(|e| Error::io(temp, e))?;
+        file.sync_all().map_err(|e| Error::io(temp, e))?;
         Ok(())
     }
 
@@ -950,5 +962,20 @@ mod tests {
         state.save(&path).expect("simpan");
         let loaded = State::load(&path).expect("muat");
         assert_eq!(loaded.settings.tld, "lokal");
+    }
+    /// Simpan yang gagal tidak meninggalkan berkas sementara 0 byte di folder
+    /// data.
+    #[test]
+    fn simpan_gagal_tidak_meninggalkan_berkas_sementara() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("state.json");
+        // Direktori di tempat berkas: rename ke sana pasti gagal.
+        std::fs::create_dir_all(&path).expect("direktori");
+        let state = State::default();
+        assert!(state.save(&path).is_err(), "simpan harus gagal");
+        assert!(
+            !dir.path().join("state.json.tmp").exists(),
+            "berkas sementara harus dibersihkan"
+        );
     }
 }
