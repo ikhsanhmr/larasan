@@ -2119,6 +2119,8 @@ function renderSites(sites: SiteView[]): void {
     const address = document.createElement("button");
     address.className = "link-btn site-address";
     address.textContent = site.url.replace(/^https?:\/\//, "");
+    // Alamat dipotong dua baris; alamat penuh tetap terbaca di title.
+    address.title = site.url;
     if (site.paused) {
       address.disabled = true;
       address.title = `${site.name} is paused, so the address is not served. Resume it from www > Sites.`;
