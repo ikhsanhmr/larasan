@@ -194,6 +194,14 @@
         const theme = PARAMS.get("theme");
         if (theme) snap.settings.theme = theme;
         if (MYSQL) snap.services = snap.services.map((s) => s.id === "mysql" ? { ...s, running: true, pid: 4510, detail: "running" } : s);
+        // phpmaticheck=1: PHP baru dimatikan setelah pemeriksaan menyalakan
+        // window.__MATIKAN_PHP__, seperti layanan yang berhenti di belakang
+        // panel situs yang sedang terbuka. Backend menghitung php_masalah per
+        // situs, jadi keduanya ikut berubah.
+        if (PARAMS.get("phpmaticheck") === "1" && window.__MATIKAN_PHP__ === true) {
+          snap.services = snap.services.map((svc) => svc.id === "php" ? { ...svc, running: false, pid: null, detail: "stopped" } : svc);
+          snap.sites = snap.sites.map((site) => ({ ...site, php_masalah: "PHP is stopped, so this site does not run. Start PHP from the Services list." }));
+        }
         // matiberikut=1: MariaDB mati pada snapshot KEDUA dan sesudahnya, seperti
         // layanan yang berhenti di belakang panel yang sedang terbuka (C23).
         if (PARAMS.get("matiberikut") === "1") {
