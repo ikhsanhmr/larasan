@@ -2053,6 +2053,34 @@ impl Larasan {
         // folder data, dan kunci berkas hosts berlaku lintas salinan.
         let identitas = hosts::identitas(&self.layout.data());
         let kunci = hosts::ambil_kunci(&self.hosts_path, &self.layout.data())?;
+        // D-2: blok hosts membawa identitas folder data. Sesudah folder data
+        // dipindah, blok untuk folder lama menunjuk situs yang sudah tidak ada
+        // di tempat itu. Blok itu dibersihkan lebih dulu, bukan ditinggal
+        // berdampingan dengan blok baru (yang membuat satu hostname punya dua
+        // baris). Identitasnya disimpan di state supaya hanya blok milik
+        // salinan ini yang disentuh.
+        if let Some(lama) = self.state.hosts_identitas.clone() {
+            if lama != identitas {
+                match hosts::hapus_blok(&self.hosts_path, &lama) {
+                    Ok(true) => catatan_phpmyadmin.push(
+                        "the hosts block written for the previous data folder was removed, because its sites moved with the data folder"
+                            .to_string(),
+                    ),
+                    Ok(false) => {}
+                    Err(err) => catatan_phpmyadmin.push(format!(
+                        "the hosts block written for the previous data folder could not be removed: {err}"
+                    )),
+                }
+            }
+        }
+        if self.state.hosts_identitas.as_deref() != Some(identitas.as_str()) {
+            self.state.hosts_identitas = Some(identitas.clone());
+            if let Err(err) = self.save() {
+                catatan_phpmyadmin.push(format!(
+                    "the data folder identity for the hosts block could not be saved: {err}"
+                ));
+            }
+        }
         let (hosts_changed, hosts_tak_terbaca) =
             hosts::sync_file_terperinci(&self.hosts_path, &entries, &identitas)?;
         drop(kunci);
@@ -8505,6 +8533,68 @@ mod tests {
             .join("php.ini");
         assert!(versi_ini.is_file(), "php.ini versi harus ada");
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
+    }
+
+    /// Sesudah folder data berpindah, blok hosts untuk folder lama harus
+    /// dibersihkan. Dulu blok itu ditinggal, jadi satu hostname punya dua baris
+    /// (satu dari folder lama, satu dari folder baru).
+    #[test]
+    fn blok_hosts_folder_lama_dibersihkan_sesudah_folder_data_pindah() {
+        crate::testutil::loloskan_penjaga();
+        let dir1 = crate::testutil::tempdir_aman();
+        let dir2 = crate::testutil::tempdir_aman();
+        let hosts = dir1.path().join("hosts-uji");
+        std::fs::write(
+            &hosts,
+            "127.0.0.1 localhost
+",
+        )
+        .expect("hosts awal");
+
+        let layout1 = Layout::new(dir1.path());
+        layout1.ensure().expect("folder");
+        let mut state = State::default();
+        state.settings.hosts_path = Some(hosts.clone());
+        state.save(&layout1.state_file()).expect("state awal");
+        let mut engine1 = Larasan::open(layout1.clone()).expect("buka engine pertama");
+        let root1 = layout1.www().join("blog");
+        std::fs::create_dir_all(&root1).expect("situs");
+        std::fs::write(root1.join("index.php"), "<?php").expect("index");
+        engine1.sync_sites().expect("sync pertama");
+        let identitas_lama = crate::hosts::identitas(&layout1.data());
+        let isi = std::fs::read_to_string(&hosts).expect("hosts sesudah sync");
+        assert_eq!(
+            isi.matches("\tblog.test\n").count(),
+            1,
+            "satu situs harus satu baris blog.test: {isi}"
+        );
+        assert!(isi.contains(&identitas_lama), "blok pertama harus tercatat");
+        drop(engine1);
+
+        // Folder data "pindah": state yang sama dipakai di folder baru.
+        let layout2 = Layout::new(dir2.path());
+        layout2.ensure().expect("folder baru");
+        std::fs::copy(layout1.state_file(), layout2.state_file()).expect("salin state");
+        let root2 = layout2.www().join("blog");
+        std::fs::create_dir_all(&root2).expect("situs baru");
+        std::fs::write(root2.join("index.php"), "<?php").expect("index baru");
+
+        let mut engine2 = Larasan::open(layout2.clone()).expect("buka engine kedua");
+        engine2.sync_sites().expect("sync kedua");
+        let isi = std::fs::read_to_string(&hosts).expect("hosts sesudah pindah");
+        assert_eq!(
+            isi.matches("\tblog.test\n").count(),
+            1,
+            "blok folder lama harus dibersihkan, bukan ditinggal: {isi}"
+        );
+        assert!(
+            !isi.contains(&identitas_lama),
+            "penanda folder lama tidak boleh tertinggal: {isi}"
+        );
+        assert!(
+            isi.contains(&crate::hosts::identitas(&layout2.data())),
+            "blok folder baru harus ada: {isi}"
+        );
     }
 
     /// Port MySQL yang dipegang program lain: start gagal dengan penjelasan,

@@ -110,6 +110,52 @@ jobs:
           }
 
 
+      # Halaman lisensi: `bundle.licenseFile` kosong membuat templat NSIS
+      # melewati halaman lisensi sama sekali. Langkah ini membuktikan skrip NSIS
+      # hasil generate benar-benar memasang halaman itu dan menunjuk berkas
+      # lisensinya, bukan hanya bahwa tauri.conf.json memuat medannya.
+      - name: Bukti halaman lisensi ikut dikompilasi
+        shell: pwsh
+        run: |
+          $nsi = Get-ChildItem -Recurse -Path "src-tauri/target" -Filter installer.nsi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsi) { Write-Error "installer.nsi hasil generate tidak ditemukan; halaman lisensi tidak bisa dibuktikan"; exit 1 }
+          $isi = Get-Content $nsi.FullName -Raw
+          if ($isi -notmatch "MUI_PAGE_LICENSE") {
+            Write-Error "Skrip NSIS hasil generate TIDAK memasang halaman lisensi (MUI_PAGE_LICENSE tidak ada)"
+            exit 1
+          }
+          $baris = ($isi -split "`n") | Where-Object { $_ -match "MUI_PAGE_LICENSE" } | Select-Object -First 1
+          Write-Host "Baris halaman lisensi di skrip NSIS: $($baris.Trim())"
+          # Templat NSIS Tauri menulis !define LICENSE "<path>" lalu
+          # !insertmacro MUI_PAGE_LICENSE "${LICENSE}", dan path-nya menunjuk
+          # berkas hasil salinan tauri, bukan berkas repo. Jadi yang diperiksa:
+          # path itu ada, isinya lisensi bawaan, dan sama dengan berkas repo.
+          $m = [regex]::Match($isi, '!define LICENSE "([^"]+)"')
+          if (-not $m.Success) { Write-Error "skrip NSIS hasil generate tidak mendefinisikan LICENSE"; exit 1 }
+          $berkasLisensi = $m.Groups[1].Value
+          Write-Host "Berkas lisensi yang dipakai build: $berkasLisensi"
+          if (-not (Test-Path $berkasLisensi)) { Write-Error "berkas lisensi yang dirujuk skrip NSIS tidak ada: $berkasLisensi"; exit 1 }
+          $isiLisensi = Get-Content $berkasLisensi -Raw
+          foreach ($pola in @("Apache License", "PHP License", "GNU GENERAL PUBLIC LICENSE", "mariadb")) {
+            if ($isiLisensi -match [regex]::Escape($pola)) { Write-Host "Isi lisensi memuat '$pola': OK" }
+            else { Write-Error "isi lisensi tidak memuat '$pola'"; exit 1 }
+          }
+          $asli = Get-Content "LICENSE-BUNDLED.txt" -Raw
+          if ($isiLisensi.Trim() -ne $asli.Trim()) { Write-Error "berkas lisensi yang dikompilasi berbeda dari LICENSE-BUNDLED.txt di repo"; exit 1 }
+          Write-Host "Berkas lisensi yang dikompilasi identik dengan LICENSE-BUNDLED.txt di repo: OK"
+          $setup = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle/nsis" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $setup) { Write-Error "setup.exe NSIS tidak ditemukan"; exit 1 }
+          Write-Host "Installer NSIS: $($setup.FullName) ($($setup.Length) byte)"
+          # MUI_PAGE_LICENSE menyematkan isi berkas lisensi ke dalam installer, jadi
+          # teksnya yang dicari di dalam .exe, bukan berkas terpisah.
+          $teks = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($setup.FullName))
+          $ketemu = 0
+          foreach ($pola in @("PHP License", "Apache License", "GNU General Public License")) {
+            if ($teks.Contains($pola)) { Write-Host "Teks lisensi '$pola' ditemukan di dalam installer"; $ketemu++ }
+            else { Write-Host "Teks lisensi '$pola' tidak ditemukan di dalam installer (isi installer terkompresi)" }
+          }
+          if ($ketemu -eq 0) { Write-Host "Tidak ada teks lisensi yang terbaca langsung di dalam .exe; halaman lisensi tetap dibuktikan oleh MUI_PAGE_LICENSE di atas." }
+
       # Bukti pasang, bukan hanya bukti kompilasi: installer dijalankan senyap
       # lalu hasilnya diperiksa.
       # P4: pemasangan di atas versi lama. Ini satu-satunya cara membuktikan

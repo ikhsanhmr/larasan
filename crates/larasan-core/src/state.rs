@@ -168,6 +168,11 @@ pub struct State {
     /// ada.
     #[serde(default)]
     pub desired_running: BTreeMap<String, bool>,
+    /// Identitas folder data yang dipakai saat blok hosts terakhir ditulis.
+    /// Kalau folder data berpindah, identitasnya berubah dan blok lama harus
+    /// dibersihkan, bukan ditinggal berdampingan dengan blok baru.
+    #[serde(default)]
+    pub hosts_identitas: Option<String>,
     /// Catatan yang muncul saat berkas dimuat: cadangan yang dipakai karena
     /// berkas utama rusak, atau TLD yang dijatuhkan ke nilai aman. Tidak ikut
     /// ditulis ke state.json; UI menampilkannya di banner.
@@ -194,6 +199,7 @@ impl Default for State {
             sites: BTreeMap::new(),
             profiles,
             desired_running: BTreeMap::new(),
+            hosts_identitas: None,
             load_notes: Vec::new(),
         }
     }

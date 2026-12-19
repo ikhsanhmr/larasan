@@ -41,6 +41,7 @@
     "shortDescription": "Local development environment portable",
     "longDescription": "Larasan mengelola Apache/Nginx, PHP, MySQL/MariaDB, Node.js, Python, dan Composer dalam satu folder portable, dengan virtual host otomatis berakhiran .test.",
     "copyright": "LOKPROMEDIA",
+    "licenseFile": "../LICENSE-BUNDLED.txt",
     "windows": {
       "nsis": {
         "installMode": "currentUser",
