@@ -112,6 +112,89 @@ jobs:
 
       # Bukti pasang, bukan hanya bukti kompilasi: installer dijalankan senyap
       # lalu hasilnya diperiksa.
+      # P4: pemasangan di atas versi lama. Ini satu-satunya cara membuktikan
+      # bahwa pengaturan, daftar situs, dan entri autostart selamat saat
+      # installer baru dipasang menimpa versi lama. Dipakai aset rilis publik
+      # (bisa diunduh tanpa token), bukan artefak CI.
+      - name: Pasang di atas versi lama: pengaturan, situs, dan autostart harus selamat
+        shell: pwsh
+        run: |
+          $lama = Join-Path $env:RUNNER_TEMP "Larasan_0.1.14_x64-setup.exe"
+          Invoke-WebRequest -Uri "https://github.com/ikhsanhmr/larasan/releases/download/v0.1.14/Larasan_0.1.14_x64-setup.exe" -OutFile $lama
+          Write-Host "installer rilis lama sha256: $((Get-FileHash -Algorithm SHA256 $lama).Hash.ToLower())"
+          $p1 = Start-Process -FilePath $lama -ArgumentList "/S" -Wait -PassThru
+          Write-Host "kode keluar pasang v0.1.14: $($p1.ExitCode)"
+          if ($p1.ExitCode -ne 0) { Write-Error "pemasangan v0.1.14 senyap gagal: $($p1.ExitCode)"; exit 1 }
+          Start-Sleep -Seconds 6
+          $exe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA "Larasan") -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "uninstall.exe" } | Select-Object -First 1
+          if (-not $exe) { Write-Error "exe v0.1.14 tidak ditemukan sesudah pemasangan"; exit 1 }
+          Write-Host "terpasang v0.1.14: $($exe.FullName) versi berkas $($exe.VersionInfo.FileVersion)"
+
+          # Keadaan pengguna sebelum pemasangan baru.
+          $data = Join-Path $env:APPDATA "Larasan"
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          $penanda = Join-Path $data "uji-pasang-copot.txt"
+          "penanda data pengguna Larasan 0.1.14" | Out-File -Encoding utf8 $penanda
+          New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Documents\Larasan") -Force | Out-Null
+          "penanda data pengguna Larasan 0.1.14" | Out-File -Encoding utf8 (Join-Path $env:USERPROFILE "Documents\Larasan\uji-pasang-copot.txt")
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          New-Item -Path $run -Force | Out-Null
+          Set-ItemProperty -Path $run -Name "Larasan" -Value ('"' + $exe.FullName + '"')
+          Write-Host "entri autostart ditulis: $((Get-ItemProperty -Path $run -Name Larasan).Larasan)"
+
+          # Jalankan sekali supaya aplikasi menulis state.json sendiri.
+          $state = Join-Path $data "state.json"
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          $selesai = $app.WaitForExit(25000)
+          if (-not $selesai) { try { $app.Kill() } catch {}; Start-Sleep -Seconds 3 }
+          if (Test-Path $state) {
+            $hashSebelum = (Get-FileHash -Algorithm SHA256 $state).Hash
+            Write-Host "state.json sebelum pemasangan baru: $((Get-Item $state).Length) byte sha256 $hashSebelum"
+          } else {
+            $hashSebelum = $null
+            Write-Host "CATATAN: aplikasi tidak menulis state.json pada run ini; pemeriksaan berkas state dilewati, pemeriksaan autostart dan penanda tetap dijalankan."
+          }
+
+          # Pasang build uji DI ATAS versi lama.
+          $baru = Get-ChildItem -Recurse -Path "src-tauri/target/release/bundle" -Filter *setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $baru) { Write-Error "tidak ada setup.exe build uji"; exit 1 }
+          $p2 = Start-Process -FilePath $baru.FullName -ArgumentList "/S" -Wait -PassThru
+          Write-Host "kode keluar pasang build uji di atas versi lama: $($p2.ExitCode)"
+          if ($p2.ExitCode -ne 0) { Write-Error "pemasangan build uji di atas versi lama gagal: $($p2.ExitCode)"; exit 1 }
+          Start-Sleep -Seconds 8
+
+          # P4: entri autostart harus selamat.
+          $nilaiRun = $null
+          if (Test-Path $run) { $nilaiRun = (Get-ItemProperty -Path $run -Name Larasan -ErrorAction SilentlyContinue).Larasan }
+          if (-not $nilaiRun) { Write-Error "P4: entri autostart Run hilang sesudah pemasangan di atas versi lama"; exit 1 }
+          Write-Host "entri autostart selamat: $nilaiRun"
+
+          # Data pengguna harus selamat.
+          if (-not (Test-Path $penanda)) { Write-Error "penanda data pengguna hilang sesudah pemasangan di atas versi lama"; exit 1 }
+          if ((Get-Content -Raw -Encoding utf8 $penanda) -notmatch "penanda data pengguna") { Write-Error "isi penanda data pengguna berubah sesudah pemasangan di atas versi lama"; exit 1 }
+          if ($hashSebelum) {
+            if (-not (Test-Path $state)) { Write-Error "state.json hilang sesudah pemasangan di atas versi lama"; exit 1 }
+            $hashSesudah = (Get-FileHash -Algorithm SHA256 $state).Hash
+            if ($hashSesudah -ne $hashSebelum) { Write-Error "state.json berubah sesudah pemasangan di atas versi lama (pengaturan atau daftar situs bisa hilang): $hashSebelum -> $hashSesudah"; exit 1 }
+            Write-Host "state.json tidak berubah: $hashSesudah"
+          }
+
+          # Copot, lalu pastikan data pengguna tetap ada.
+          $akar = @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall","HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall","HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")
+          $entri = @()
+          foreach ($a in $akar) { if (Test-Path $a) { $entri += Get-ChildItem $a -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } | Where-Object { $_.DisplayName -like "Larasan*" } } }
+          if (-not $entri) { Write-Error "tidak ada entri uninstaller sesudah pemasangan di atas versi lama"; exit 1 }
+          if ($entri[0].QuietUninstallString) { $perintah = $entri[0].QuietUninstallString; $argumen = @() } else { $perintah = $entri[0].UninstallString; $argumen = @("/S") }
+          $exeCopot = ($perintah -replace '^"([^"]+)".*$','$1') -replace '^(\S+\.exe).*$','$1'
+          $pc = Start-Process -FilePath $exeCopot -ArgumentList $argumen -PassThru
+          if (-not $pc.WaitForExit(180000)) { try { $pc.Kill() } catch {}; Write-Error "copot pada uji naik-versi tidak selesai dalam 3 menit"; exit 1 }
+          Write-Host "kode keluar copot pada uji naik-versi: $($pc.ExitCode)"
+          if ($pc.ExitCode -ne 0) { Write-Error "copot pada uji naik-versi gagal: $($pc.ExitCode)"; exit 1 }
+          Start-Sleep -Seconds 8
+          if (-not (Test-Path $penanda)) { Write-Error "data pengguna hilang sesudah copot pada uji naik-versi: $penanda"; exit 1 }
+          Write-Host "data pengguna selamat sesudah copot pada uji naik-versi: $penanda"
+          "NAIK VERSI OK: autostart selamat, state.json tidak berubah, data pengguna selamat" | Out-File -Append -Encoding utf8 "$env:GITHUB_STEP_SUMMARY"
+
       - name: Pasang senyap dan periksa hasilnya
         shell: pwsh
         run: |
