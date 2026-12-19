@@ -4279,6 +4279,9 @@ impl Larasan {
             let args: Vec<&String> = parts.collect();
             self.run_external(program, &args, self.layout.root())?;
         }
+        // Kunci privat hasil mkcert hanya boleh dibaca pemilik. Tanpa ini
+        // mkcert menulisnya dengan izin bawaan sistem.
+        ssl::amankan_berkas(&plan)?;
         self.state.set_site_tls(name, true);
         self.save()?;
         self.sync_sites()?;
@@ -7574,6 +7577,64 @@ mod tests {
 
     /// Layanan dari Procfile membawa PATH komponen Larasan, supaya `node` dan
     /// `python` yang dipasang lewat Components bisa dipakai di Procfile.
+    /// make_cert harus mengecilkan izin kunci privat hasil mkcert. Tanpa itu
+    /// kunci ditulis dengan izin bawaan sistem (644) dan pengguna lain bisa
+    /// membacanya.
+    #[cfg(unix)]
+    #[test]
+    fn make_cert_mengecilkan_izin_kunci_privat() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // mkcert tiruan: menulis sertifikat dan kunci dengan izin 644, seperti
+        // mkcert sungguhan, lalu keluar tanpa galat.
+        let mkcert_dir = engine.layout().component_version_dir("mkcert", "v1.4.4");
+        std::fs::create_dir_all(&mkcert_dir).expect("folder mkcert");
+        // mkcert dicari dengan pola nama "mkcert*.exe", jadi biner tiruan
+        // memakai nama yang sama seperti di Windows.
+        let skrip = mkcert_dir.join("mkcert-v1.4.4-windows-amd64.exe");
+        std::fs::write(
+            &skrip,
+            "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    -cert-file=*) cert=\"${a#-cert-file=}\" ;;\n    -key-file=*) key=\"${a#-key-file=}\" ;;\n  esac\ndone\n[ -n \"$cert\" ] && printf CERT > \"$cert\" && chmod 644 \"$cert\"\n[ -n \"$key\" ] && printf KEY > \"$key\" && chmod 644 \"$key\"\nexit 0\n",
+        )
+        .expect("tulis mkcert tiruan");
+        std::fs::set_permissions(&skrip, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        engine.state.set_active("mkcert", "v1.4.4");
+
+        let root = engine.layout().www().join("toko");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+
+        // sync_sites sesudahnya bisa gagal tanpa web server; yang diuji di sini
+        // izin berkasnya, jadi hasilnya tidak dipaksakan berhasil.
+        engine.make_cert("toko").expect("make_cert");
+
+        let (cert, key) = crate::ssl::cert_paths(engine.layout(), "toko");
+        assert!(
+            key.exists(),
+            "mkcert tiruan harus menulis kunci: {}",
+            key.display()
+        );
+        let mode_kunci = std::fs::metadata(&key)
+            .expect("metadata kunci")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode_kunci, 0o600,
+            "kunci privat harus 600 sesudah make_cert, bukan {mode_kunci:o}"
+        );
+        let mode_sert = std::fs::metadata(&cert)
+            .expect("metadata sertifikat")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode_sert, 0o600,
+            "sertifikat harus 600, bukan {mode_sert:o}"
+        );
+    }
+
     #[test]
     fn layanan_procfile_membawa_path_komponen() {
         let dir = crate::testutil::tempdir_aman();
