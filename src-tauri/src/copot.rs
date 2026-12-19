@@ -26,7 +26,51 @@ pub fn jalankan_dari_argumen<I: Iterator<Item = String>>(args: I) -> Option<i32>
     if args.iter().any(|arg| arg == "--cabut-ca") {
         return Some(cabut_ca());
     }
+    if args.iter().any(|arg| arg == "--copot-hosts") {
+        return Some(copot_hosts());
+    }
     None
+}
+
+/// Membuang blok hosts milik salinan ini.
+///
+/// Blok itu tidak boleh ditinggal: nama situs akan terus menunjuk ke mesin
+/// lokal padahal Apache-nya sudah tidak ada, dan pengguna melihat situs yang
+/// tidak bisa dibuka tanpa tahu sebabnya. Yang dibuang hanya blok dengan
+/// identitas yang tercatat di state; blok salinan lain dan baris pengguna
+/// dibiarkan byte demi byte.
+fn copot_hosts() -> i32 {
+    let layout = match larasan_core::Layout::discover() {
+        Ok(layout) => layout,
+        Err(err) => {
+            eprintln!("Larasan: the data folder could not be found, so the hosts file was not touched: {err}");
+            return GAGAL;
+        }
+    };
+    let state = match larasan_core::State::load(&layout.state_file()) {
+        Ok(state) => state,
+        Err(err) => {
+            catat(
+                &layout,
+                &format!("the saved settings could not be read, so the hosts block was left in place: {err}"),
+            );
+            return GAGAL;
+        }
+    };
+    let path = state
+        .settings
+        .hosts_path
+        .clone()
+        .unwrap_or_else(larasan_core::platform::default_hosts_path);
+    let hasil = copot::copot_hosts(&path, state.hosts_identitas.as_deref());
+    for baris in &hasil.catatan {
+        catat(&layout, &format!("uninstall: {baris}"));
+    }
+    if hasil.berhasil {
+        SELESAI
+    } else {
+        GAGAL
+    }
 }
 
 fn cabut_ca() -> i32 {

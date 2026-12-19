@@ -156,3 +156,42 @@ fn kotak_pesan_tetap_aman_untuk_pencopotan_senyap() {
         }
     }
 }
+
+#[test]
+fn blok_hosts_dibuang_saat_copot_sebelum_berkas_program_dihapus() {
+    // Nomor 2 antrean: nama situs tidak boleh terus menunjuk ke mesin lokal
+    // padahal Apache-nya sudah tidak ada.
+    let isi = hooks();
+    let pra = makro(&isi, "NSIS_HOOK_PREUNINSTALL");
+    let panggil = pra
+        .find("--copot-hosts")
+        .expect("PREUNINSTALL harus memanggil aplikasi dengan --copot-hosts");
+    let pesan = pra
+        .find("MessageBox MB_OK \"Larasan keeps your work")
+        .expect("pesan PREUNINSTALL harus tetap ada");
+    assert!(
+        panggil < pesan,
+        "pembuangan blok hosts harus terjadi sebelum pesan, dan selalu sebelum \
+         aplikasi dihapus dari $INSTDIR"
+    );
+    assert!(
+        pra.contains("ExecWait '\"$INSTDIR\\${MAINBINARYNAME}.exe\" --copot-hosts'"),
+        "panggilan hosts harus ditunggu, seperti panggilan CA"
+    );
+}
+
+#[test]
+fn kegagalan_membuang_blok_hosts_diberitahukan_di_akhir() {
+    // Tanpa Administrator berkas hosts tidak bisa ditulis. Pengguna harus tahu
+    // nama situsnya masih tercantum, bukan dibiarkan menebak.
+    let isi = hooks();
+    let pasca = makro(&isi, "NSIS_HOOK_POSTUNINSTALL");
+    assert!(
+        pasca.contains("$LarasanHostsGagal == \"1\""),
+        "kalimat hosts hanya muncul kalau pembuangannya gagal"
+    );
+    assert!(
+        pasca.contains("drivers\\etc\\hosts"),
+        "kalimat hosts harus menunjuk berkas yang harus disunting sendiri"
+    );
+}

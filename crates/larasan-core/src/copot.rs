@@ -253,6 +253,68 @@ pub fn hapus_caroot(caroot: &Path) -> Result<bool> {
     }
 }
 
+/// Hasil satu kali pencopotan blok hosts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HasilHosts {
+    /// Tidak ada yang gagal. `false` berarti berkas hosts masih memuat blok
+    /// Larasan untuk salinan ini.
+    pub berhasil: bool,
+    /// Blok benar-benar dibuang dari berkas.
+    pub dihapus: bool,
+    pub catatan: Vec<String>,
+}
+
+/// Membuang blok hosts milik salinan ini saat pencopotan.
+///
+/// Hanya blok dengan identitas yang tercatat di state yang disentuh: blok itu
+/// yang ditulis salinan ini. Salinan Larasan lain di mesin yang sama punya
+/// identitas lain (sidik jari folder datanya), jadi bloknya tidak ikut hilang,
+/// dan baris hosts milik pengguna tidak pernah disentuh. Tanpa identitas di
+/// state tidak ada yang bisa diklaim sebagai milik salinan ini, jadi berkasnya
+/// dibiarkan apa adanya.
+///
+/// Blok versi lama (tanpa identitas) juga dibiarkan: bentuk itu dipakai
+/// bersama oleh semua salinan versi lama, jadi tidak ada cara tahu salinan mana
+/// pemiliknya.
+pub fn copot_hosts(path: &Path, identitas: Option<&str>) -> HasilHosts {
+    let Some(identitas) = identitas else {
+        return HasilHosts {
+            berhasil: true,
+            dihapus: false,
+            catatan: vec![
+                "no hosts block was recorded for this copy of Larasan, so the hosts file was left as it is"
+                    .to_string(),
+            ],
+        };
+    };
+    match crate::hosts::hapus_blok(path, identitas) {
+        Ok(true) => HasilHosts {
+            berhasil: true,
+            dihapus: true,
+            catatan: vec![format!(
+                "the hosts block written by this copy of Larasan was removed from {}",
+                path.display()
+            )],
+        },
+        Ok(false) => HasilHosts {
+            berhasil: true,
+            dihapus: false,
+            catatan: vec![format!(
+                "the hosts file {} has no block for this copy of Larasan, so nothing was removed",
+                path.display()
+            )],
+        },
+        Err(err) => HasilHosts {
+            berhasil: false,
+            dihapus: false,
+            catatan: vec![format!(
+                "the hosts block written by this copy of Larasan could not be removed from {}: {err}",
+                path.display()
+            )],
+        },
+    }
+}
+
 /// Mencari program mkcert di folder komponen tanpa membuka engine.
 ///
 /// Bentuk foldernya `bin/mkcert/<versi>/mkcert-<versi>-windows-amd64.exe`
@@ -630,6 +692,133 @@ mod tests {
 
         assert!(!dihapus, "folder yang bukan mkcert tidak dihapus");
         assert!(lain.join("penting").is_dir(), "isi folder harus utuh");
+    }
+
+    #[test]
+    fn copot_hosts_hanya_membuang_blok_milik_salinan_ini() {
+        // Dua salinan Larasan menulis blok ke berkas hosts yang sama. Yang
+        // dicopot hanya satu, jadi hanya bloknya yang boleh hilang: blok
+        // salinan lain masih dipakai Apache-nya yang hidup.
+        let dir = crate::testutil::tempdir_aman();
+        let hosts = dir.path().join("hosts");
+        let milik_kita = "aaaa1111";
+        let milik_lain = "bbbb2222";
+        let awal = format!(
+            "# hosts milik pengguna\r\n127.0.0.1\tlocalhost\r\n\r\n{}\r\n127.0.0.1\tblog.test\r\n{}\r\n\r\n{}\r\n127.0.0.1\ttoko.test\r\n{}\r\n\r\n# baris pengguna di akhir\r\n",
+            crate::hosts::begin_penanda(milik_kita),
+            crate::hosts::end_penanda(milik_kita),
+            crate::hosts::begin_penanda(milik_lain),
+            crate::hosts::end_penanda(milik_lain),
+        );
+        std::fs::write(&hosts, &awal).expect("tulis hosts");
+
+        let hasil = copot_hosts(&hosts, Some(milik_kita));
+
+        assert!(hasil.berhasil, "{:?}", hasil.catatan);
+        assert!(hasil.dihapus, "blok salinan ini harus benar-benar dibuang");
+        let sesudah = std::fs::read(&hosts).expect("baca hosts");
+        let teks = String::from_utf8(sesudah).expect("utf8");
+        assert!(
+            !teks.contains("blog.test"),
+            "blok salinan ini masih ada: {teks}"
+        );
+        assert!(
+            teks.contains("toko.test"),
+            "blok salinan lain ikut terhapus: {teks}"
+        );
+        assert!(
+            teks.contains(&crate::hosts::begin_penanda(milik_lain)),
+            "penanda salinan lain harus utuh: {teks}"
+        );
+        assert!(
+            teks.contains("# hosts milik pengguna\r\n127.0.0.1\tlocalhost\r\n"),
+            "baris pengguna harus utuh byte demi byte: {teks:?}"
+        );
+        assert!(
+            teks.contains("# baris pengguna di akhir\r\n"),
+            "baris pengguna di akhir harus utuh: {teks:?}"
+        );
+    }
+
+    #[test]
+    fn copot_hosts_tanpa_identitas_tidak_menyentuh_berkas() {
+        // State lama tidak mencatat identitas. Menebak berarti menghapus blok
+        // yang mungkin milik salinan lain.
+        let dir = crate::testutil::tempdir_aman();
+        let hosts = dir.path().join("hosts");
+        let awal = "127.0.0.1\tlocalhost\n";
+        std::fs::write(&hosts, awal).expect("tulis hosts");
+
+        let hasil = copot_hosts(&hosts, None);
+
+        assert!(hasil.berhasil, "tidak ada yang gagal");
+        assert!(!hasil.dihapus);
+        assert_eq!(
+            std::fs::read_to_string(&hosts).expect("baca"),
+            awal,
+            "berkas hosts tidak boleh berubah"
+        );
+    }
+
+    #[test]
+    fn copot_hosts_tanpa_blok_bukan_kegagalan() {
+        // Berkas hosts yang tidak pernah memuat blok salinan ini (mis. pengguna
+        // sudah membersihkannya sendiri) bukan kegagalan pencopotan.
+        let dir = crate::testutil::tempdir_aman();
+        let hosts = dir.path().join("hosts");
+        std::fs::write(&hosts, "127.0.0.1\tlocalhost\n").expect("tulis");
+
+        let hasil = copot_hosts(&hosts, Some("cccc3333"));
+
+        assert!(hasil.berhasil);
+        assert!(!hasil.dihapus);
+    }
+
+    #[test]
+    fn copot_hosts_berkas_hilang_bukan_kegagalan() {
+        let dir = crate::testutil::tempdir_aman();
+        let hasil = copot_hosts(&dir.path().join("tidak-ada"), Some("dddd4444"));
+        assert!(hasil.berhasil, "{:?}", hasil.catatan);
+        assert!(!hasil.dihapus);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copot_hosts_yang_tidak_bisa_ditulis_dilaporkan_gagal() {
+        // Tanpa Administrator berkas hosts tidak bisa ditulis. Itu harus
+        // dilaporkan, bukan dianggap berhasil: pengguna perlu tahu nama
+        // situsnya masih menunjuk ke mesin lokal.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let folder = dir.path().join("etc");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let hosts = folder.join("hosts");
+        let id = "eeee5555";
+        let isi = format!(
+            "{}\n127.0.0.1\tblog.test\n{}\n",
+            crate::hosts::begin_penanda(id),
+            crate::hosts::end_penanda(id)
+        );
+        std::fs::write(&hosts, isi).expect("tulis");
+        let mut izin = std::fs::metadata(&folder).expect("metadata").permissions();
+        izin.set_mode(0o555);
+        std::fs::set_permissions(&folder, izin).expect("izin folder");
+
+        let hasil = copot_hosts(&hosts, Some(id));
+
+        let mut izin = std::fs::metadata(&folder).expect("metadata").permissions();
+        izin.set_mode(0o755);
+        std::fs::set_permissions(&folder, izin).expect("izin kembali");
+
+        assert!(!hasil.berhasil, "kegagalan menulis harus dilaporkan");
+        assert!(
+            hasil
+                .catatan
+                .iter()
+                .any(|baris| baris.contains("could not be removed")),
+            "catatan harus menyebut kegagalannya: {:?}",
+            hasil.catatan
+        );
     }
 
     #[test]

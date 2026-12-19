@@ -18,6 +18,7 @@
 ; 3 sengaja dibiarkan karena ada salinan Larasan lain.
 Var LarasanCaGagal
 Var LarasanCaDilewati
+Var LarasanHostsGagal
 
 !macro NSIS_HOOK_PREUNINSTALL
   ; Pembaruan menjalankan uninstaller lama dengan $UpdateMode = 1. Mencabut CA
@@ -45,6 +46,28 @@ Var LarasanCaDilewati
       StrCpy $LarasanCaGagal "1"
       DetailPrint "Larasan: the application file is missing, so the local certificate authority could not be revoked. The uninstall continues."
     larasan_ca_selesai:
+
+    ; Nomor 2 antrean: blok hosts milik salinan ini dibuang. Tanpa ini nama
+    ; situs terus menunjuk ke mesin lokal padahal Apache-nya sudah tidak ada.
+    ; Yang dibuang hanya blok beridentitas yang tercatat di state; blok salinan
+    ; lain dan baris pengguna dibiarkan byte demi byte. Gagal di sini tidak
+    ; menggagalkan pencopotan, tetapi diberitahukan di akhir.
+    StrCpy $LarasanHostsGagal "0"
+    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 larasan_hosts_tanpa_program
+      ClearErrors
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --copot-hosts' $R0
+      ${If} ${Errors}
+        StrCpy $LarasanHostsGagal "1"
+        DetailPrint "Larasan: the application could not be started to remove the hosts block. The uninstall continues."
+      ${ElseIf} $R0 != 0
+        StrCpy $LarasanHostsGagal "1"
+        DetailPrint "Larasan: the hosts block could not be removed (exit code $R0). The uninstall continues."
+      ${EndIf}
+      Goto larasan_hosts_selesai
+    larasan_hosts_tanpa_program:
+      StrCpy $LarasanHostsGagal "1"
+      DetailPrint "Larasan: the application file is missing, so the hosts block could not be removed."
+    larasan_hosts_selesai:
   ${EndIf}
 
   ; /SD IDOK wajib: tanpa itu "setup.exe /S" menunggu klik yang tidak akan
@@ -172,6 +195,9 @@ Var LarasanCaDilewati
     ; program hilang (jadi tidak bisa menunjuk berkas mkcert).
     ${If} $LarasanCaGagal == "1"
       MessageBox MB_OK "The local certificate authority that Larasan installed is still trusted by Windows: to remove it yourself, open certmgr.msc, open Trusted Root Certification Authorities > Certificates, and delete the mkcert entry." /SD IDOK
+    ${EndIf}
+    ${If} $LarasanHostsGagal == "1"
+      MessageBox MB_OK "The hosts file still lists the site names that Larasan added. To remove them yourself, open $WINDIR\System32\drivers\etc\hosts as Administrator and delete the lines between the Larasan markers." /SD IDOK
     ${EndIf}
   ${EndIf}
 !macroend
