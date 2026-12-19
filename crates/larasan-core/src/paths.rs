@@ -174,6 +174,41 @@ fn daftar_isi(folder: &Path) -> Vec<String> {
     nama
 }
 
+/// Berkas di dalam `sisa` yang tidak punya pasangan berisi sama di `tujuan`
+/// atau `sumber`. Dipakai sebelum menghapus sisa folder .migrasi: berkas yang
+/// hanya ada di situ adalah satu-satunya salinan milik pengguna.
+fn berkas_tanpa_pasangan(sisa: &Path, tujuan: &Path, sumber: &Path) -> Vec<String> {
+    let mut hasil = Vec::new();
+    let mut tumpuk = vec![sisa.to_path_buf()];
+    while let Some(dir) = tumpuk.pop() {
+        let Ok(isi) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in isi.flatten() {
+            let path = item.path();
+            if path.is_dir() {
+                tumpuk.push(path);
+                continue;
+            }
+            let relatif = match path.strip_prefix(sisa) {
+                Ok(rel) => rel.to_path_buf(),
+                Err(_) => continue,
+            };
+            let isi_berkas = std::fs::read(&path).unwrap_or_default();
+            let ada_di = |dasar: &Path| {
+                let kandidat = dasar.join(&relatif);
+                std::fs::read(&kandidat)
+                    .map(|isi| isi == isi_berkas)
+                    .unwrap_or(false)
+            };
+            if !ada_di(tujuan) && !ada_di(sumber) {
+                hasil.push(relatif.display().to_string());
+            }
+        }
+    }
+    hasil
+}
+
 /// Apakah path ini kosong: tidak ada berkas, dan tidak ada folder yang berisi.
 /// Dipakai supaya folder kosong sisa pemindahan tidak dianggap sebagai isi.
 pub(crate) fn folder_kosong(path: &Path) -> bool {
@@ -798,12 +833,20 @@ impl Layout {
             sementara.push(".migrasi");
             let sementara = PathBuf::from(sementara);
             if sementara.exists() {
-                if baru.exists() {
+                // B-07: sisa .migrasi hanya boleh dihapus kalau SETIAP berkas di
+                // dalamnya terbukti punya pasangan berisi sama di tujuan atau
+                // di sumber yang masih utuh. Kalau ada satu berkas tanpa
+                // pasangan, sisa itu adalah satu-satunya salinan berkas
+                // pengguna: simpan, dan sebutkan path-nya.
+                let tanpa_pasangan = berkas_tanpa_pasangan(&sementara, &baru, &lama);
+                if tanpa_pasangan.is_empty() {
                     let _ = std::fs::remove_dir_all(&sementara);
                 } else {
                     catatan.push(format!(
-                        "an interrupted move left {} behind; it was not deleted, and the data in it is still there",
-                        sementara.display()
+                        "an interrupted move left {} behind; {} file(s) in it exist nowhere else and were kept there: {}",
+                        sementara.display(),
+                        tanpa_pasangan.len(),
+                        tanpa_pasangan.join(", ")
                     ));
                 }
             }
@@ -1176,6 +1219,33 @@ mod tests {
     }
 
     #[test]
+    fn b07_sisa_migrasi_dengan_berkas_tanpa_pasangan_tidak_dihapus() {
+        let dir = crate::testutil::tempdir_aman();
+        let root = dir.path().join("app");
+        let home = dir.path().join("AppData/Larasan");
+        let projects = dir.path().join("Documents/Larasan/www");
+        std::fs::create_dir_all(&projects).expect("tujuan");
+        std::fs::write(projects.join("ada.txt"), "ada").expect("isi");
+        let sisa = dir.path().join("Documents/Larasan/www.migrasi");
+        std::fs::create_dir_all(&sisa).expect("sisa");
+        // Satu berkas ada pasangannya di tujuan, satu tidak: satu-satunya
+        // salinan berkas kedua ada di sisa ini.
+        std::fs::write(sisa.join("ada.txt"), "ada").expect("pasangan");
+        std::fs::write(sisa.join("hanya-di-sini.txt"), "penting").expect("yatim");
+
+        let layout = Layout::with_home(&root, &home, &projects);
+        let catatan = layout.migrasi_sekali();
+        assert!(sisa.exists(), "sisa tidak boleh dihapus: {catatan:?}");
+        assert!(sisa.join("hanya-di-sini.txt").is_file());
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("hanya-di-sini.txt")),
+            "path berkas yang diselamatkan harus disebut: {catatan:?}"
+        );
+    }
+
+    #[test]
     fn m5_sisa_folder_migrasi_dibersihkan_kalau_tujuan_sudah_ada() {
         let dir = crate::testutil::tempdir_aman();
         let root = dir.path().join("app");
@@ -1186,7 +1256,8 @@ mod tests {
         // Sisa folder sementara dari migrasi yang terputus.
         let sisa = dir.path().join("Documents/Larasan/www.migrasi");
         std::fs::create_dir_all(&sisa).expect("sisa");
-        std::fs::write(sisa.join("setengah.txt"), "setengah").expect("isi sisa");
+        // Berkas di sisa punya pasangan berisi sama di tujuan: aman dihapus.
+        std::fs::write(sisa.join("ada.txt"), "ada").expect("isi sisa");
 
         let layout = Layout::with_home(&root, &home, &projects);
         let catatan = layout.migrasi_sekali();
