@@ -5358,6 +5358,38 @@ function wire(): void {
       // Peramban tiruan tidak punya perintah ini; label dibiarkan apa adanya.
     }
   }
+  // Bilah judul bisa digeser dengan kursor. Penanda data-tauri-drag-region
+  // sudah ada di bilah, ikon, dan teks judul, tetapi pemilik melaporkan
+  // jendela tidak bisa dipindahkan di Windows, jadi geser juga diminta
+  // eksplisit ke backend. Tombol dan apa pun yang bisa diklik tidak ikut
+  // menyeret, dan tetap bekerja sekali klik.
+  const bilah = document.querySelector<HTMLElement>(".titlebar");
+  const bukanTombol = (target: EventTarget | null) => {
+    const node = target as HTMLElement | null;
+    return !node?.closest("button, a, input, select, textarea, [role='button'], [role='menuitem']");
+  };
+  if (bilah) {
+    bilah.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !bukanTombol(event.target)) {
+        return;
+      }
+      void invoke("window_action", { action: "drag" }).catch(() => undefined);
+    });
+    // Klik dua kali di area kosong bilah memaksimalkan, dan sekali lagi
+    // mengembalikan. "maximize" di backend memang mengubah keadaan, bukan
+    // hanya memaksimalkan.
+    bilah.addEventListener("dblclick", (event) => {
+      if (!bukanTombol(event.target)) {
+        return;
+      }
+      void invoke("window_action", { action: "maximize" })
+        .then(async () => {
+          await segarkanTombolMaximize();
+          window.setTimeout(() => void segarkanTombolMaximize(), 120);
+        })
+        .catch(() => undefined);
+    });
+  }
   for (const [id, action] of [
     ["win-min", "minimize"],
     ["win-max", "maximize"],

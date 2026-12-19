@@ -1395,6 +1395,67 @@ const openPath = async (doc, labels) => {
     f.remove();
   }
 
+  // Permukaan kerangka (bilah judul dan bilah status) memakai token yang sama
+  // dengan SQLsan dan Pentest-san: terang #ffffff, gelap #1c1f24. Dulu Larasan
+  // satu langkah lebih abu-abu, sehingga berdampingan terlihat abu-abu lawan
+  // hitam.
+  {
+    const ukur = async (tema) => {
+      const f = await frame("theme=" + tema + "&mysql=1");
+      const d = f.contentDocument;
+      const w = f.contentWindow;
+      const ambil = (sel) => {
+        const node = d.querySelector(sel);
+        return node ? w.getComputedStyle(node).backgroundColor : "(tidak ada)";
+      };
+      const hasil = { judul: ambil(".titlebar"), status: ambil(".bottombar") };
+      f.remove();
+      return hasil;
+    };
+    const terang = await ukur("light");
+    const gelap = await ukur("dark");
+    const rgb = (hex) => {
+      const n = parseInt(hex.slice(1), 16);
+      return "rgb(" + ((n >> 16) & 255) + ", " + ((n >> 8) & 255) + ", " + (n & 255) + ")";
+    };
+    // Bilah status pada tema terang sengaja transparan (menampilkan latar
+    // halaman), jadi yang dibandingkan adalah bilah judul di kedua tema.
+    ok("permukaan kerangka memakai token yang sama dengan dua aplikasi lain",
+      terang.judul === rgb("#ffffff") && gelap.judul === rgb("#1c1f24"),
+      "terang " + terang.judul + ", gelap " + gelap.judul +
+        ", bilah status " + terang.status + " / " + gelap.status);
+  }
+
+  // Bilah judul harus bisa dipakai menggeser jendela, dan tombolnya tidak ikut
+  // menyeret. Pemilik melaporkan jendela tidak bisa dipindahkan di Windows,
+  // jadi geser diminta eksplisit ke backend, bukan hanya lewat penanda
+  // data-tauri-drag-region.
+  {
+    const f = await frame("mysql=1");
+    const w = f.contentWindow;
+    const d = w.document;
+    await wait(400);
+    const seret = () => w.__CALLS__.filter((c) => c.cmd === "window_action" && c.args.action === "drag").length;
+    const judul = d.getElementById("window-title");
+    w.__CALLS__.length = 0;
+    judul.dispatchEvent(new w.PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    await wait(80);
+    const seretDariJudul = seret();
+    w.__CALLS__.length = 0;
+    d.getElementById("win-min").dispatchEvent(new w.PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    await wait(80);
+    const seretDariTombol = seret();
+    w.__CALLS__.length = 0;
+    judul.dispatchEvent(new w.MouseEvent("dblclick", { bubbles: true }));
+    await wait(120);
+    const klikGanda = w.__CALLS__.some((c) => c.cmd === "window_action" && c.args.action === "maximize");
+    ok("bilah judul menggeser jendela dan tombolnya tidak ikut menyeret",
+      seretDariJudul === 1 && seretDariTombol === 0 && klikGanda,
+      "seret dari judul " + seretDariJudul + ", dari tombol " + seretDariTombol +
+        ", klik ganda maximize " + (klikGanda ? "ya" : "TIDAK"));
+    f.remove();
+  }
+
   const lebarFrame = document.createElement("iframe");
   lebarFrame.width = 1440;
   lebarFrame.height = 900;

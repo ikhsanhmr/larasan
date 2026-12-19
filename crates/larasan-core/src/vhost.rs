@@ -850,7 +850,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = crate::paths::Layout::with_home(
             dir.path(),
-            &dir.path().join("home"),
+            dir.path().join("home"),
             dir.path().join("home/www"),
         );
         let settings = Settings::default();

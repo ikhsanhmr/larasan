@@ -168,6 +168,8 @@ kartu salinan lain berjalan tampil saat jendela dibuka tanpa tindakan pengguna
 kartu kegagalan pemindahan muat di 860x560 dan tombolnya terlihat
 zoom 150 persen di 860x560: seluruh isi terjangkau dan tombol judul, menu, blok hosts tetap bisa diklik
 tombol maximize berubah menjadi Restore saat maximize dan kembali saat normal
+bilah judul menggeser jendela dan tombolnya tidak ikut menyeret
+permukaan kerangka memakai token yang sama dengan dua aplikasi lain
 detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs
 detail situs: PHP ditampilkan sebagai teks, bukan pemilih
 detail situs: Open in browser membuka alamat situs

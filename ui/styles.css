@@ -13,7 +13,12 @@
   --bg: #f9f9f9;
   --fg: #000000;
   --muted: #4b5563;
-  --titlebar-bg: #f3f3f3;
+  /* Permukaan kerangka (bilah judul dan bilah status) memakai satu token yang
+     sama dengan SQLsan dan Pentest-san: terang #ffffff, gelap #1c1f24. Dulu
+     Larasan satu langkah lebih abu-abu, sehingga berdampingan terlihat sebagai
+     abu-abu lawan hitam. Aksen tiap aplikasi tidak ikut diubah. */
+  --surface-frame: #ffffff;
+  --titlebar-bg: var(--surface-frame);
   --border: #e5e5e5;
   --hover-bg: #eef1f4;
   --chip-bg: #ffffff;
@@ -97,9 +102,10 @@ html[data-theme="dark"] {
   color-scheme: dark;
 
   --bg: #1b1d21;
+  --surface-frame: #1c1f24;
   --fg: #e6e8ea;
   --muted: #9aa2ad;
-  --titlebar-bg: #23262b;
+  --titlebar-bg: var(--surface-frame);
   --border: #33373d;
   --hover-bg: #33383f;
   --chip-bg: #2b2f35;
@@ -124,7 +130,7 @@ html[data-theme="dark"] {
   --btn-border: #3c4149;
   --btn-hover-bg: #33383f;
 
-  --bottombar-bg: #23262b;
+  --bottombar-bg: var(--surface-frame);
   --link: #7cb8ea;
   --primary-bg: #0f766e;
   --primary-fg: #ffffff;

@@ -774,6 +774,11 @@ pub async fn window_action(app: AppHandle, action: String) -> Result<(), String>
         .get_webview_window("main")
         .ok_or_else(|| "the main window is gone".to_string())?;
     match action.as_str() {
+        // Geser jendela diminta eksplisit dari bilah judul. Penanda
+        // data-tauri-drag-region tetap dipasang, tetapi pemilik melaporkan
+        // jendela tidak bisa dipindahkan di Windows, jadi jalur ini tidak
+        // bergantung pada penanda itu saja.
+        "drag" => window.start_dragging().map_err(|err| err.to_string()),
         // Minimize harus bekerja pada keadaan apa pun: normal, maximize, dan
         // sesudah keluar dari maximize. Pada jendela tanpa bingkai, satu
         // panggilan kadang diabaikan kalau jendela baru saja berpindah keadaan,
