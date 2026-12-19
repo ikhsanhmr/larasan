@@ -790,7 +790,22 @@ fn finish_restore(layout: &Layout) -> Result<()> {
 pub fn restore(layout: &Layout, plan: &RestorePlan, command: &RestoreCommand) -> Result<()> {
     begin_restore(layout, plan)?;
     run_restore(command)?;
-    finish_restore(layout)
+    // Restore sudah berhasil pada titik ini: isi database sudah ditimpa.
+    // Penanda yang gagal dihapus tidak boleh membalik hasilnya menjadi galat,
+    // karena pengguna akan mengulang restore yang sudah selesai dan melihat
+    // peringatan "database mungkin belum utuh" padahal isinya benar. Sisa
+    // penandanya dicatat supaya tetap bisa ditelusuri.
+    if let Err(err) = finish_restore(layout) {
+        crate::cleanup::catat(
+            layout,
+            &format!(
+                "the restore of database {} finished, but its marker {} could not be removed ({err}); the next start will warn that a restore was interrupted",
+                plan.database,
+                layout.backups().join(RESTORE_MARKER).display()
+            ),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -841,6 +856,52 @@ mod tests {
         };
         let result = run(&command);
         assert!(matches!(result, Err(Error::Process(_))));
+    }
+
+    /// Restore yang berhasil tidak boleh dilaporkan gagal hanya karena penanda
+    /// restore tidak bisa dihapus. Penanda yang tertinggal memicu peringatan
+    /// "restore mungkin terputus" di pembukaan berikutnya, padahal isi
+    /// database sudah ditimpa dengan benar; pengguna akan mengulang restore
+    /// yang sudah selesai.
+    #[cfg(unix)]
+    #[test]
+    fn restore_yang_berhasil_tidak_dilaporkan_gagal_saat_penanda_tersisa() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = crate::paths::Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        let root = dir.path().join("mariadb");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let penanda = layout.backups().join(RESTORE_MARKER);
+        let dump = layout.backups().join("mysql-larasan-1-1-0.sql");
+        std::fs::write(&dump, "CREATE TABLE x();").expect("dump");
+        // Klien mysql palsu: mengubah penanda restore menjadi folder, jadi
+        // penghapusannya gagal. Di Windows keadaan yang sama terjadi kalau
+        // berkasnya ditahan program lain.
+        let klien = bin.join("mysql");
+        std::fs::write(
+            &klien,
+            format!(
+                "#!/bin/sh\ncat > /dev/null\nrm -f '{0}'\nmkdir -p '{0}'\nexit 0\n",
+                penanda.display()
+            ),
+        )
+        .expect("tulis klien");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&klien, std::fs::Permissions::from_mode(0o755)).expect("izin");
+
+        let plan = RestorePlan {
+            database: "larasan".to_string(),
+            engine: ENGINE.to_string(),
+            dump: dump.clone(),
+        };
+        let command = mysql_restore(&layout, &root, &Settings::default(), &plan);
+        let hasil = restore(&layout, &plan, &command);
+        assert!(
+            hasil.is_ok(),
+            "restore yang berhasil tidak boleh dilaporkan gagal: {:?}",
+            hasil.err()
+        );
     }
 
     #[cfg(unix)]
