@@ -1701,8 +1701,16 @@ impl Larasan {
                 ));
             }
         }
-        let (written, vhosts_changed) =
+        let (written, vhosts_changed, cadangan_vhost) =
             vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
+        // Suntingan pengguna pada vhost buatan Larasan disalin lebih dulu, dan
+        // jalur salinannya disebut supaya bisa diambil kembali.
+        for salinan in &cadangan_vhost {
+            catatan_phpmyadmin.push(format!(
+                "your edits to a vhost file were replaced by the current site settings; the old file was kept as {}",
+                salinan.display()
+            ));
+        }
         let entries = vhost::hosts_entries(&sites, &self.state.settings);
         // B-10: baris milik pengguna yang menunjuk hostname situs dibaca
         // sebelum blok ditulis, lalu dilaporkan. Larasan tidak mengubahnya.

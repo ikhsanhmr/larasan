@@ -253,6 +253,10 @@ enum IsiState {
     /// bawaan dan memberi tahu pengguna. Dulu keadaan ini diperlakukan sebagai
     /// berkas rusak dan bisa menahan aplikasi di layar kegagalan.
     Kosong,
+    /// JSON yang sah tetapi tidak memuat `settings`: isinya kosong atau
+    /// terpotong. Dulu keadaan ini diterima diam-diam sebagai pengaturan
+    /// bawaan, sehingga pengguna kehilangan setelannya tanpa satu kata pun.
+    TanpaPengaturan(String),
     TidakAda,
     Rusak(String),
 }
@@ -263,6 +267,36 @@ fn read_state(path: &Path) -> IsiState {
         Ok(text) => {
             if text.trim().is_empty() {
                 return IsiState::Kosong;
+            }
+            // "settings" diperiksa dari JSON mentah: Settings memakai
+            // serde(default) tingkat struct, jadi objek kosong selalu sah dan
+            // tanpa pemeriksaan ini "{}" terbaca sebagai pengaturan bawaan.
+            // Tiga bentuk yang harus diperlakukan sama: tanpa kunci settings,
+            // settings berisi objek kosong, dan objek kosong sama sekali.
+            let tanpa_pengaturan = match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(serde_json::Value::Object(peta)) => {
+                    // State dari Larasan yang lebih baru tetap ditolak oleh
+                    // pemeriksaan schema, bukan dibuka dengan pengaturan
+                    // bawaan: isinya bisa memuat hal yang tidak kita kenal.
+                    let versi_baru = peta
+                        .get("schema_version")
+                        .and_then(|nilai| nilai.as_u64())
+                        .map(|versi| versi > u64::from(SCHEMA_VERSION))
+                        .unwrap_or(false);
+                    !versi_baru
+                        && match peta.get("settings") {
+                            None => true,
+                            Some(serde_json::Value::Object(isi)) => isi.is_empty(),
+                            _ => false,
+                        }
+                }
+                _ => false,
+            };
+            if tanpa_pengaturan {
+                return IsiState::TanpaPengaturan(format!(
+                    "the state file {} has no settings in it, so it cannot be used as it is",
+                    path.display()
+                ));
             }
             match serde_json::from_str::<State>(&text) {
                 Ok(state) => IsiState::Ada(Box::new(state)),
@@ -282,6 +316,7 @@ fn read_state(path: &Path) -> IsiState {
 impl State {
     pub fn load(path: &Path) -> Result<Self> {
         let mut notes: Vec<String> = Vec::new();
+        let mut tanpa_pengaturan = false;
         let mut state = match read_state(path) {
             IsiState::Ada(state) => Some(*state),
             IsiState::TidakAda => return Ok(State::default()),
@@ -291,6 +326,13 @@ impl State {
                     path.display()
                 ));
                 Some(State::default())
+            }
+            IsiState::TanpaPengaturan(message) => {
+                // Cadangan masih dicoba: isinya mungkin lengkap, dan itu lebih
+                // baik daripada pengaturan bawaan.
+                notes.push(message);
+                tanpa_pengaturan = true;
+                None
             }
             IsiState::Rusak(message) => {
                 notes.push(message);
@@ -327,6 +369,16 @@ impl State {
             }
         }
 
+        // Berkas yang sah sebagai JSON tetapi tanpa settings: tidak ada data
+        // yang bisa diselamatkan dari berkas itu, jadi aplikasi memakai
+        // pengaturan bawaan dan memberi tahu pengguna. Berkasnya tidak disentuh.
+        if state.is_none() && tanpa_pengaturan {
+            notes.push(
+                "Larasan started with default settings because the state file had no settings in it; the file was left where it is"
+                    .to_string(),
+            );
+            state = Some(State::default());
+        }
         let Some(mut state) = state else {
             return Err(Error::config(format!(
                 "state at {} is corrupt and was not overwritten ({}). Fix or move that file first",
@@ -1043,6 +1095,39 @@ mod tests {
         let loaded = State::load(&path).expect("muat");
         assert_eq!(loaded.settings.tld, "lokal");
     }
+    /// B-16 sebenarnya: JSON yang sah tetapi TANPA settings ("{}" atau hanya
+    /// schema_version) tidak boleh diterima diam-diam sebagai pengaturan
+    /// bawaan. Uji ini merah kalau pemeriksaan "settings" dicabut.
+    #[test]
+    fn state_tanpa_settings_tidak_diterima_diam_diam() {
+        let dir = crate::testutil::tempdir_aman();
+        for isi in [
+            "{}",
+            "{\"schema_version\": 3}",
+            "{\"schema_version\": 3, \"settings\": {}}",
+        ] {
+            let path = dir.path().join("state.json");
+            std::fs::write(&path, isi).expect("tulis");
+            let state = State::load(&path).expect("aplikasi tetap bisa dibuka");
+            assert!(
+                state
+                    .load_notes
+                    .iter()
+                    .any(|note| note.contains("no settings")),
+                "state tanpa settings harus dilaporkan, isinya {isi}: {:?}",
+                state.load_notes
+            );
+            assert!(
+                state
+                    .load_notes
+                    .iter()
+                    .any(|note| note.contains("default settings")),
+                "pengguna harus tahu aplikasi memakai pengaturan bawaan: {:?}",
+                state.load_notes
+            );
+        }
+    }
+
     /// B-16: berkas state 0 byte dibedakan dari berkas yang tidak ada. Yang
     /// kosong dibuka dengan pengaturan bawaan DAN dicatat; yang tidak ada
     /// dibuka diam-diam. Uji ini merah kalau keduanya kembali disamakan.

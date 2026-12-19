@@ -445,6 +445,16 @@ pub fn sync_file_terperinci(
     let original: Vec<u8> = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
+        // B-11 jalur baca: berkas hosts yang tidak bisa dibaca karena hak
+        // akses dulu muncul sebagai galat I/O mentah ("Permission denied (os
+        // error 13)") tanpa petunjuk apa pun. Sekarang petunjuknya sama dengan
+        // jalur tulis.
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+            return Err(Error::ElevationRequired(format!(
+                "the hosts file {} cannot be read: check the permissions of that file and folder, and run Larasan as Administrator",
+                path.display()
+            )))
+        }
         Err(err) => return Err(Error::io(path, err)),
     };
 
@@ -661,7 +671,7 @@ fn elevation(path: &Path, err: std::io::Error) -> Error {
     if err.kind() == ErrorKind::PermissionDenied {
         if hanya_baca(path) {
             return Error::config(format!(
-                "hosts file {} is marked read-only, so it cannot be written. Larasan can clear the read-only attribute for you",
+                "hosts file {} is marked read-only, so it cannot be written. Clear the read-only attribute on that file, then try again",
                 path.display()
             ));
         }
@@ -1020,9 +1030,17 @@ mod tes_h1_ht1 {
         assert!(hanya_baca(&path));
         let pesan = elevation(&path, ditolak()).to_string();
         assert!(pesan.contains("read-only"), "{pesan}");
+        // Pesan menyebut langkah berikutnya, bukan menjanjikan tindakan yang
+        // tidak pernah dijalankan aplikasi: dulu kalimatnya berbunyi "Larasan
+        // can clear the read-only attribute for you", padahal fungsi itu tidak
+        // punya pemanggil sama sekali.
         assert!(
-            pesan.contains("clear the read-only attribute"),
-            "pengguna harus ditawari membersihkan atributnya: {pesan}"
+            pesan.contains("Clear the read-only attribute"),
+            "pengguna harus diberi langkah berikutnya: {pesan}"
+        );
+        assert!(
+            !pesan.contains("Larasan can clear"),
+            "jangan menjanjikan tindakan yang tidak dijalankan: {pesan}"
         );
         // Membersihkan atribut hanya terjadi kalau dipanggil.
         bersihkan_hanya_baca(&path).expect("bersihkan");

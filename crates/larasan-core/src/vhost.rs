@@ -435,7 +435,7 @@ pub fn write_vhosts(
     sites: &[Site],
     settings: &Settings,
     layout: &Layout,
-) -> Result<(Vec<PathBuf>, bool)> {
+) -> Result<(Vec<PathBuf>, bool, Vec<PathBuf>)> {
     let dir = layout.vhost_dir();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
 
@@ -457,10 +457,17 @@ pub fn write_vhosts(
 
     let mut written = Vec::new();
     let mut changed = false;
+    // Suntingan pengguna yang tertimpa disalin lebih dulu; jalurnya dilaporkan
+    // ke pemanggil supaya bisa ditampilkan dan dicatat.
+    let mut cadangan: Vec<PathBuf> = Vec::new();
 
     for (name, content) in &desired {
         let path = dir.join(name);
-        changed |= write_if_changed(&path, content)?;
+        let (berubah, salinan) = write_if_changed_dengan_cadangan(&path, content)?;
+        changed |= berubah;
+        if let Some(salinan) = salinan {
+            cadangan.push(salinan);
+        }
         written.push(path);
     }
 
@@ -490,7 +497,7 @@ pub fn write_vhosts(
         }
     }
 
-    Ok((written, changed))
+    Ok((written, changed, cadangan))
 }
 
 /// Menyesuaikan httpd.conf bawaan paket Apache agar memakai folder portable
@@ -810,16 +817,39 @@ pub fn patch_nginx_conf(text: &str, settings: &Settings, layout: &Layout) -> Str
 /// Menulis berkas hanya kalau isinya berubah. Dipakai untuk vhost: hasil
 /// "berubah" menentukan apakah web server perlu dimuat ulang, dan memuat ulang
 /// Apache berarti menghentikan lalu menyalakannya lagi.
-fn write_if_changed(path: &std::path::Path, content: &str) -> Result<bool> {
+/// Sama seperti write_if_changed, tetapi mengembalikan jalur salinan cadangan
+/// kalau berkas yang ditimpa berisi suntingan pengguna.
+///
+/// Suntingan pengguna pada vhost buatan Larasan dulu hilang tanpa jejak. Sekarang
+/// isi lama disalin ke `<nama>.bak-<tanggal-jam>` sebelum ditimpa, dan jalurnya
+/// dilaporkan supaya pengguna bisa mengambil kembali suntingannya.
+fn write_if_changed_dengan_cadangan(
+    path: &std::path::Path,
+    content: &str,
+) -> Result<(bool, Option<PathBuf>)> {
+    let mut cadangan = None;
     if let Ok(existing) = std::fs::read_to_string(path) {
         if existing == content {
-            return Ok(false);
+            return Ok((false, None));
+        }
+        if existing.starts_with(PENANDA_LARASAN) {
+            let nama = path
+                .file_name()
+                .map(|nama| nama.to_string_lossy().to_string())
+                .unwrap_or_else(|| "vhost".to_string());
+            let tujuan = path.with_file_name(format!(
+                "{nama}.bak-{}",
+                crate::state::timestamp_nama_berkas()
+            ));
+            if std::fs::write(&tujuan, existing.as_bytes()).is_ok() {
+                cadangan = Some(tujuan);
+            }
         }
     }
     // Berkas vhost dibaca Apache saat restart, jadi tidak boleh pernah
     // terlihat setengah tertulis.
     crate::paths::write_atomic(path, content.as_bytes())?;
-    Ok(true)
+    Ok((true, cadangan))
 }
 
 #[cfg(test)]
@@ -1272,10 +1302,10 @@ mod tests {
         let settings = Settings::default();
         let sites = vec![site_uji("blog")];
 
-        let (_, pertama) = write_vhosts(&sites, &settings, &layout).expect("tulis pertama");
+        let (_, pertama, _) = write_vhosts(&sites, &settings, &layout).expect("tulis pertama");
         assert!(pertama, "penulisan pertama harus dianggap berubah");
 
-        let (_, kedua) = write_vhosts(&sites, &settings, &layout).expect("tulis kedua");
+        let (_, kedua, _) = write_vhosts(&sites, &settings, &layout).expect("tulis kedua");
         assert!(!kedua, "isi sama, jadi tidak ada yang berubah");
     }
 
@@ -1286,12 +1316,12 @@ mod tests {
         layout.ensure().expect("layout");
         let settings = Settings::default();
 
-        let (_, awal) = write_vhosts(&[site_uji("blog")], &settings, &layout).expect("awal");
+        let (_, awal, _) = write_vhosts(&[site_uji("blog")], &settings, &layout).expect("awal");
         assert!(awal);
         let berkas = layout.vhost_dir().join("apache-blog.conf");
         assert!(berkas.is_file());
 
-        let (_, sesudah) = write_vhosts(&[], &settings, &layout).expect("kosong");
+        let (_, sesudah, _) = write_vhosts(&[], &settings, &layout).expect("kosong");
         assert!(sesudah, "menghapus situs adalah perubahan");
         assert!(
             !berkas.exists(),
@@ -1349,11 +1379,11 @@ mod tests {
             http_port: 80,
             ..Default::default()
         };
-        let (_, pertama) = write_vhosts(&sites, &settings, &layout).expect("awal");
+        let (_, pertama, _) = write_vhosts(&sites, &settings, &layout).expect("awal");
         assert!(pertama);
 
         settings.http_port = 8080;
-        let (_, kedua) = write_vhosts(&sites, &settings, &layout).expect("port baru");
+        let (_, kedua, _) = write_vhosts(&sites, &settings, &layout).expect("port baru");
         assert!(kedua, "port berubah berarti konfigurasi berubah");
         let isi =
             std::fs::read_to_string(layout.vhost_dir().join("apache-blog.conf")).expect("baca");
