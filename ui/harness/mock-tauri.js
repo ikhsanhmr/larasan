@@ -505,6 +505,13 @@
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];
         return { started: profile.services, failed: [], skipped: [], notes: [] };
       }
+      if (cmd === "save_profile") return null;
+      if (cmd === "delete_profile") {
+        if (PARAMS.get("hapusbawaan") === "1") {
+          throw "profile 'Web klasik' is built in, so it cannot be deleted; change its contents instead";
+        }
+        return null;
+      }
       if (cmd === "start_profile") {
         if (PROFILEFAIL) return { started: [], failed: ["node: the service is not installed"], skipped: [], notes: ["ngrok is not installed"] };
         const profile = PROFILES.find((item) => item.name === args.name) || PROFILES[0];

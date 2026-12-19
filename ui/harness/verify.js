@@ -3401,6 +3401,59 @@ const openPath = async (doc, labels) => {
   ok("Profiles: Switch now mengirim start_profile sekali",
     !!switchNow && !!switchCall && switchCall.args.name === "Web klasik",
     switchCall ? switchCall.args.name : "tidak ada panggilan");
+  // Editor profil: validasi yang sama dengan plan() di backend dipakai sebelum
+  // Save, jadi pengguna melihat masalahnya saat mengisi. Anggaran waktu maya
+  // harness sudah hampir penuh, jadi hanya dua jalur yang diperiksa di sini;
+  // aturan lain (versi database tanpa layanannya) diuji di larasan-core.
+  const editTombol = klasikRow ? [...klasikRow.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Edit") : null;
+  const hapusTombol = klasikRow ? [...klasikRow.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Delete") : null;
+  ok("Profiles: Delete mati untuk profil yang sedang berjalan",
+    !!hapusTombol && hapusTombol.disabled === true &&
+      hapusTombol.title.includes("Stop Web klasik before deleting it"),
+    hapusTombol ? hapusTombol.title : "tidak ada tombol Delete");
+  if (editTombol) {
+    editTombol.click();
+    await wait(60);
+  }
+  const editor = klasikRow ? klasikRow.querySelector(".profile-editor") : null;
+  const kotakLayanan = editor ? [...editor.querySelectorAll("input[type=checkbox]")] : [];
+  const simpanProfil = editor ? [...editor.querySelectorAll(".link-btn")]
+    .find((node) => node.textContent === "Save") : null;
+  const namaField = editor ? editor.querySelector("input[aria-label^='Name of profile']") : null;
+  const callsFrame = profilFrame.contentWindow.__CALLS__ ?? [];
+  const simpanSebelum = callsFrame.filter((call) => call.cmd === "save_profile").length;
+  for (const kotak of kotakLayanan) {
+    kotak.checked = false;
+  }
+  if (simpanProfil) {
+    simpanProfil.click();
+    await wait(60);
+  }
+  const galatEditor = editor ? editor.querySelector(".field-error")?.textContent ?? "" : "";
+  ok("Profiles: editor menolak profil tanpa layanan sebelum Save",
+    !!editor && !!namaField && galatEditor.includes("at least one service") &&
+      callsFrame.filter((call) => call.cmd === "save_profile").length === simpanSebelum,
+    galatEditor || "tidak ada pesan galat");
+
+  // Layanan apache dipilih lagi, web server tetap apache: sekarang isinya sah
+  // dan Save harus mengirim profil yang diedit ke backend.
+  const apacheKotak = kotakLayanan.find((kotak) => kotak.parentElement?.textContent?.trim() === "apache");
+  if (apacheKotak) {
+    apacheKotak.checked = true;
+  }
+  if (simpanProfil) {
+    simpanProfil.click();
+    await wait(120);
+  }
+  const simpanCall = callsFrame.filter((call) => call.cmd === "save_profile").pop();
+  ok("Profiles: Save mengirim profil yang diedit ke backend",
+    !!simpanCall && simpanCall.args.name === "Web klasik" &&
+      simpanCall.args.profile.services.join(",") === "apache" &&
+      simpanCall.args.profile.web_server === "apache",
+    simpanCall ? JSON.stringify(simpanCall.args.profile).slice(0, 120) : "tidak ada panggilan");
+
   ok("Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya",
     pfNotes.includes("Node.js and Python profiles are not provided") &&
       pfNotes.includes("Larasan cannot start Node.js or Python services") &&
@@ -3846,8 +3899,11 @@ server.listen(port, "127.0.0.1", () => {
     // Anggaran waktu maya harus cukup untuk seluruh pemeriksaan. Nilai lama
     // 90000 habis sebelum bagian terakhir, dan bagian yang belum sempat jalan
     // hilang tanpa galat: hasilnya tampak lulus padahal beberapa pemeriksaan
-    // tidak pernah dijalankan.
-    "--virtual-time-budget=240000",
+    // tidak pernah dijalankan. 240000 habis lagi setelah panel Profiles
+    // mendapat editor profil dan pemeriksaan switch; pemeriksaan penutup yang
+    // menangkapnya (bukan anggaran yang lebih longgar), jadi angkanya
+    // dinaikkan secukupnya, bukan pemeriksaannya yang dikurangi.
+    "--virtual-time-budget=360000",
     "--dump-dom",
     `http://127.0.0.1:${port}/index.html`,
   ]);

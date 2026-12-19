@@ -261,6 +261,8 @@ type Profile = {
   services: string[];
   web_server?: string | null;
   php_version?: string | null;
+  mysql_version?: string | null;
+  postgres_version?: string | null;
 };
 
 type MenuNode = {
@@ -5594,6 +5596,147 @@ function openProfiles(): void {
       }
       actions.appendChild(start);
       row.appendChild(konfirmasi);
+
+      // Editor profil. Validasi di sini sama dengan plan() di backend, supaya
+      // pengguna melihat masalahnya saat mengisi, bukan setelah menekan Save.
+      const editor = document.createElement("div");
+      editor.className = "profile-editor hidden";
+      const namaInput = document.createElement("input");
+      namaInput.value = profile.name;
+      namaInput.setAttribute("aria-label", `Name of profile ${profile.name}`);
+      namaInput.title = "A profile keeps its name; save a new one instead of renaming.";
+      const layananBox = document.createElement("span");
+      layananBox.className = "profile-services";
+      const dikenalSemua = new Set((snapshot?.services ?? []).map((service) => service.id));
+      const pilihanLayanan = [...new Set([...dikenalSemua, ...profile.services])].sort();
+      const centang = new Map<string, HTMLInputElement>();
+      for (const id of pilihanLayanan) {
+        const label = document.createElement("label");
+        const kotak = document.createElement("input");
+        kotak.type = "checkbox";
+        kotak.checked = profile.services.includes(id);
+        centang.set(id, kotak);
+        label.append(kotak, document.createTextNode(` ${id}`));
+        layananBox.appendChild(label);
+      }
+      const webPilih = document.createElement("select");
+      webPilih.setAttribute("aria-label", `Web server for ${profile.name}`);
+      for (const [nilai, teks] of [["", "no web server"], ["apache", "Apache"], ["nginx", "Nginx"]]) {
+        const opsi = document.createElement("option");
+        opsi.value = nilai;
+        opsi.textContent = teks;
+        webPilih.appendChild(opsi);
+      }
+      webPilih.value = profile.web_server ?? "";
+      const versiInput = (label: string, nilai?: string | null): HTMLInputElement => {
+        const input = document.createElement("input");
+        input.placeholder = label;
+        input.value = nilai ?? "";
+        input.setAttribute("aria-label", `${label} version for ${profile.name}`);
+        return input;
+      };
+      const phpInput = versiInput("PHP", profile.php_version);
+      const mysqlInput = versiInput("MariaDB", profile.mysql_version);
+      const pgInput = versiInput("PostgreSQL", profile.postgres_version);
+      const editorGalat = document.createElement("p");
+      editorGalat.className = "field-error";
+      editorGalat.setAttribute("role", "alert");
+      const simpan = actionButton("Save", () => {
+        const problems: string[] = [];
+        const nama = namaInput.value.trim();
+        const layanan = pilihanLayanan.filter((id) => centang.get(id)?.checked);
+        if (nama === "") {
+          problems.push("A profile needs a name.");
+        }
+        if (layanan.length === 0) {
+          problems.push("A profile needs at least one service.");
+        }
+        const web = webPilih.value;
+        if (web !== "" && !layanan.includes(web)) {
+          problems.push(`The web server (${web}) must be one of the profile's services.`);
+        }
+        const versi: Record<string, string | null> = {};
+        for (const [kunci, input, label] of [
+          ["php_version", phpInput, "PHP"],
+          ["mysql_version", mysqlInput, "MariaDB"],
+          ["postgres_version", pgInput, "PostgreSQL"],
+        ] as Array<[string, HTMLInputElement, string]>) {
+          const teks = input.value.trim();
+          if (teks === "") {
+            versi[kunci] = null;
+            continue;
+          }
+          if (!/^\d+(\.\d+){1,2}$/.test(teks)) {
+            problems.push(`${label} version must look like 8.3.14, not "${teks}".`);
+          }
+          versi[kunci] = teks;
+        }
+        for (const [id, kunci, label] of [
+          ["mysql", "mysql_version", "MariaDB"],
+          ["postgres", "postgres_version", "PostgreSQL"],
+        ] as Array<[string, string, string]>) {
+          if (versi[kunci] !== null && !layanan.includes(id)) {
+            problems.push(`${label} ${versi[kunci]} is pinned, so ${id} must be one of the services.`);
+          }
+        }
+        editorGalat.textContent = problems.join(" ");
+        if (problems.length > 0) {
+          return;
+        }
+        simpan.disabled = true;
+        void (async () => {
+          try {
+            await call("save_profile", {
+              name: profile.name,
+              profile: {
+                name: nama,
+                description: profile.description,
+                services: layanan,
+                web_server: web === "" ? null : web,
+                php_version: versi.php_version,
+                mysql_version: versi.mysql_version,
+                postgres_version: versi.postgres_version,
+              },
+            });
+            banner(`Profile ${profile.name} saved.`, "success");
+            await loadProfiles();
+            openProfiles();
+          } catch {
+            // call() sudah menampilkan galatnya apa adanya.
+            simpan.disabled = false;
+          }
+        })();
+      });
+      const batalEdit = actionButton("Cancel", () => {
+        editor.classList.add("hidden");
+        editorGalat.textContent = "";
+      });
+      editor.append(namaInput, layananBox, webPilih, phpInput, mysqlInput, pgInput, editorGalat, simpan, batalEdit);
+      const edit = actionButton("Edit", () => {
+        editor.classList.remove("hidden");
+      });
+      actions.appendChild(edit);
+      // Menghapus profil yang sedang berjalan ditolak backend; tombolnya mati
+      // di sini supaya pengguna tidak menekan sesuatu yang pasti ditolak.
+      const hapus = actionButton("Delete", () => {
+        hapus.disabled = true;
+        void (async () => {
+          try {
+            await call("delete_profile", { name: profile.name });
+            banner(`Profile ${profile.name} deleted.`, "success");
+            await loadProfiles();
+            openProfiles();
+          } catch {
+            hapus.disabled = false;
+          }
+        })();
+      });
+      if (profileRunning(profile)) {
+        hapus.disabled = true;
+        hapus.title = `Stop ${profile.name} before deleting it.`;
+      }
+      actions.appendChild(hapus);
+      row.appendChild(editor);
       // Profil yang layanannya menyala mendapat tombol Stop di baris yang
       // sama; cara profil dinyalakan tidak berubah.
       if (profileRunning(profile)) {
