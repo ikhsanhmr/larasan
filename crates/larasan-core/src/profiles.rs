@@ -108,6 +108,18 @@ pub fn default_profiles() -> Vec<Profile> {
     ]
 }
 
+/// Apakah profil ini sedang berjalan: semua layanannya menyala.
+///
+/// Profil tanpa layanan tidak dianggap berjalan: tidak ada yang bisa
+/// dihentikan, jadi tidak ada yang menjelaskannya.
+pub fn berjalan(profile: &Profile, menyala: &[String]) -> bool {
+    !profile.services.is_empty()
+        && profile
+            .services
+            .iter()
+            .all(|id| menyala.iter().any(|jalan| jalan == id))
+}
+
 /// Apakah nama ini milik profil bawaan.
 ///
 /// Profil bawaan boleh diubah isinya, tetapi namanya tidak: mesin migrasi
@@ -1009,5 +1021,25 @@ mod temuan_review {
         let profil = Profile::new("Stack", "", vec!["mysql".into()]).with_mysql("terbaru");
         let pesan = plan(&profil).expect_err("bukan nomor versi").to_string();
         assert!(pesan.contains("mysql version 'terbaru'"), "{pesan}");
+    }
+    #[test]
+    fn profil_dianggap_berjalan_hanya_kalau_semua_layanannya_menyala() {
+        let profil = Profile::new(
+            "Web",
+            "",
+            vec!["apache".into(), "php".into(), "mysql".into()],
+        );
+        let semua = vec!["apache".to_string(), "php".to_string(), "mysql".to_string()];
+        assert!(berjalan(&profil, &semua));
+        assert!(
+            !berjalan(&profil, &semua[..2]),
+            "dua dari tiga layanan belum berjalan"
+        );
+        assert!(!berjalan(&profil, &[]), "belum ada yang menyala");
+        let kosong = Profile::new("Kosong", "", Vec::new());
+        assert!(
+            !berjalan(&kosong, &semua),
+            "profil tanpa layanan tidak pernah dianggap berjalan"
+        );
     }
 }

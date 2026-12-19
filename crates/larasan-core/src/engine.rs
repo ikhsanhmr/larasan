@@ -2308,15 +2308,33 @@ impl Larasan {
     }
 
     /// Menghapus profil. Profil bawaan tidak bisa dihapus, hanya diubah isinya.
+    ///
+    /// Profil yang sedang berjalan juga tidak bisa dihapus: menghapusnya tidak
+    /// akan menghentikan apa pun, jadi yang tersisa hanya lingkungan yang
+    /// menyala tanpa susunan yang menjelaskannya. Pengguna menghentikannya
+    /// lebih dulu, dan itu satu langkah yang terlihat.
     pub fn delete_profile(&mut self, name: &str) -> Result<()> {
         if crate::profiles::bawaan(name) {
             return Err(Error::config(format!(
                 "profile '{name}' is built in, so it cannot be deleted; change its contents instead"
             )));
         }
-        if self.state.profiles.remove(name).is_none() {
+        let Some(profile) = self.state.profiles.get(name).cloned() else {
             return Err(Error::config(format!("profile '{name}' does not exist")));
+        };
+        let menyala: Vec<String> = self
+            .manager
+            .statuses()
+            .into_iter()
+            .filter(|status| status.running)
+            .map(|status| status.id)
+            .collect();
+        if crate::profiles::berjalan(&profile, &menyala) {
+            return Err(Error::config(format!(
+                "profile '{name}' is running, so it cannot be deleted; stop it first"
+            )));
         }
+        self.state.profiles.remove(name);
         self.save()
     }
 
@@ -9073,6 +9091,59 @@ mod tests {
             .expect_err("yang sudah dihapus tidak ada")
             .to_string();
         assert!(pesan.contains("does not exist"), "{pesan}");
+    }
+
+    #[test]
+    fn menyimpan_dengan_nama_yang_sudah_ada_mengganti_isinya() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let pertama = crate::profiles::Profile::new(
+            "Milik saya",
+            "Nginx dan PHP",
+            vec!["nginx".into(), "php".into()],
+        )
+        .with_web_server("nginx");
+        engine.save_profile("Milik saya", pertama).expect("simpan");
+        let kedua = crate::profiles::Profile::new(
+            "Milik saya",
+            "Apache dan PHP 8.2",
+            vec!["apache".into(), "php".into()],
+        )
+        .with_web_server("apache")
+        .with_php("8.2.20");
+        engine
+            .save_profile("Milik saya", kedua.clone())
+            .expect("simpan ulang");
+
+        // Satu kalimat: menyimpan dengan nama yang sudah ada mengganti isi
+        // profil itu, bukan membuat profil kedua dengan nama sama.
+        assert_eq!(
+            engine
+                .state()
+                .profiles
+                .values()
+                .filter(|profil| profil.name == "Milik saya")
+                .count(),
+            1,
+            "tidak boleh ada dua profil bernama sama"
+        );
+        assert_eq!(engine.state().profiles.get("Milik saya"), Some(&kedua));
+    }
+
+    #[test]
+    fn profil_yang_tidak_berjalan_boleh_dihapus() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let profil = crate::profiles::Profile::new("Jalan", "Apache saja", vec!["apache".into()]);
+        engine.state_mut().profiles.insert("Jalan".into(), profil);
+        // Tidak ada layanan yang menyala di tes ini, jadi profilnya tidak
+        // berjalan dan boleh dihapus. Penolakan untuk profil yang benar-benar
+        // berjalan diuji lewat `profiles::berjalan` (murni) - jalur penuh
+        // dengan service nyata belum dibuktikan di tes ini.
+        engine
+            .delete_profile("Jalan")
+            .expect("profil yang tidak berjalan boleh dihapus");
+        assert!(!engine.state().profiles.contains_key("Jalan"));
     }
 
     #[test]
