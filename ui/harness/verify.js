@@ -1920,6 +1920,20 @@ const openPath = async (doc, labels) => {
     firstName.click();
     await wait(400);
   }
+  // C23: panel situs menyebut kapan keadaannya diperiksa, dan menyegarkan diri
+  // saat jendela kembali fokus. Dua cap waktu yang berbeda membuktikan panel
+  // benar-benar dibangun ulang, bukan hanya sekali saat dibuka.
+  const jamDiperiksa = () =>
+    (document.querySelector("#panel-body .site-detail-checked")?.textContent ?? "");
+  const jamPertama = jamDiperiksa();
+  await wait(1100);
+  window.dispatchEvent(new Event("focus"));
+  await wait(200);
+  const jamKedua = jamDiperiksa();
+  ok("detail situs: menyebut waktu pemeriksaan dan menyegarkan diri saat jendela fokus",
+    jamPertama.startsWith("Checked at ") && jamKedua.startsWith("Checked at ") && jamPertama !== jamKedua,
+    jamPertama + " -> " + jamKedua);
+
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
   const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
