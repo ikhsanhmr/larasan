@@ -2019,6 +2019,17 @@ const openPath = async (doc, labels) => {
     s2First.length === 3 && s2EmptyDoc.getElementById("site-head").classList.contains("hidden") &&
       s2EmptyDoc.querySelectorAll("#site-list .site-row").length === 0,
     s2First.length + " langkah");
+  // Panduan harus berada SEBELUM blok Services, bukan di dalam blok situs di
+  // bawahnya: di jendela minimum 860x560 blok Services mendorong panduan ke
+  // bawah lipatan (diukur di bagian tata letak 860x560).
+  const s2Panduan = s2EmptyDoc.querySelector(".first-run");
+  const s2Services = s2EmptyDoc.querySelector(".services-block");
+  ok("pertama kali: panduan berdiri sebelum blok Services",
+    !!s2Panduan && !!s2Services && s2Panduan.parentElement === s2EmptyDoc.getElementById("dashboard") &&
+      !!(s2Panduan.compareDocumentPosition(s2Services) & Node.DOCUMENT_POSITION_FOLLOWING),
+    s2Panduan && s2Services
+      ? "induk " + s2Panduan.parentElement.className + ", sesudah panduan: " + s2Services.className
+      : "tidak ada panduan atau blok Services");
   ok("pertama kali: langkahnya web server, PHP, lalu situs pertama",
     s2First[0].textContent.includes("web server") && s2First[1].textContent.includes("PHP") &&
       s2First[2].textContent.includes("first site") &&
@@ -2150,9 +2161,66 @@ const openPath = async (doc, labels) => {
   const detailTitle = document.getElementById("panel-title").textContent;
   const detailActions = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")].map((n) => n.textContent);
   const detailCards = [...document.querySelectorAll("#panel-body .site-cards .site-card-label")].map((n) => n.textContent);
-  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan empat kartu",
-    detailTitle === "Sites / laravel-app" && detailActions.length === 3 && detailCards.join(",") === "Folder,Document root,PHP,HTTPS",
+  ok("detail situs: dibuka dari nama situs dengan tiga aksi dan enam kartu",
+    detailTitle === "Sites / laravel-app" && detailActions.length === 3 &&
+      detailCards.join(",") === "Folder,Document root,Port,PHP FastCGI port,PHP,HTTPS",
     detailTitle + " | " + detailActions.join(",") + " | " + detailCards.join(","));
+
+  // Nomor 7: port situs dibaca dari berkas vhost-nya, bukan dari pengaturan.
+  const portCard = [...document.querySelectorAll("#panel-body .site-cards .site-card")]
+    .find((box) => box.querySelector(".site-card-label")?.textContent === "Port");
+  const portValue = portCard?.querySelector(".site-card-value")?.textContent ?? "";
+  const portHint = portCard?.querySelector(".site-card-hint")?.textContent ?? "";
+  ok("detail situs: kartu Port menyebut port dan berkas vhostnya",
+    portValue === "80" && portHint.includes("apache-laravel-app.conf"),
+    portValue + " | " + portHint);
+
+  // Port layanan: angka yang tertulis di konfigurasi, bukan angka pengaturan.
+  const bedaFrame = await frame("portaktif=beda");
+  const bedaDoc = bedaFrame.contentWindow.document;
+  const bedaRow = [...bedaDoc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("Apache"));
+  const bedaChips = bedaRow ? [...bedaRow.querySelectorAll(".port-chip")].map((chip) => chip.textContent) : [];
+  const bedaNote = bedaDoc.querySelector("#service-list .svc-port-beda")?.textContent ?? "";
+  ok("layanan: chip port memakai port konfigurasi, bukan port pengaturan",
+    bedaChips.join("/") === "8081/443" && /Preferences ask for port 80/.test(bedaNote) &&
+      bedaNote.includes("8081"),
+    bedaChips.join("/") + " | " + bedaNote);
+  const bedaSiteName = bedaDoc.querySelector("#site-list .site-name");
+  if (bedaSiteName) {
+    bedaSiteName.click();
+    await wait(500);
+  }
+  const bedaSiteWarning = bedaDoc.querySelector("#panel-body .site-detail-warning")?.textContent ?? "";
+  ok("detail situs: port yang berbeda dari pengaturan ditandai jelas",
+    /Preferences ask for port 80/.test(bedaSiteWarning) && bedaSiteWarning.includes("8081"),
+    bedaSiteWarning);
+  bedaFrame.remove();
+
+  const unknownFrame = await frame("portaktif=unknown");
+  const unknownDoc = unknownFrame.contentWindow.document;
+  const unknownRow = [...unknownDoc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes("Apache"));
+  const unknownChip = unknownRow ? unknownRow.querySelector(".svc-ports .svc-port-unknown") : null;
+  const unknownNote = unknownDoc.querySelector("#service-list .svc-port-beda")?.textContent ?? "";
+  ok("layanan: port yang tidak terbaca ditulis unknown beserta berkas yang dicoba",
+    !!unknownChip && unknownChip.textContent === "unknown" &&
+      unknownChip.title.includes("httpd.conf") && unknownNote.includes("httpd.conf") &&
+      !unknownNote.includes("port 80"),
+    (unknownChip ? unknownChip.textContent + " / " + unknownChip.title : "tidak ada chip") + " | " + unknownNote);
+  const unknownSiteName = unknownDoc.querySelector("#site-list .site-name");
+  if (unknownSiteName) {
+    unknownSiteName.click();
+    await wait(500);
+  }
+  const unknownPortCard = [...unknownDoc.querySelectorAll("#panel-body .site-cards .site-card")]
+    .find((box) => box.querySelector(".site-card-label")?.textContent === "Port");
+  const unknownPortValue = unknownPortCard?.querySelector(".site-card-value")?.textContent ?? "";
+  const unknownPortHint = unknownPortCard?.querySelector(".site-card-hint")?.textContent ?? "";
+  ok("detail situs: port yang tidak terbaca ditulis unknown, bukan angka pengaturan",
+    unknownPortValue === "unknown" && unknownPortHint.includes("apache-laravel-app.conf"),
+    unknownPortValue + " | " + unknownPortHint);
+  unknownFrame.remove();
   // Kalimat kartu PHP harus tetap benar sebelum dan sesudah versi per situs
   // ada: tidak boleh mengklaim versi per situs belum tersedia.
   const phpCard = [...document.querySelectorAll("#panel-body .site-cards .site-card")]
@@ -2465,6 +2533,38 @@ const openPath = async (doc, labels) => {
     !!kotakTombol && kotakTombol.width > 0 && kotakTombol.right <= 860,
     kotakTombol ? Math.round(kotakTombol.right) + " px" : "tidak ada tombol");
   kecilFrame.remove();
+
+  // Panduan pertama kali (belum ada situs) diukur di jendela minimum yang
+  // sama. Dulu panduan berada di dalam blok situs, sedangkan blok Services
+  // berdiri lebih dulu di halaman, sehingga ketiga langkah beserta tombolnya
+  // berada di bawah lipatan pada 860x560.
+  const panduanFrame = document.createElement("iframe");
+  panduanFrame.width = "860";
+  panduanFrame.height = "560";
+  panduanFrame.src = location.pathname + "?nosites=1";
+  document.body.appendChild(panduanFrame);
+  await new Promise((resolve) => { panduanFrame.onload = resolve; });
+  await wait(950);
+  const pDoc = panduanFrame.contentWindow.document;
+  const pDash = pDoc.getElementById("dashboard");
+  const pBingkai = pDash.getBoundingClientRect();
+  const pPanduan = pDoc.querySelector(".first-run");
+  const pPanduanKotak = pPanduan ? pPanduan.getBoundingClientRect() : null;
+  const pBatas = pBingkai.top + pDash.clientHeight;
+  const pTombol = [...pDoc.querySelectorAll(".first-step .link-btn")].map((node) => node.getBoundingClientRect());
+  const pTerakhir = pTombol.length > 0 ? pTombol[pTombol.length - 1] : null;
+  ok("tata letak 860x560: panduan pertama kali muat tanpa menggulir",
+    !!pPanduanKotak && pPanduanKotak.top >= pBingkai.top - 1 && pPanduanKotak.bottom <= pBatas + 1,
+    pPanduanKotak
+      ? "panduan " + Math.round(pPanduanKotak.top) + "-" + Math.round(pPanduanKotak.bottom) +
+        " px, batas " + Math.round(pBatas) + " px"
+      : "tidak ada panduan");
+  ok("tata letak 860x560: ketiga tombol panduan terlihat penuh di dalam jendela",
+    pTombol.length === 3 &&
+      pTombol.every((kotak) => kotak.width > 0 && kotak.top >= pBingkai.top - 1 && kotak.bottom <= pBatas + 1) &&
+      !!pTerakhir && pTerakhir.bottom <= 560,
+    pTombol.length + " tombol, terakhir di " + (pTerakhir ? Math.round(pTerakhir.bottom) : "?") + " px");
+  panduanFrame.remove();
 
   // Layar galat juga harus muat di jendela minimum, termasuk tiga tombol dan
   // baris alasan yang muncul setelah percobaan kedua gagal.

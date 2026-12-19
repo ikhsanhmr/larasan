@@ -13,14 +13,26 @@
 import { invoke } from "./bridge.js";
 import { VERSION } from "./version.js";
 
+// Port yang dibaca backend dari konfigurasi yang benar-benar dipakai service
+// atau situs. `ports` kosong berarti angkanya tidak terbaca: UI menulis
+// "unknown" beserta `berkas` yang dicoba, bukan mengulang angka pengaturan.
+type PortTerbaca = {
+  ports: number[];
+  berkas: string[];
+  galat: string | null;
+};
+
 type ServiceStatus = {
   id: string;
   display: string;
   running: boolean;
   pid: number | null;
+  /** Port yang DIMINTA: harus bebas sebelum service dinyalakan. */
   ports: number[];
   uptime_secs: number | null;
   detail: string;
+  /** Port yang tertulis di konfigurasi service, kalau backend mengirimnya. */
+  port_aktif?: PortTerbaca | null;
 };
 
 type PortInfo = { port: number; free: boolean; state: string };
@@ -42,6 +54,10 @@ type SiteView = {
   document_root?: string | null;
   document_root_path?: string;
   butuh_htaccess?: boolean;
+  /** Port yang didengarkan virtual host situs ini, dari berkas vhost-nya. */
+  port?: PortTerbaca | null;
+  /** Port FastCGI PHP situs ini, dari berkas vhost yang sama. */
+  port_php?: PortTerbaca | null;
 };
 
 // Kalimat masalah PHP satu situs, atau null kalau tidak ada. Backend lama
@@ -592,11 +608,77 @@ async function lastLogLines(serviceId: string, count = 3): Promise<string[]> {
   }
 }
 
+// Port yang benar-benar dibaca backend dari konfigurasi. `null` berarti
+// backend tidak melaporkannya (service tanpa berkas konfigurasi, atau backend
+// lama); `ports` kosong di dalamnya berarti berkasnya tidak terbaca.
+function portTerbaca(nilai: PortTerbaca | null | undefined): PortTerbaca | null {
+  if (!nilai || !Array.isArray(nilai.ports)) {
+    return null;
+  }
+  return {
+    ports: nilai.ports.filter((port) => Number.isInteger(port)),
+    berkas: Array.isArray(nilai.berkas) ? nilai.berkas.filter((jalur) => typeof jalur === "string") : [],
+    galat: typeof nilai.galat === "string" ? nilai.galat : null,
+  };
+}
+
+// Satu kalimat untuk port yang tidak terbaca: berkas yang dicoba dan sebabnya.
+// Dipakai di tooltip dan di baris keterangan, supaya tidak ada angka pengaturan
+// yang tampil seolah-olah itu keadaan sebenarnya.
+function portUnknownText(port: PortTerbaca): string {
+  const berkas = port.berkas.length ? port.berkas.join(", ") : "its configuration file";
+  const sebab = port.galat ?? "the file could not be read";
+  return `Port unknown: ${berkas}. ${sebab}`;
+}
+
+// Port yang diminta pengaturan untuk sebuah layanan. `null` untuk layanan yang
+// tidak punya port di Preferences.
+function portDiminta(service: ServiceStatus): number | null {
+  const settings = snapshot?.settings;
+  if (!settings) {
+    return null;
+  }
+  if (service.id === "apache" || service.id === "nginx") {
+    return settings.http_port;
+  }
+  if (service.id === "mysql") {
+    return settings.mysql_port;
+  }
+  if (service.id === "php" || service.id.startsWith("php-")) {
+    return settings.php_fastcgi_port;
+  }
+  return null;
+}
+
+// Port web satu situs dari berkas vhost-nya. Situs TLS memakai blok kedua
+// (Larasan menulis blok HTTP lebih dulu), situs biasa blok pertama.
+function portSitusTerpakai(site: SiteView): number | null {
+  const port = portTerbaca(site.port);
+  if (!port || port.ports.length === 0) {
+    return null;
+  }
+  if (site.tls && port.ports.length > 1) {
+    return port.ports[1];
+  }
+  return port.ports[0];
+}
+
 // Alamat yang bisa dibuka peramban untuk web server; hanya Apache dan Nginx
-// yang melayani HTTP.
+// yang melayani HTTP. Portnya yang dibaca dari konfigurasi, bukan yang diminta
+// pengaturan: tautan ke port yang salah hanya membuka halaman gagal.
 function webAddress(service: ServiceStatus): { text: string; url: string } | null {
   if (service.id !== "apache" && service.id !== "nginx") {
     return null;
+  }
+  const terbaca = portTerbaca(service.port_aktif);
+  if (terbaca) {
+    if (terbaca.ports.length === 0) {
+      return null;
+    }
+    const aktif = terbaca.ports[0];
+    return aktif === 80
+      ? { text: "localhost", url: "http://localhost" }
+      : { text: `localhost:${aktif}`, url: `http://localhost:${aktif}` };
   }
   const port = Number(snapshot?.settings.http_port ?? 80);
   return port === 80
@@ -651,22 +733,35 @@ function renderServices(services: ServiceStatus[]): void {
     version.textContent = serviceVersion(service.id);
     row.appendChild(version);
 
-    // Port sebagai chip: diklik untuk melihat keadaan port itu.
+    // Port sebagai chip: diklik untuk melihat keadaan port itu. Angkanya yang
+    // tertulis di konfigurasi service, bukan angka pengaturan; kalau berkasnya
+    // tidak terbaca, chip-nya berkata "unknown" dan berkas yang dicoba ada di
+    // tooltip dan di baris keterangan di bawah baris ini.
+    const terbaca = portTerbaca(service.port_aktif);
     const ports = document.createElement("span");
     ports.className = "svc-ports";
-    for (const port of service.ports) {
+    const angka = terbaca ? terbaca.ports : service.ports;
+    for (const port of angka) {
       const chip = document.createElement("button");
       chip.className = "port-chip";
       chip.textContent = String(port);
-      chip.title = `Show what Larasan knows about port ${port}`;
+      chip.title = terbaca
+        ? `Port ${port}, read from ${terbaca.berkas[0] ?? "the configuration"}. Show what Larasan knows about it.`
+        : `Show what Larasan knows about port ${port}`;
       chip.setAttribute("aria-label", `Port ${port}`);
       chip.addEventListener("click", () => openPortInfo(port));
       ports.appendChild(chip);
     }
-    if (service.ports.length === 0) {
+    if (angka.length === 0) {
       const none = document.createElement("span");
-      none.className = "svc-noport";
-      none.textContent = "-";
+      if (terbaca) {
+        none.className = "svc-noport svc-port-unknown";
+        none.textContent = "unknown";
+        none.title = portUnknownText(terbaca);
+      } else {
+        none.className = "svc-noport";
+        none.textContent = "-";
+      }
       ports.appendChild(none);
     }
     row.appendChild(ports);
@@ -676,7 +771,15 @@ function renderServices(services: ServiceStatus[]): void {
     const address = webAddress(service);
     if (!address) {
       const blank = document.createElement("span");
-      blank.className = "svc-address-gap";
+      // Web server yang portnya tidak terbaca tidak diberi tautan karangan:
+      // kolomnya berkata "port unknown" dan alasannya ada di tooltip.
+      if (terbaca && terbaca.ports.length === 0) {
+        blank.className = "svc-address-gap svc-address-unknown";
+        blank.textContent = "port unknown";
+        blank.title = portUnknownText(terbaca);
+      } else {
+        blank.className = "svc-address-gap";
+      }
       row.appendChild(blank);
     }
     if (address) {
@@ -838,6 +941,27 @@ function renderServices(services: ServiceStatus[]): void {
     row.appendChild(toggle);
 
     list.appendChild(row);
+
+    // Port yang diminta pengaturan berbeda dari yang tertulis di konfigurasi.
+    // Baris layanan tetap menampilkan angka yang sebenarnya; selisihnya
+    // disebut di sini supaya tidak tampak seperti angka yang sama.
+    if (terbaca) {
+      const diminta = portDiminta(service);
+      if (diminta !== null && terbaca.ports.length > 0 && !terbaca.ports.includes(diminta)) {
+        const beda = document.createElement("p");
+        beda.className = "svc-detail svc-port-beda";
+        beda.textContent = `Preferences ask for port ${diminta}, but ${terbaca.berkas[0] ?? "the configuration"} uses ${terbaca.ports.join("/")}. Larasan shows what the file uses.`;
+        beda.title = beda.textContent;
+        list.appendChild(beda);
+      }
+      if (terbaca.ports.length === 0) {
+        const kosong = document.createElement("p");
+        kosong.className = "svc-detail svc-port-beda";
+        kosong.textContent = portUnknownText(terbaca);
+        kosong.title = kosong.textContent;
+        list.appendChild(kosong);
+      }
+    }
 
     // Keterangan dari backend ("running, but port 9000 does not answer yet")
     // menjelaskan kenapa sebuah layanan belum siap. Field ini dulu tidak
@@ -2316,9 +2440,19 @@ function updateSummary(): void {
   }
 }
 
-// Langkah pertama sebelum ada situs sama sekali: tiga langkah, bukan daftar
-// kosong yang membingungkan.
-function renderFirstRun(container: HTMLElement): void {
+// Panduan pertama kali digambar sebagai anak langsung #dashboard, tepat
+// SEBELUM blok Services. Dulu kotak ini berada di dalam blok situs, dan karena
+// blok Services berdiri lebih dulu di halaman, panduan terdorong ke bawah
+// lipatan di jendela minimum 860x560: tiga langkah dan tombol Preferences /
+// Components / + New site baru terlihat setelah menggulir.
+function bersihkanPanduanPertama(): void {
+  document.body.classList.remove("tanpa-situs");
+  for (const node of document.querySelectorAll("#dashboard > .first-run")) {
+    node.remove();
+  }
+}
+
+function renderFirstRun(): void {
   const box = document.createElement("div");
   box.className = "first-run";
   // Penanda merek: berkas ikon yang sama dengan ikon jendela, bukan gambar
@@ -2385,7 +2519,18 @@ function renderFirstRun(container: HTMLElement): void {
   step(false, "Create your first site", "Larasan creates the folder, writes the vhost and hosts entry, and opens it.", actionButton("+ New site", openNewSite));
 
   box.append(logo, title, intro, list);
-  container.appendChild(box);
+  // Sebelum blok Services, bukan sesudahnya: panduan adalah hal pertama yang
+  // harus dibaca orang yang baru memasang Larasan.
+  const dash = el<HTMLDivElement>("dashboard");
+  const services = dash.querySelector(".services-block");
+  if (services) {
+    dash.insertBefore(box, services);
+  } else {
+    dash.appendChild(box);
+  }
+  // Blok situs yang kosong ikut disembunyikan: tanpa kelas ini blok itu hanya
+  // menyisakan celah 18 px di bawah Services.
+  document.body.classList.add("tanpa-situs");
 }
 
 // Keadaan 1 katalog: pemindahan folder data gagal saat pertama dijalankan.
@@ -2769,6 +2914,10 @@ function renderSites(sites: SiteView[]): void {
   const head = el<HTMLDivElement>("site-head");
   list.innerHTML = "";
   empty.innerHTML = "";
+  // Panduan pertama kali berdiri sendiri di antara kepala halaman dan blok
+  // Services; setiap penggambaran ulang daftar situs membuangnya dulu, karena
+  // keadaan tanpa situs bisa berakhir kapan saja (situs pertama dibuat).
+  bersihkanPanduanPertama();
 
   // Kartu "salinan lain berjalan" menutupi daftar situs. Kepala tabelnya ikut
   // disembunyikan, karena kepala tanpa baris membuat layar terlihat rusak.
@@ -2795,8 +2944,8 @@ function renderSites(sites: SiteView[]): void {
   if (sites.length === 0) {
     list.classList.add("hidden");
     head.classList.add("hidden");
-    empty.classList.remove("hidden");
-    renderFirstRun(empty);
+    empty.classList.add("hidden");
+    renderFirstRun();
     updateSummary();
     return;
   }
@@ -3141,6 +3290,45 @@ function openSiteDetail(name: string): void {
         : "Serving the site folder itself.",
       docRootButton,
     );
+
+    // Port situs: yang tertulis di berkas vhost-nya, bukan yang diminta
+    // pengaturan. Kalau berkasnya tidak terbaca, kartu ini berkata "unknown"
+    // beserta berkas yang dicoba; angka pengaturan tidak dipakai sebagai
+    // pengganti, karena itu bukan keadaan.
+    const portWeb = portTerbaca(site.port);
+    const portSitus = portSitusTerpakai(site);
+    const portHint = portWeb === null
+      ? "This backend does not report the port from the site's configuration."
+      : portWeb.ports.length === 0
+        ? portUnknownText(portWeb)
+        : `Read from ${portWeb.berkas[0] ?? "the site's virtual host"}.`;
+    card("Port", portSitus === null ? "unknown" : String(portSitus), portHint);
+    const portDimintaSitus = site.tls ? snapshot?.settings.https_port : snapshot?.settings.http_port;
+    if (portSitus !== null && typeof portDimintaSitus === "number" && portDimintaSitus !== portSitus) {
+      const beda = document.createElement("p");
+      beda.className = "site-detail-warning";
+      beda.setAttribute("role", "status");
+      const bedaIcon = document.createElement("span");
+      bedaIcon.className = "site-detail-warning-icon";
+      bedaIcon.innerHTML = ICONS.warn;
+      const bedaText = document.createElement("span");
+      bedaText.textContent = `Preferences ask for port ${portDimintaSitus}, but this site's virtual host listens on ${portSitus} (${portWeb?.berkas[0] ?? "its configuration file"}). Larasan uses what the file says.`;
+      beda.append(bedaIcon, bedaText);
+      body.appendChild(beda);
+    }
+
+    // Port FastCGI yang dipakai situs ini untuk PHP: angka yang sama dengan
+    // yang tertulis di vhost, bukan port bawaan pengaturan.
+    if (site.php) {
+      const phpPort = portTerbaca(site.port_php);
+      if (phpPort !== null) {
+        const nilai = phpPort.ports.length > 0 ? String(phpPort.ports[0]) : "unknown";
+        const hint = phpPort.ports.length === 0
+          ? portUnknownText(phpPort)
+          : `Read from ${phpPort.berkas[0] ?? "the site's virtual host"}.`;
+        card("PHP FastCGI port", nilai, hint);
+      }
+    }
 
     // WordPress baru menulis .htaccess setelah Settings > Permalinks disimpan
     // sekali. Larasan tidak menulisnya sendiri: WordPress yang membuat, dan

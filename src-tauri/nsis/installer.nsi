@@ -302,6 +302,11 @@ FunctionEnd
 ; Uninstaller Pages
 ; 1. Confirm uninstall page
 !include "pages\uninstall-confirm.nsh"
+; Nomor 3 antrean: kotak "Delete app data" harus menyebutkan apa yang akan
+; dihapus SEBELUM dicentang, bukan hanya berbunyi "Delete app data". Daftar ini
+; harus sama dengan daftar yang dipakai larasan_core::copot::daftar_hapus_data
+; (uji tests/hapus_data_uninstaller.rs menjaga keduanya tetap sejalan).
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "If you tick Delete app data, Larasan also removes:$\r$\n  - Settings, data, site certificates and logs in $APPDATA\Larasan (or the data folder you moved it to)$\r$\n  - Projects in $PROFILE\Documents\Larasan\www$\r$\n  - The local certificate authority that Larasan installed with mkcert, if this is the only copy of Larasan$\r$\n  - Leftover update packages in $TEMP$\r$\n$\r$\nEverything else is kept."
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive

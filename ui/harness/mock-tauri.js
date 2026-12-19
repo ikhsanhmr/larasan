@@ -64,6 +64,10 @@
 //   stopall=sebagian        stop_all berhenti sebagian: mysql tetap menyala
 //   detail=<teks>           keterangan satu layanan (php) diisi teks itu;
 //                           detail= (kosong) mengosongkan semua keterangan
+//   portaktif=beda          port Apache di konfigurasi (8081) berbeda dari
+//                           pengaturan (80)
+//   portaktif=unknown       konfigurasi Apache dan vhost situs tidak terbaca:
+//                           UI harus menulis unknown beserta berkas yang dicoba
 
 (function () {
   // PARAMS dibaca sebelum SNAPSHOT: beberapa keadaan snapshot bergantung
@@ -87,16 +91,49 @@
       hosts_path: null, backup_keep: 7, autostart_on_launch: false,
       system_php_dir: null, theme: "light", auto_download_updates: true
     },
+    // port_aktif: port yang dibaca backend dari konfigurasi yang dipakai,
+    // bukan angka pengaturan. Port yang tidak terbaca dikirim sebagai daftar
+    // kosong beserta berkas yang dicoba.
     services: [
-      { id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443], uptime_secs: 930, detail: "running" },
+      {
+        id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443],
+        uptime_secs: 930, detail: "running",
+        port_aktif: PARAMS.get("portaktif") === "unknown"
+          ? { ports: [], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: "httpd.conf could not be read: access is denied" }
+          : PARAMS.get("portaktif") === "beda"
+            ? { ports: [8081, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
+            : { ports: [80, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
+      },
       { id: "nginx", display: "Nginx", running: false, pid: null, ports: [8080], uptime_secs: null, detail: "not installed" },
-      { id: "php", display: "PHP", running: true, pid: 4480, ports: [9000], uptime_secs: 930, detail: "running" },
-      { id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306], uptime_secs: null, detail: "stopped" },
+      {
+        id: "php", display: "PHP", running: true, pid: 4480, ports: [9000],
+        uptime_secs: 930, detail: "running",
+        port_aktif: { ports: [9000], berkas: ["C:\\larasan\\bin\\php\\8.3.14\\php-cgi.exe -b (the command Larasan starts it with)"], galat: null }
+      },
+      {
+        id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306],
+        uptime_secs: null, detail: "stopped",
+        port_aktif: { ports: [3306], berkas: ["C:\\larasan\\etc\\mysql\\my.ini"], galat: null }
+      },
       { id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null, ports: [], uptime_secs: null, detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "not installed" }
     ],
     sites: [
-      { name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app", paused: false, tls: false, php: true },
-      { name: "blog", url: "http://blog.test", root: "C:\\laragon\\www\\blog", paused: true, tls: false, php: true }
+      {
+        name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app",
+        paused: false, tls: false, php: true,
+        port: PARAMS.get("portaktif") === "unknown"
+          ? { ports: [], berkas: ["C:\\larasan\\etc\\vhosts\\apache-laravel-app.conf"], galat: "apache-laravel-app.conf could not be read: the file does not exist" }
+          : PARAMS.get("portaktif") === "beda"
+            ? { ports: [8081], berkas: ["C:\\larasan\\etc\\vhosts\\apache-laravel-app.conf"], galat: null }
+            : { ports: [80], berkas: ["C:\\larasan\\etc\\vhosts\\apache-laravel-app.conf"], galat: null },
+        port_php: { ports: [9000], berkas: ["C:\\larasan\\etc\\vhosts\\apache-laravel-app.conf"], galat: null }
+      },
+      {
+        name: "blog", url: "http://blog.test", root: "C:\\laragon\\www\\blog",
+        paused: true, tls: false, php: true,
+        port: { ports: [], berkas: ["C:\\larasan\\etc\\vhosts\\apache-blog.conf"], galat: "blog is paused, so its virtual host is commented out" },
+        port_php: { ports: [], berkas: ["C:\\larasan\\etc\\vhosts\\apache-blog.conf"], galat: "blog is paused, so its virtual host is commented out" }
+      }
     ],
     databases: [
       { engine: "mysql", host: "127.0.0.1", port: 3306, database: "larasan", user: "larasan", password_path: "C:\\larasan\\data\\secrets\\mysql-app-password.txt", ready: true }

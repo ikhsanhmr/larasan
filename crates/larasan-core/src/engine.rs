@@ -56,6 +56,15 @@ pub struct SiteView {
     /// berkas itu setelah Settings > Permalinks disimpan sekali, dan tanpa itu
     /// tautan situs tetap berbentuk `?p=123`.
     pub butuh_htaccess: bool,
+    /// Port yang benar-benar didengarkan virtual host situs ini, dibaca dari
+    /// berkas vhost-nya. `ports` kosong berarti berkasnya tidak terbaca dan
+    /// UI menulis "unknown" beserta berkas yang dicoba.
+    #[serde(default)]
+    pub port: Option<crate::port_aktif::PortTerbaca>,
+    /// Port FastCGI PHP situs ini, dibaca dari berkas vhost yang sama. `None`
+    /// untuk situs tanpa PHP.
+    #[serde(default)]
+    pub port_php: Option<crate::port_aktif::PortTerbaca>,
 }
 
 impl SiteView {
@@ -86,8 +95,23 @@ impl SiteView {
             }),
             document_root_path: site.akar_dokumen().to_path_buf(),
             butuh_htaccess: butuh_htaccess(site.akar_dokumen()),
+            // Port diisi engine dari berkas vhost; di sini belum ada layout.
+            port: None,
+            port_php: None,
         }
     }
+}
+
+/// Port yang dipakai satu situs, dari berkas vhost-nya.
+///
+/// Larasan menulis blok HTTP lebih dulu lalu blok HTTPS, jadi situs TLS
+/// memakai angka kedua kalau ada. Kalau blok HTTPS tidak ada (mis. sertifikatnya
+/// hilang sehingga situs turun ke HTTP), situsnya dilayani blok pertama.
+fn port_situs_terpakai(port: &crate::port_aktif::PortTerbaca, tls: bool) -> Option<u16> {
+    if tls {
+        return port.ports.get(1).copied().or_else(|| port.utama());
+    }
+    port.utama()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -261,6 +285,58 @@ pub struct Larasan {
     /// UI harus menampilkan layar dengan lokasi lama, sebabnya, dan tombol
     /// coba lagi. Tidak boleh hanya jadi catatan.
     migrasi_gagal: Option<String>,
+}
+
+/// Perintah inisialisasi datadir MariaDB untuk satu paket yang terpasang.
+///
+/// Nama alatnya berbeda antar paket: paket MariaDB 11.x memakai
+/// `mariadb-install-db.exe`, paket lama `mysql_install_db.exe`, dan paket tanpa
+/// alat instalasi hanya membawa servernya (`mariadbd.exe` di paket Linux,
+/// `mysqld.exe` di paket Windows) yang bisa dipakai dengan `--bootstrap`.
+/// Dipisah dari `init_mariadb` supaya pilihannya bisa diuji tanpa menjalankan
+/// program Windows.
+fn perintah_init_mariadb(
+    base: &std::path::Path,
+    data: &std::path::Path,
+    tmp: &std::path::Path,
+) -> Result<std::process::Command> {
+    let installer = ["mariadb-install-db.exe", "mysql_install_db.exe"]
+        .iter()
+        .map(|nama| base.join("bin").join(nama))
+        .find(|jalur| jalur.exists());
+    if let Some(installer) = installer {
+        let mut cmd = std::process::Command::new(&installer);
+        // Alat ini TIDAK menerima --basedir (itu opsi mariadbd/mysqld); ia
+        // menurunkan basedir dari lokasi binernya sendiri. Memberinya
+        // --basedir membuat MariaDB berhenti dengan "unknown variable
+        // 'basedir=...'". Basedir tetap ditulis di my.ini oleh
+        // ensure_mysql_conf, jadi servernya tetap tahu letaknya.
+        cmd.arg(format!("--datadir={}", data.display()));
+        return Ok(cmd);
+    }
+    let server = ["mariadbd.exe", "mysqld.exe"]
+        .iter()
+        .map(|nama| base.join("bin").join(nama))
+        .find(|jalur| jalur.exists());
+    let Some(server) = server else {
+        // Dulu ketiadaan keduanya berakhir dengan Ok(()) tanpa inisialisasi.
+        // Akibatnya datadir tetap kosong, server menyala lalu langsung mati,
+        // dan Start all melaporkan sukses padahal MariaDB berhenti. Sekarang
+        // sebabnya disebut, jadi laporan Start all memuatnya sebagai kegagalan.
+        return Err(Error::process(format!(
+            "MariaDB data directory could not be initialised: no mariadb-install-db.exe, mysql_install_db.exe, mariadbd.exe, or mysqld.exe was found in {}. Install MariaDB again from Components; Larasan tries again on the next Start all, so the application itself does not need to be reinstalled.",
+            base.join("bin").display()
+        )));
+    };
+    std::fs::create_dir_all(tmp).map_err(|e| Error::io(tmp, e))?;
+    let bootstrap = tmp.join("mariadb-bootstrap.sql");
+    std::fs::write(&bootstrap, "SELECT 1;\n").map_err(|e| Error::io(&bootstrap, e))?;
+    let mut cmd = std::process::Command::new(&server);
+    cmd.arg(format!("--basedir={}", base.display()))
+        .arg(format!("--datadir={}", data.display()))
+        .arg("--bootstrap")
+        .stdin(std::fs::File::open(&bootstrap).map_err(|e| Error::io(&bootstrap, e))?);
+    Ok(cmd)
 }
 
 impl Larasan {
@@ -1724,36 +1800,7 @@ impl Larasan {
         }
         std::fs::create_dir_all(&data).map_err(|e| Error::io(&data, e))?;
 
-        let installer = base.join("bin").join("mysql_install_db.exe");
-        let mut command = if installer.exists() {
-            let mut cmd = std::process::Command::new(&installer);
-            // mysql_install_db.exe TIDAK menerima --basedir (itu opsi mysqld);
-            // ia menurunkan basedir dari lokasi binernya sendiri. Memberinya
-            // --basedir membuat MariaDB berhenti dengan "unknown variable
-            // 'basedir=...'". Basedir tetap ditulis di my.ini oleh
-            // ensure_mysql_conf, jadi mariadbd tetap tahu letaknya.
-            cmd.arg(format!("--datadir={}", data.display()));
-            cmd
-        } else {
-            // Paket MariaDB tanpa mysql_install_db.exe: pakai mariadbd
-            // --bootstrap lewat berkas SQL sistem, cara yang sama dipakai
-            // paket Linux.
-            let server = base.join("bin").join("mariadbd.exe");
-            if !server.exists() {
-                return Ok(());
-            }
-            let bootstrap = self.layout.tmp().join("mariadb-bootstrap.sql");
-            std::fs::create_dir_all(self.layout.tmp())
-                .map_err(|e| Error::io(self.layout.tmp(), e))?;
-            std::fs::write(&bootstrap, "SELECT 1;\n").map_err(|e| Error::io(&bootstrap, e))?;
-            let mut cmd = std::process::Command::new(&server);
-            cmd.arg(format!("--basedir={}", base.display()))
-                .arg(format!("--datadir={}", data.display()))
-                .arg("--bootstrap")
-                .stdin(std::fs::File::open(&bootstrap).map_err(|e| Error::io(&bootstrap, e))?);
-            cmd
-        };
-
+        let mut command = perintah_init_mariadb(&base, &data, &self.layout.tmp())?;
         command.current_dir(&base);
         platform::hide_console(&mut command);
         let output = command.output().map_err(|e| {
@@ -2182,15 +2229,7 @@ impl Larasan {
             );
         }
         Ok(SyncReport {
-            sites: sites
-                .iter()
-                .map(|site| {
-                    let mut view = SiteView::from_site(site, &self.state.settings);
-                    view.php_masalah = self.php_masalah_situs(site);
-                    view.tls_masalah = self.tls_masalah_situs(site);
-                    view
-                })
-                .collect(),
+            sites: sites.iter().map(|site| self.view_situs(site)).collect(),
             hosts_changed,
             files_written: written.len(),
             skipped_folders: discovery.skipped,
@@ -2419,10 +2458,7 @@ impl Larasan {
                     .php_version
                     .as_deref()
                     .and_then(|versi| self.state.php_fpm_port(versi));
-                let mut view = SiteView::from_site(&site, &self.state.settings);
-                view.php_masalah = self.php_masalah_situs(&site);
-                view.tls_masalah = self.tls_masalah_situs(&site);
-                view
+                self.view_situs(&site)
             })
             .collect())
     }
@@ -2550,12 +2586,22 @@ impl Larasan {
         // situs dari berkas lama padahal pengganti belum ada, dan pengguna
         // kehilangan hosts sampai sync berikutnya.
         if hosts_lama != self.hosts_path {
-            if let Err(err) = hosts::sync_file(&hosts_lama, &[]) {
+            // Blok yang ditulis Larasan membawa identitas salinan ini, bukan id
+            // "lama". `sync_file(&[], ...)` hanya mengenali blok format lama,
+            // jadi blok beridentitas dulu tertinggal di berkas hosts lama dan
+            // satu hostname punya dua baris - satu dari berkas lama, satu dari
+            // berkas baru.
+            let identitas = hosts::identitas(&self.layout.data());
+            if let Err(err) = hosts::hapus_blok(&hosts_lama, &identitas) {
                 return Err(Error::config(format!(
                     "settings were saved and the new hosts file was written, but the Larasan block in the old file {} could not be removed: {err}",
                     hosts_lama.display()
                 )));
             }
+            // Berkas hosts dari versi Larasan yang lebih tua bisa memuat blok
+            // tanpa identitas; blok itu juga dibersihkan, dan kegagalannya
+            // tidak menutupi hasil di atas.
+            let _ = hosts::sync_file(&hosts_lama, &[]);
         }
         Ok(())
     }
@@ -3426,6 +3472,79 @@ impl Larasan {
         let _ = self.prepare_component_config(&component.id);
         self.rebuild_specs();
         Ok(report)
+    }
+
+    /// Memasang komponen dari paket yang ikut installer, tanpa jaringan.
+    ///
+    /// Dipakai saat pertama jalan kalau build ini membundel arsipnya. Arsip
+    /// yang tidak ada atau hash-nya tidak cocok dilaporkan apa adanya, bukan
+    /// diganti unduhan diam-diam: aplikasi tetap bisa dipakai, dan pengguna
+    /// bisa mencoba lagi lewat Setup biasa.
+    pub fn pasang_dari_bawaan(
+        &mut self,
+        folder: &std::path::Path,
+    ) -> crate::bundled::LaporanBawaan {
+        match crate::bundled::semua() {
+            Ok(manifest) => self.pasang_bawaan_menurut(&manifest, folder),
+            Err(err) => crate::bundled::LaporanBawaan {
+                terpasang: Vec::new(),
+                tidak_ada: Vec::new(),
+                gagal: vec![err.to_string()],
+            },
+        }
+    }
+
+    /// Sama seperti `pasang_dari_bawaan`, tetapi manifest-nya diberikan
+    /// pemanggil. Dipakai uji untuk memakai arsip kecil dengan checksum yang
+    /// benar-benar cocok, dan supaya aturan pemasangan bisa diuji tanpa
+    /// menyentuh manifest yang ditanam di aplikasi.
+    pub fn pasang_bawaan_menurut(
+        &mut self,
+        manifest: &crate::bundled::Manifest,
+        folder: &std::path::Path,
+    ) -> crate::bundled::LaporanBawaan {
+        let mut laporan = crate::bundled::LaporanBawaan::default();
+        let fetcher = crate::bundled::BawaanFetcher { folder };
+        for entri in &manifest.komponen {
+            let arsip = folder.join(&entri.archive);
+            if !arsip.is_file() {
+                laporan
+                    .tidak_ada
+                    .push(format!("{} ({})", entri.display, arsip.display()));
+                continue;
+            }
+            let component = crate::bundled::komponen(entri);
+            match crate::download::install_component(&component, &self.layout, &fetcher) {
+                Ok(report) => {
+                    let entry = self
+                        .state
+                        .components
+                        .entry(component.id.clone())
+                        .or_default();
+                    if !entry.versions.iter().any(|versi| versi == &report.version) {
+                        entry.versions.push(report.version.clone());
+                    }
+                    crate::version::sort_versions(&mut entry.versions);
+                    if entry.active.is_none() {
+                        entry.active = Some(report.version.clone());
+                    }
+                    entry
+                        .checksums
+                        .insert(report.version.clone(), report.checksum.clone());
+                    entry
+                        .urls
+                        .insert(report.version.clone(), component.url.clone());
+                    let _ = self.save();
+                    let _ = self.prepare_component_config(&component.id);
+                    laporan
+                        .terpasang
+                        .push(format!("{} {}", component.display, report.version));
+                }
+                Err(err) => laporan.gagal.push(format!("{}: {}", entri.id, err)),
+            }
+        }
+        let _ = self.rebuild_specs();
+        laporan
     }
 
     pub fn components(&self) -> Vec<ComponentView> {
@@ -4656,6 +4775,17 @@ impl Larasan {
         // Kunci privat hasil mkcert hanya boleh dibaca pemilik. Tanpa ini
         // mkcert menulisnya dengan izin bawaan sistem.
         ssl::amankan_berkas(&plan)?;
+        // Penanda bahwa CA lokal di mesin ini dipasang Larasan sendiri. Hanya
+        // CA berpenanda ini yang boleh dicabut saat pencopotan; CA milik
+        // mkcert pengguna tidak pernah disentuh. `-install` sudah berhasil di
+        // atas, jadi catatan ini benar walaupun sertifikat situsnya gagal
+        // dibuat kemudian.
+        if let Some(caroot) = crate::copot::caroot_bawaan() {
+            self.state.mkcert_ca = Some(crate::state::PenandaCa {
+                caroot,
+                dipasang_pada: crate::state::timestamp_utc_iso(),
+            });
+        }
         self.state.set_site_tls(name, true);
         self.save()?;
         self.sync_sites()?;
@@ -4717,7 +4847,58 @@ impl Larasan {
     /// Status proses saja, tanpa menyusun ulang spec, tanpa memeriksa hak
     /// Administrator. Dipakai penyegaran ringan tiap beberapa detik.
     pub fn service_statuses(&mut self) -> Vec<crate::process::ServiceStatus> {
-        self.manager.statuses()
+        let mut statuses = self.manager.statuses();
+        self.isi_port_aktif(&mut statuses);
+        statuses
+    }
+
+    /// Mengisi port yang benar-benar dipakai tiap service.
+    ///
+    /// Sumbernya konfigurasi yang dibaca service itu, bukan nilai pengaturan:
+    /// httpd.conf atau nginx.conf untuk web server, my.ini untuk MariaDB, dan
+    /// argumen `-b` untuk PHP FastCGI karena php.ini tidak memuat port. Service
+    /// tanpa berkas konfigurasi (ngrok, Procfile) dibiarkan `None`. Kegagalan
+    /// membaca dibiarkan kosong beserta sebabnya, tidak diganti angka
+    /// pengaturan.
+    fn isi_port_aktif(&self, services: &mut [crate::process::ServiceStatus]) {
+        for status in services.iter_mut() {
+            status.port_aktif = match status.id.as_str() {
+                "apache" | "nginx" => Some(crate::port_aktif::baca_http(&self.layout, &status.id)),
+                "mysql" => Some(crate::port_aktif::baca_mysql(&self.layout)),
+                id if id == "php" || id.starts_with("php-") => self
+                    .manager
+                    .spec(id)
+                    .map(|spec| crate::port_aktif::baca_fastcgi_argumen(&spec.args, &spec.program)),
+                _ => None,
+            };
+        }
+    }
+
+    /// Satu situs seperti yang dilihat UI, termasuk port yang benar-benar
+    /// didengarkan vhost-nya.
+    ///
+    /// Alamat situs memakai port dari berkas vhost kalau port itu terbaca:
+    /// tautan yang menunjuk port pengaturan akan mati kalau berkasnya berbeda.
+    fn view_situs(&self, site: &vhost::Site) -> SiteView {
+        let settings = &self.state.settings;
+        let mut view = SiteView::from_site(site, settings);
+        let port = crate::port_aktif::baca_situs(&self.layout, &settings.web_server, &site.name);
+        if let Some(aktif) = port_situs_terpakai(&port, view.tls) {
+            view.url = vhost::site_url_with_port(&site.name, &settings.tld, view.tls, aktif);
+        }
+        view.port_php = if site.php {
+            Some(crate::port_aktif::baca_situs_php(
+                &self.layout,
+                &settings.web_server,
+                &site.name,
+            ))
+        } else {
+            None
+        };
+        view.port = Some(port);
+        view.php_masalah = self.php_masalah_situs(site);
+        view.tls_masalah = self.tls_masalah_situs(site);
+        view
     }
 
     /// B-23: satu kalimat tentang blok hosts Larasan yang penutupnya hilang.
@@ -4753,9 +4934,11 @@ impl Larasan {
         // tindakan mana yang memperbaikinya.
         notes.extend(self.catatan_hosts_tanpa_penutup());
         let sites = self.sites().unwrap_or_default();
+        let mut services = self.manager.statuses();
+        self.isi_port_aktif(&mut services);
         Snapshot {
             root: self.layout.root().to_path_buf(),
-            services: self.manager.statuses(),
+            services,
             sites,
             components: self.components(),
             settings: self.state.settings.clone(),
@@ -5183,6 +5366,427 @@ mod tests {
         assert_eq!(
             saved.settings.http_port, 8080,
             "state harus menyimpan port baru"
+        );
+    }
+
+    /// Arsip zip kecil untuk uji paket bawaan: beberapa berkas di dalamnya.
+    fn arsip_uji(
+        folder: &std::path::Path,
+        nama: &str,
+        isi: &[(&str, &[u8])],
+    ) -> std::path::PathBuf {
+        use std::io::Write;
+        let path = folder.join(nama);
+        let berkas = std::fs::File::create(&path).expect("berkas zip");
+        let mut zip = zip::ZipWriter::new(berkas);
+        let opsi: zip::write::FileOptions<'_, ()> =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (nama_berkas, isi_berkas) in isi {
+            zip.start_file(*nama_berkas, opsi).expect("entri zip");
+            zip.write_all(isi_berkas).expect("tulis entri");
+        }
+        zip.finish().expect("selesai zip");
+        path
+    }
+
+    /// Manifest tiga komponen bawaan dari daftar (id, versi, nama arsip, sha256).
+    fn manifest_uji(entri: &[(&str, &str, &str, &str)]) -> crate::bundled::Manifest {
+        let komponen: Vec<String> = entri
+            .iter()
+            .map(|(id, versi, arsip, sha)| {
+                format!(
+                    r#"{{"id":"{id}","display":"{id}","vendor":"uji","version":"{versi}","archive":"{arsip}","url":"https://contoh.invalid/{arsip}","sha256":"{sha}","downloaded_at":"2026-12-19","strip_prefix":null,"license":"uji","license_file":"uji.txt","source_url":"https://contoh.invalid/"}}"#
+                )
+            })
+            .collect();
+        crate::bundled::muat(&format!(r#"{{"komponen":[{}]}}"#, komponen.join(",")))
+            .expect("manifest uji")
+    }
+
+    /// Tiga arsip uji beserta hash-nya, seperti paket yang ikut installer.
+    fn tiga_arsip(vendor: &std::path::Path) -> Vec<(&'static str, &'static str, String, String)> {
+        let apache = arsip_uji(
+            vendor,
+            "httpd-2.4.72-261209-Win64-VS18.zip",
+            &[("bin/httpd.exe", b"stub httpd")],
+        );
+        let php = arsip_uji(
+            vendor,
+            "php-8.4.29-nts-Win32-vs17-x64.zip",
+            &[
+                ("php-cgi.exe", b"stub php-cgi"),
+                ("php.ini-development", b"ini"),
+            ],
+        );
+        let mariadb = arsip_uji(
+            vendor,
+            "mariadb-11.4.9-winx64.zip",
+            &[("bin/mysqld.exe", b"stub mysqld")],
+        );
+        [
+            ("apache", "2.4.72-261209", apache),
+            ("php", "8.4.29", php),
+            ("mariadb", "11.4.9", mariadb),
+        ]
+        .iter()
+        .map(|(id, versi, path)| {
+            let nama = path
+                .file_name()
+                .expect("nama")
+                .to_string_lossy()
+                .to_string();
+            let sha = crate::checksum::sha256_file(path).expect("hash");
+            (*id, *versi, nama, sha)
+        })
+        .collect()
+    }
+
+    /// Paket bawaan dipasang dari berkas lokal dan didaftarkan di state, tanpa
+    /// menyentuh jaringan.
+    #[test]
+    fn paket_bawaan_dipasang_dari_berkas_lokal_dan_didaftarkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = tiga_arsip(&vendor);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
+        assert_eq!(
+            laporan.terpasang.len(),
+            3,
+            "ketiga komponen harus terpasang: {laporan:?}"
+        );
+        assert!(laporan.gagal.is_empty(), "galat: {:?}", laporan.gagal);
+        assert!(laporan.tidak_ada.is_empty(), "{:?}", laporan.tidak_ada);
+        let program = engine
+            .layout()
+            .component_version_dir("php", "8.4.29")
+            .join("php-cgi.exe");
+        assert!(program.is_file(), "php-cgi.exe harus terpasang");
+        let tersimpan = crate::state::State::load(&engine.layout().state_file()).expect("state");
+        let php = tersimpan.components.get("php").expect("komponen php");
+        assert_eq!(php.versions, vec!["8.4.29".to_string()]);
+        assert_eq!(php.active.as_deref(), Some("8.4.29"));
+        let sha_php = arsip
+            .iter()
+            .find(|(id, _, _, _)| *id == "php")
+            .map(|(_, _, _, sha)| sha.clone())
+            .expect("sha php");
+        assert_eq!(
+            php.checksums.get("8.4.29").map(String::as_str),
+            Some(sha_php.as_str()),
+            "checksum arsip harus tercatat di state"
+        );
+    }
+
+    /// Arsip yang hash-nya tidak cocok dengan manifest tidak dipasang, dan
+    /// aplikasi tetap bisa dipakai: yang dikembalikan laporan, bukan panik.
+    #[test]
+    fn paket_bawaan_dengan_hash_salah_tidak_dipasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = tiga_arsip(&vendor);
+        let salah = "0".repeat(64);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| {
+                (
+                    *id,
+                    *versi,
+                    nama.as_str(),
+                    if *id == "php" {
+                        salah.as_str()
+                    } else {
+                        sha.as_str()
+                    },
+                )
+            })
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
+        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.gagal.len(), 1, "laporan: {laporan:?}");
+        assert!(
+            laporan.gagal[0].to_lowercase().contains("checksum"),
+            "galat harus menyebut checksum: {:?}",
+            laporan.gagal
+        );
+        assert!(
+            !engine
+                .layout()
+                .component_version_dir("php", "8.4.29")
+                .exists(),
+            "folder versi tidak boleh dibuat dari arsip yang hash-nya salah"
+        );
+        let tersimpan = crate::state::State::load(&engine.layout().state_file()).expect("state");
+        assert!(
+            !tersimpan.components.contains_key("php"),
+            "komponen yang gagal tidak boleh terdaftar"
+        );
+    }
+
+    /// Arsip yang tidak ikut installer dilaporkan beserta jalurnya.
+    #[test]
+    fn paket_bawaan_yang_tidak_ada_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = tiga_arsip(&vendor);
+        std::fs::remove_file(vendor.join("php-8.4.29-nts-Win32-vs17-x64.zip")).expect("hapus php");
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let laporan = engine.pasang_bawaan_menurut(&manifest, &vendor);
+        assert_eq!(laporan.terpasang.len(), 2, "laporan: {laporan:?}");
+        assert_eq!(laporan.tidak_ada.len(), 1, "laporan: {laporan:?}");
+        assert!(
+            laporan.tidak_ada[0].contains("php-8.4.29-nts-Win32-vs17-x64.zip"),
+            "jalur yang dicoba harus disebut: {:?}",
+            laporan.tidak_ada
+        );
+        assert!(laporan.gagal.is_empty(), "galat: {:?}", laporan.gagal);
+    }
+
+    /// Port Apache dibaca dari httpd.conf yang dipakai, bukan dari pengaturan.
+    /// Berkasnya sengaja berbeda dari pengaturan: pengguna bisa menyuntingnya
+    /// sendiri, dan Larasan tidak boleh mengaku port pengaturan sebagai
+    /// keadaan.
+    #[test]
+    fn port_apache_dibaca_dari_httpd_conf_bukan_dari_pengaturan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        siapkan_apache(
+            &engine,
+            "2.4.72",
+            "ServerRoot \"C:/Apache24\"\nListen 80\n",
+            &[],
+        );
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72".to_string()];
+            component.active = Some("2.4.72".to_string());
+        }
+        let mut settings = engine.settings();
+        settings.http_port = 8080;
+        settings.https_port = 8443;
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan tersimpan");
+
+        // Konfigurasi yang benar-benar dipakai berbeda dari pengaturan.
+        let conf = engine.layout().etc().join("apache").join("httpd.conf");
+        std::fs::write(&conf, "Listen 127.0.0.1:80\nListen 127.0.0.1:8443\n").expect("tulis");
+
+        let statuses = engine.service_statuses();
+        let apache = statuses
+            .iter()
+            .find(|status| status.id == "apache")
+            .expect("apache punya status");
+        let port = apache.port_aktif.clone().expect("apache punya port_aktif");
+        assert_eq!(
+            port.ports,
+            vec![80, 8443],
+            "port harus dari httpd.conf, bukan 8080 dari pengaturan"
+        );
+        assert!(port.galat.is_none(), "galat: {:?}", port.galat);
+        assert!(
+            port.berkas[0].ends_with("httpd.conf"),
+            "berkas sumber harus dilaporkan: {:?}",
+            port.berkas
+        );
+    }
+
+    /// Konfigurasi yang tidak terbaca menghasilkan "unknown", bukan angka
+    /// pengaturan. Uji ini merah kalau pembacaan jatuh kembali ke pengaturan.
+    #[test]
+    fn port_apache_tidak_terbaca_jadi_unknown_bukan_angka_pengaturan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        siapkan_apache(
+            &engine,
+            "2.4.72",
+            "ServerRoot \"C:/Apache24\"\nListen 80\n",
+            &[],
+        );
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("apache".to_string())
+                .or_default();
+            component.versions = vec!["2.4.72".to_string()];
+            component.active = Some("2.4.72".to_string());
+        }
+        let mut settings = engine.settings();
+        settings.http_port = 8080;
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan tersimpan");
+        let conf = engine.layout().etc().join("apache").join("httpd.conf");
+        std::fs::remove_file(&conf).expect("hapus konfigurasi");
+
+        let statuses = engine.service_statuses();
+        let apache = statuses
+            .iter()
+            .find(|status| status.id == "apache")
+            .expect("apache punya status");
+        let port = apache.port_aktif.clone().expect("apache punya port_aktif");
+        assert!(
+            port.ports.is_empty(),
+            "port tidak terbaca, jadi tidak boleh ada angka: {:?}",
+            port.ports
+        );
+        assert_eq!(port.utama(), None);
+        let galat = port.galat.clone().unwrap_or_default();
+        assert!(
+            galat.contains("httpd.conf"),
+            "galat harus menyebut berkas yang dicoba: {galat}"
+        );
+        assert!(
+            port.berkas
+                .iter()
+                .any(|berkas| berkas.ends_with("httpd.conf")),
+            "berkas yang dicoba harus dilaporkan: {:?}",
+            port.berkas
+        );
+    }
+
+    /// Port situs dan port FastCGI-nya dibaca dari berkas vhost situs itu.
+    #[test]
+    fn port_situs_dan_fastcgi_dibaca_dari_berkas_vhost() {
+        let dir = crate::testutil::tempdir_aman();
+        let engine = engine_di(dir.path());
+        let www = engine.layout().www();
+        std::fs::create_dir_all(www.join("blog")).expect("folder situs");
+        std::fs::write(www.join("blog").join("index.php"), "<?php echo 1;").expect("index");
+        let vhosts = engine.layout().vhost_dir();
+        std::fs::create_dir_all(&vhosts).expect("folder vhost");
+        std::fs::write(
+            vhosts.join("apache-blog.conf"),
+            "<VirtualHost *:8080>\n    ServerName blog.test\n    <FilesMatch \"\\.php$\">\n        SetHandler \"proxy:fcgi://127.0.0.1:9001\"\n    </FilesMatch>\n</VirtualHost>\n",
+        )
+        .expect("vhost");
+
+        let sites = engine.sites().expect("daftar situs");
+        let blog = sites
+            .iter()
+            .find(|site| site.name == "blog")
+            .expect("situs blog");
+        let port = blog.port.clone().expect("situs punya port");
+        assert_eq!(port.ports, vec![8080]);
+        assert!(
+            port.berkas[0].ends_with("apache-blog.conf"),
+            "berkas vhost harus disebut: {:?}",
+            port.berkas
+        );
+        let php = blog.port_php.clone().expect("situs PHP punya port FastCGI");
+        assert_eq!(php.ports, vec![9001]);
+        assert!(
+            blog.url.ends_with(":8080"),
+            "alamat situs harus memakai port vhost, bukan port pengaturan: {}",
+            blog.url
+        );
+    }
+
+    /// Port MariaDB dibaca dari my.ini yang dipakai `--defaults-file`.
+    #[test]
+    fn port_mysql_dibaca_dari_my_ini_bukan_dari_pengaturan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let bin = engine.layout().component_version_dir("mariadb", "11.4.4");
+        std::fs::create_dir_all(bin.join("bin")).expect("bin");
+        std::fs::write(bin.join("bin").join("mysqld.exe"), "stub").expect("exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["11.4.4".to_string()];
+            component.active = Some("11.4.4".to_string());
+        }
+        engine.rebuild_specs();
+        let my_ini = engine.layout().etc().join("mysql").join("my.ini");
+        std::fs::create_dir_all(my_ini.parent().expect("folder")).expect("folder my.ini");
+        std::fs::write(&my_ini, "[mysqld]\nport=3307\n").expect("my.ini");
+
+        let statuses = engine.service_statuses();
+        let mysql = statuses
+            .iter()
+            .find(|status| status.id == "mysql")
+            .expect("mysql punya status");
+        let port = mysql.port_aktif.clone().expect("mysql punya port_aktif");
+        assert_eq!(
+            port.ports,
+            vec![3307],
+            "port harus dari my.ini, bukan 3306 dari pengaturan"
+        );
+    }
+
+    /// Port FastCGI PHP dibaca dari perintah yang dipakai menyalakannya.
+    ///
+    /// Versi yang port-nya sudah tersimpan memakai port itu walau pengaturan
+    /// sudah diubah, jadi angka di pengaturan bukan keadaan.
+    #[test]
+    fn port_fastcgi_php_dibaca_dari_perintah_yang_dipakai() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi_dir = engine.layout().component_version_dir("php", "8.3.14");
+        std::fs::create_dir_all(&versi_dir).expect("folder versi");
+        std::fs::write(versi_dir.join("php-cgi.exe"), "stub").expect("exe");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("php".to_string())
+                .or_default();
+            component.versions = vec!["8.3.14".to_string()];
+            component.active = Some("8.3.14".to_string());
+        }
+        // Port versi ini sudah tersimpan dari sesi sebelumnya.
+        engine.state_mut().set_php_fpm_port("8.3.14", 9000);
+        let mut settings = engine.settings();
+        settings.php_fastcgi_port = 9100;
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan tersimpan");
+        let www = engine.layout().www();
+        std::fs::create_dir_all(www.join("blog")).expect("folder situs");
+        std::fs::write(www.join("blog").join("index.php"), "<?php echo 1;").expect("index");
+        engine.rebuild_specs();
+
+        let statuses = engine.service_statuses();
+        let php = statuses
+            .iter()
+            .find(|status| status.id == "php")
+            .expect("php punya status");
+        let port = php.port_aktif.clone().expect("php punya port_aktif");
+        assert_eq!(
+            port.ports,
+            vec![9000],
+            "port harus dari argumen -b yang dipakai, bukan 9100 dari pengaturan"
+        );
+        assert!(
+            port.berkas[0].contains("-b"),
+            "sumbernya harus disebut sebagai perintah -b: {:?}",
+            port.berkas
         );
     }
 
@@ -5885,6 +6489,11 @@ mod tests {
     /// Dipakai untuk membuktikan repair tidak menyentuh data pengguna.
     type SidikJari = Vec<(String, u64)>;
 
+    /// Jalur relatif untuk sidik jari, selalu dengan pemisah "/".
+    fn sidik_relatif(relatif: &std::path::Path) -> String {
+        relatif.to_string_lossy().replace('\\', "/")
+    }
+
     fn sidik_jari(dir: &std::path::Path) -> SidikJari {
         fn jalan(dir: &std::path::Path, akar: &std::path::Path, hasil: &mut Vec<(String, u64)>) {
             let Ok(isi) = std::fs::read_dir(dir) else {
@@ -5896,11 +6505,13 @@ mod tests {
                 if satu.is_dir() {
                     jalan(&satu, akar, hasil);
                 } else if let Ok(meta) = satu.metadata() {
-                    let relatif = satu
-                        .strip_prefix(akar)
-                        .unwrap_or(&satu)
-                        .to_string_lossy()
-                        .to_string();
+                    // Pemisah jalur diseragamkan jadi "/": di Windows
+                    // `to_string_lossy` memberi "unduhan\\arsip.zip", dan
+                    // perbandingan dengan "unduhan/" di uji ini jadi meleset
+                    // hanya karena sistem operasinya berbeda. Sidik jari yang
+                    // bergantung pada pemisah jalur membuat uji hijau di Linux
+                    // dan merah di Windows untuk keadaan yang sama.
+                    let relatif = sidik_relatif(satu.strip_prefix(akar).unwrap_or(&satu));
                     hasil.push((relatif, meta.len()));
                 }
             }
@@ -5908,6 +6519,36 @@ mod tests {
         let mut hasil = Vec::new();
         jalan(dir, dir, &mut hasil);
         hasil
+    }
+
+    /// Sidik jari folder data harus memakai pemisah "/" di semua sistem.
+    ///
+    /// Uji repair membandingkan sidik jari sebelum dan sesudah; kalau
+    /// pemisahnya mengikuti sistem operasi, filter "unduhan/" tidak cocok di
+    /// Windows dan uji yang sama jadi merah di sana walau tidak ada yang
+    /// berubah pada data pengguna.
+    #[test]
+    fn sidik_jari_memakai_pemisah_jalur_yang_sama_di_semua_sistem() {
+        let dir = crate::testutil::tempdir_aman();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(data.join("unduhan")).expect("folder");
+        std::fs::write(data.join("unduhan").join("arsip.zip"), "isi").expect("berkas");
+        std::fs::write(data.join("mysql.frm"), "tabel").expect("berkas");
+        let sidik = sidik_jari(&data);
+        let jalur: Vec<&String> = sidik.iter().map(|(jalur, _)| jalur).collect();
+        assert!(
+            jalur.iter().all(|satu| !satu.contains('\\')),
+            "sidik jari tidak boleh memuat pemisah jalur Windows: {jalur:?}"
+        );
+        assert!(
+            jalur.contains(&&"unduhan/arsip.zip".to_string()),
+            "jalur relatif harus bentuk yang sama di semua sistem: {jalur:?}"
+        );
+        // Bentuk Windows dinormalkan juga, supaya perilakunya bisa diuji di Linux.
+        assert_eq!(
+            sidik_relatif(std::path::Path::new("unduhan\\arsip.zip")),
+            "unduhan/arsip.zip"
+        );
     }
 
     /// Menyiapkan data pengguna yang tidak boleh tersentuh repair: satu situs di
@@ -5951,13 +6592,30 @@ mod tests {
         );
         // state.json dan cadangannya memang ditulis aplikasi; yang tidak boleh
         // berubah adalah data pengguna di data/ (datadir, backup, secrets).
-        let data_sesudah: SidikJari = sidik_jari(&engine.layout().data())
-            .into_iter()
+        // Arsip unduhan di unduhan/ juga bertambah, dan itu memang tujuannya:
+        // cache itu yang membuat pemasangan ulang tidak mengunduh 35 MB lagi.
+        let semua_sesudah = sidik_jari(&engine.layout().data());
+        let data_sesudah: SidikJari = semua_sesudah
+            .iter()
             .filter(|(jalur, _)| !jalur.starts_with("state.json"))
+            .filter(|(jalur, _)| !jalur.starts_with("unduhan/"))
+            .map(|(jalur, ukuran)| (jalur.clone(), *ukuran))
             .collect();
         assert_eq!(
             &data_sesudah, data_sebelum,
             "folder data tidak boleh berubah ({keadaan})"
+        );
+        // Selain state.json, satu-satunya yang boleh bertambah di data/ adalah
+        // cache unduhan. Kalau repair menulis hal lain di sana, uji ini merah.
+        let tambahan: Vec<&String> = semua_sesudah
+            .iter()
+            .filter(|(jalur, _)| !jalur.starts_with("state.json"))
+            .filter(|(jalur, _)| !data_sebelum.iter().any(|(lama, _)| lama == jalur))
+            .map(|(jalur, _)| jalur)
+            .collect();
+        assert!(
+            tambahan.iter().all(|jalur| jalur.starts_with("unduhan/")),
+            "hanya cache unduhan yang boleh bertambah di data/ ({keadaan}): {tambahan:?}"
         );
         let php_ini = std::fs::read_to_string(engine.layout().etc().join("php").join("php.ini"))
             .expect("php.ini");
@@ -8577,6 +9235,63 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&versi_ini).expect("isi"), isi);
     }
 
+    /// d4: berkas hosts berpindah lewat Preferences. Blok Larasan milik salinan
+    /// ini harus pindah ke berkas baru dan hilang dari berkas lama - bukan
+    /// ditinggal, karena dulu pembersihannya memakai id "lama" sehingga blok
+    /// beridentitas tidak dikenali.
+    #[test]
+    fn hosts_path_berpindah_memindahkan_blok_dan_membersihkan_berkas_lama() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let lama = engine.hosts_path.clone();
+        let baru = dir.path().join("hosts-baru");
+        std::fs::write(&lama, "127.0.0.1 localhost\n10.0.0.5 server-kantor\n").expect("hosts lama");
+        std::fs::write(&baru, "127.0.0.1 localhost\n").expect("hosts baru");
+        let root = engine.layout().www().join("blog");
+        std::fs::create_dir_all(&root).expect("situs");
+        std::fs::write(root.join("index.php"), "<?php").expect("index");
+        engine.sync_sites().expect("sync pertama");
+        let identitas = crate::hosts::identitas(&engine.layout().data());
+        let isi_lama = std::fs::read_to_string(&lama).expect("hosts lama");
+        assert!(
+            isi_lama.contains("blog.test") && isi_lama.contains(&identitas),
+            "blok Larasan harus ada di berkas lama lebih dulu: {isi_lama}"
+        );
+
+        let mut settings = engine.settings();
+        settings.hosts_path = Some(baru.clone());
+        engine
+            .apply_settings(settings)
+            .expect("pengaturan hosts baru");
+
+        let isi_baru = std::fs::read_to_string(&baru).expect("hosts baru");
+        assert!(
+            isi_baru.contains("blog.test") && isi_baru.contains(&identitas),
+            "blok Larasan harus pindah ke berkas baru: {isi_baru}"
+        );
+        let isi_lama = std::fs::read_to_string(&lama).expect("hosts lama sesudah pindah");
+        assert!(
+            !isi_lama.contains("blog.test"),
+            "baris situs tidak boleh tertinggal di berkas lama: {isi_lama}"
+        );
+        assert!(
+            !isi_lama.contains(&identitas),
+            "penanda blok Larasan tidak boleh tertinggal di berkas lama: {isi_lama}"
+        );
+        assert!(
+            isi_lama.contains("127.0.0.1 localhost") && isi_lama.contains("10.0.0.5 server-kantor"),
+            "baris hosts milik pengguna di berkas lama tidak boleh berubah: {isi_lama}"
+        );
+        assert_eq!(
+            crate::state::State::load(&engine.layout().state_file())
+                .expect("state")
+                .settings
+                .hosts_path,
+            Some(baru),
+            "berkas hosts baru harus tersimpan"
+        );
+    }
+
     /// Sesudah folder data berpindah, blok hosts untuk folder lama harus
     /// dibersihkan. Dulu blok itu ditinggal, jadi satu hostname punya dua baris
     /// (satu dari folder lama, satu dari folder baru).
@@ -8865,6 +9580,98 @@ mod tests {
             std::fs::read_to_string(&khusus).expect("isi"),
             "memory_limit = 128M\n",
             "php.ini versi tidak boleh ditimpa lagi"
+        );
+    }
+
+    #[test]
+    fn init_mariadb_memakai_alat_instalasi_kalau_paketnya_punya() {
+        let dir = crate::testutil::tempdir_aman();
+        let base = dir.path().join("mariadb-11.4.4");
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        // Paket MariaDB 11.x: alatnya bernama mariadb-install-db.exe, bukan
+        // mysql_install_db.exe seperti paket lama.
+        std::fs::write(bin.join("mariadb-install-db.exe"), "stub").expect("alat");
+        let data = dir.path().join("data-mysql");
+        let tmp = dir.path().join("tmp");
+
+        let cmd = perintah_init_mariadb(&base, &data, &tmp).expect("perintah");
+        let program = cmd.get_program().to_string_lossy().to_string();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            program.ends_with("mariadb-install-db.exe"),
+            "alat instalasi yang ada di paket harus dipakai: {program}"
+        );
+        assert!(
+            args.iter().any(|arg| arg.starts_with("--datadir=")),
+            "datadir harus diberikan: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg.starts_with("--basedir=")),
+            "alat instalasi menolak --basedir: {args:?}"
+        );
+    }
+
+    #[test]
+    fn init_mariadb_memakai_server_bootstrap_kalau_tidak_ada_alat_instalasi() {
+        let dir = crate::testutil::tempdir_aman();
+        let base = dir.path().join("mariadb-11.4.4");
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        // Paket Windows tanpa alat instalasi: servernya bernama mysqld.exe,
+        // bukan mariadbd.exe.
+        std::fs::write(bin.join("mysqld.exe"), "stub").expect("server");
+        let data = dir.path().join("data-mysql");
+        let tmp = dir.path().join("tmp");
+
+        let cmd = perintah_init_mariadb(&base, &data, &tmp).expect("perintah");
+        let program = cmd.get_program().to_string_lossy().to_string();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().to_string())
+            .collect();
+        assert!(
+            program.ends_with("mysqld.exe"),
+            "server Windows harus dipakai untuk bootstrap: {program}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == "--bootstrap"),
+            "bootstrap harus diminta: {args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg.starts_with("--basedir=")),
+            "bootstrap butuh basedir: {args:?}"
+        );
+    }
+
+    #[test]
+    fn init_mariadb_tanpa_alat_instalasi_adalah_galat_bukan_sukses_senyap() {
+        let dir = crate::testutil::tempdir_aman();
+        let base = dir.path().join("mariadb-11.4.4");
+        std::fs::create_dir_all(base.join("bin")).expect("bin");
+        let data = dir.path().join("data-mysql");
+        let tmp = dir.path().join("tmp");
+
+        let err = perintah_init_mariadb(&base, &data, &tmp)
+            .expect_err("tanpa alat instalasi harus galat, bukan Ok");
+        let pesan = err.to_string();
+        assert!(
+            pesan.contains("could not be initialised") && pesan.contains("mariadb-install-db.exe"),
+            "galat harus menyebut sebab dan alat yang dicari: {pesan}"
+        );
+        assert!(
+            pesan.contains(&base.join("bin").display().to_string()),
+            "galat harus menyebut folder yang diperiksa: {pesan}"
+        );
+        // Pengguna tidak perlu memasang ulang aplikasi: percobaan berikutnya
+        // terjadi sendiri pada Start all, dan galatnya harus mengatakan itu.
+        assert!(
+            pesan.contains("tries again on the next Start all")
+                && pesan.contains("does not need to be reinstalled"),
+            "galat harus menyebut percobaan ulang tanpa pasang ulang aplikasi: {pesan}"
         );
     }
 

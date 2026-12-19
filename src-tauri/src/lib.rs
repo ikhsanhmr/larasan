@@ -1,6 +1,7 @@
 //! Lapisan Tauri: jendela, tray, dan jembatan ke `larasan-core`.
 
 mod commands;
+pub mod copot;
 mod setup;
 mod state;
 mod update;

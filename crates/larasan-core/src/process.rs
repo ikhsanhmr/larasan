@@ -183,9 +183,18 @@ pub struct ServiceStatus {
     pub display: String,
     pub running: bool,
     pub pid: Option<u32>,
+    /// Port yang harus bebas sebelum service dinyalakan: port yang DIMINTA,
+    /// bukan bukti apa yang didengarkan service sekarang.
     pub ports: Vec<u16>,
     pub uptime_secs: Option<u64>,
     pub detail: String,
+    /// Port yang benar-benar tertulis di konfigurasi service ini, dibaca dari
+    /// berkasnya (httpd.conf, nginx.conf, my.ini, argumen `-b`). `None` untuk
+    /// service yang memang tidak punya berkas konfigurasi. Daftar `ports` yang
+    /// kosong berarti berkasnya tidak terbaca, dan UI menulis "unknown" -
+    /// bukan mengulang angka pengaturan seolah-olah itu keadaan.
+    #[serde(default)]
+    pub port_aktif: Option<crate::port_aktif::PortTerbaca>,
 }
 
 struct Running {
@@ -684,6 +693,8 @@ impl ServiceManager {
             ports: spec.map(|s| s.ports).unwrap_or_default(),
             uptime_secs: uptime,
             detail,
+            // Diisi engine dari berkas konfigurasi: manager tidak tahu layout.
+            port_aktif: None,
         }
     }
 
