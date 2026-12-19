@@ -30,18 +30,37 @@ pub fn run() -> Result<(), String> {
         match larasan_core::instance::InstanceLock::acquire(layout.lock_file()) {
             Ok(lock) => (Some(lock), None),
             Err(larasan_core::instance::LockError::AlreadyRunning(pid)) => {
-                let exe = std::env::current_exe()
-                    .ok()
-                    .map(|path| path.display().to_string());
+                // K-07: yang ditunjuk adalah exe PEMEGANG kunci, bukan exe
+                // jendela yang diblokir. Menunjuk exe sendiri membuat dialog
+                // menyalahkan berkas pengguna.
+                let exe =
+                    larasan_core::platform::process_exe(pid).map(|path| path.display().to_string());
                 (
                     None,
                     Some(state::Konflik {
                         pid,
                         exe,
                         data: Some(layout.data().display().to_string()),
+                        alasan: "larasan".to_string(),
+                        kunci: Some(layout.lock_file().display().to_string()),
                     }),
                 )
             }
+            // K-02: berkas kunci dipegang program lain. Bukan "Larasan sudah
+            // berjalan", jadi jendela terblokir menampilkan sebab yang benar
+            // dan menawarkan jalan keluar.
+            Err(larasan_core::instance::LockError::DitahanProgramLain { path, pid }) => (
+                None,
+                Some(state::Konflik {
+                    pid: pid.unwrap_or(0),
+                    exe: pid
+                        .and_then(larasan_core::platform::process_exe)
+                        .map(|path| path.display().to_string()),
+                    data: Some(layout.data().display().to_string()),
+                    alasan: "program_lain".to_string(),
+                    kunci: Some(path.display().to_string()),
+                }),
+            ),
             Err(err) => return Err(err.to_string()),
         };
     // Kunci dipegang sampai proses selesai, bukan dilepas di sini.
@@ -50,7 +69,15 @@ pub fn run() -> Result<(), String> {
     // Sisa folder unduhan pembaruan di %TEMP%\larasan-<versi>-updater-<acak>:
     // proses keluar sebelum folder itu dihapus, dan plugin updater sengaja
     // tidak menghapusnya. Hanya pola nama itu yang disentuh.
-    let sisa_updater = larasan_core::cleanup::bersihkan_updater(&std::env::temp_dir());
+    // K-06: instance yang terblokir tidak boleh membersihkan apa pun. Dulu
+    // pembersihan ini jalan tanpa peduli hasil kunci, jadi jendela kedua yang
+    // dibuka saat jendela pertama sedang mengunduh paket pembaruan menghapus
+    // folder paket milik jendela pertama.
+    let sisa_updater = if konflik.is_some() {
+        Vec::new()
+    } else {
+        larasan_core::cleanup::bersihkan_updater(&std::env::temp_dir())
+    };
     if !sisa_updater.is_empty() {
         larasan_core::cleanup::catat(
             &layout,
@@ -212,6 +239,8 @@ pub fn run() -> Result<(), String> {
             commands::setujui_onedrive,
             commands::pakai_folder_lama,
             commands::instance_conflict,
+            commands::hapus_kunci_instance,
+            commands::periksa_kunci_instance,
             commands::close_window,
             commands::migrasi_ulang,
             commands::setujui_pengaturan_bawaan,

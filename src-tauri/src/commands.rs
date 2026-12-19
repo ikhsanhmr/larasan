@@ -591,6 +591,34 @@ pub fn instance_conflict(state: State<'_, AppState>) -> Option<crate::state::Kon
     state.konflik()
 }
 
+/// K-02: jalan keluar untuk berkas kunci yang dipegang program lain.
+///
+/// Jendela terblokir hanya boleh memberi tahu dan menghapus berkas kunci; ia
+/// tidak membuka engine, jadi tidak ada state, vhost, atau hosts yang disentuh.
+#[tauri::command]
+pub fn hapus_kunci_instance(state: State<'_, AppState>) -> Result<(), String> {
+    let konflik = state.konflik().ok_or("this window is not blocked")?;
+    let jalur = konflik
+        .kunci
+        .ok_or("the lock file path is unknown, so it cannot be deleted from here")?;
+    larasan_core::instance::hapus_kunci(std::path::Path::new(&jalur))
+}
+
+/// Memeriksa ulang apakah kunci sudah bisa diambil. Kunci yang berhasil
+/// diambil langsung dilepas lagi: jendela ini tetap jendela terblokir, dan
+/// pengguna tinggal membuka Larasan lagi.
+#[tauri::command]
+pub fn periksa_kunci_instance() -> Result<bool, String> {
+    let layout = larasan_core::Layout::discover().map_err(|e| e.to_string())?;
+    match larasan_core::instance::InstanceLock::acquire(layout.lock_file()) {
+        Ok(kunci) => {
+            drop(kunci);
+            Ok(true)
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[tauri::command]
 pub fn close_window(app: tauri::AppHandle) -> Result<(), String> {
     // Jendela salinan kedua hanya untuk memberi tahu; menutupnya bukan

@@ -339,12 +339,29 @@ fn trustee_pengguna_lain(trustee: &str) -> bool {
     ) || trustee.ends_with("-513")
 }
 
+/// Jalur absolut alat bawaan Windows, mis. `%SystemRoot%\System32\tasklist.exe`.
+///
+/// K-04: memanggil alat sistem dengan nama telanjang membuat Windows mencari
+/// di folder aplikasi lebih dulu, sehingga berkas bernama sama di folder
+/// instalasi bisa mengendalikan jawaban. Kalau `SystemRoot` tidak ada, jalur
+/// bawaan dipakai sebagai gantinya.
+#[cfg(windows)]
+fn alat_sistem(nama: &str) -> PathBuf {
+    let akar = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+    akar.join("System32").join(nama)
+}
+
 /// Nama executable dari sebuah PID, dipakai untuk memastikan proses yang
 /// dibunuh memang proses komponen ini dan bukan PID yang sudah dipakai ulang.
 #[cfg(windows)]
 pub fn process_name(pid: u32) -> Option<String> {
     let filter = format!("PID eq {pid}");
-    let output = Command::new("tasklist")
+    // K-04: jalur absolut, bukan nama telanjang, supaya `tasklist.exe` di
+    // folder aplikasi tidak pernah ikut dipilih.
+    let output = Command::new(alat_sistem("tasklist.exe"))
         .args(["/FI", &filter, "/FO", "CSV", "/NH"])
         .output()
         .ok()?;
@@ -419,7 +436,33 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
 /// masih berjalan.
 #[cfg(windows)]
 pub fn pid_alive(pid: u32) -> bool {
-    pid != 0 && process_name(pid).is_some()
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return false;
+    }
+    // K-04: dulu dijawab lewat `tasklist` yang dipanggil dengan NAMA telanjang.
+    // Urutan pencarian Windows memeriksa folder aplikasi lebih dulu, jadi
+    // `tasklist.exe` palsu di folder instalasi bisa menentukan jawaban
+    // hidup/mati. Sekarang dijawab langsung oleh sistem lewat handle proses.
+    // SAFETY: handle ditutup pada semua jalur; tidak ada buffer yang dibagi.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // Proses yang dilindungi sistem menolak dibuka, dan itu berarti
+            // prosesnya ADA. Hanya "tidak ditemukan" yang berarti mati.
+            return std::io::Error::last_os_error().raw_os_error()
+                == Some(ERROR_ACCESS_DENIED as i32);
+        }
+        // Kode keluar 259 (STILL_ACTIVE) berarti prosesnya masih berjalan.
+        // Proses yang sudah selesai melaporkan kode keluarnya sendiri.
+        let mut kode: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut kode);
+        CloseHandle(handle);
+        ok != 0 && kode as i32 == STILL_ACTIVE
+    }
 }
 
 /// Apakah sebuah PID masih dipakai proses yang hidup, dibaca dari /proc.
@@ -444,7 +487,7 @@ pub fn kill_tree(pid: u32) -> Result<()> {
     let pid_text = pid.to_string();
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("taskkill");
+        let mut cmd = Command::new(alat_sistem("taskkill.exe"));
         cmd.args(["/PID", &pid_text, "/T", "/F"])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
