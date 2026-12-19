@@ -315,6 +315,21 @@ function banner(
   syncBannerSpace();
 }
 
+/// B-30: pekerjaan berat (menyalakan layanan, memasang komponen) berjalan di
+/// tugas latar. Selama menunggu, banner menyebut apa yang sedang dikerjakan,
+/// jadi jendela tidak terlihat membeku. Banner itu dibersihkan lagi sesudah
+/// selesai, kecuali ada kabar lain yang menggantikannya.
+function kabarKerja(teks: string): string {
+  banner(teks, "info");
+  return teks;
+}
+
+function selesaiKerja(teks: string): void {
+  if (el("banner-text").textContent === teks) {
+    clearBanner();
+  }
+}
+
 function clearBanner(): void {
   const node = el<HTMLDivElement>("banner");
   node.hidden = true;
@@ -756,6 +771,9 @@ function renderServices(services: ServiceStatus[]): void {
     toggle.addEventListener("click", async () => {
       toggle.disabled = true;
       const starting = !service.running;
+      const kerja = kabarKerja(
+        starting ? `Working... starting ${service.display}` : `Working... stopping ${service.display}`,
+      );
       try {
         if (service.running) {
           await call("stop_service", { id: service.id });
@@ -780,6 +798,7 @@ function renderServices(services: ServiceStatus[]): void {
         }
       } finally {
         toggle.disabled = false;
+        selesaiKerja(kerja);
       }
       await refresh();
     });
@@ -955,13 +974,30 @@ function pasangPintasanZoom(): void {
 /// dijalankan saat jendela kembali fokus dan saat status layanan diperbarui.
 let panelSegarkan: (() => void) | null = null;
 
+/// Penyegaran untuk panel yang SEDANG dibuka berikutnya. Dipasang sebelum
+/// openPanel dipanggil, lalu dipakai openPanel. Dengan begitu panel lain tidak
+/// pernah mewarisi penyegaran panel situs: itu yang membuat panel Log ikut
+/// dibangun ulang saat jendela fokus.
+let panelSegarkanBerikut: (() => void) | null = null;
+
+/// Catatan situs yang sedang dibuka. Panel situs dibangun ulang saat jendela
+/// kembali fokus, dan tanpa simpanan ini berkas catatan dibaca ulang dan
+/// ketikan yang belum disimpan ikut terhapus.
+let catatanSitus: { name: string; text: string; sudahDibaca: boolean } | null = null;
+
 function segarkanPanelTerbuka(): void {
   if (!el("panel").classList.contains("hidden")) {
+    const kotak = document.querySelector<HTMLTextAreaElement>("#panel-body .site-notes");
+    if (kotak && catatanSitus) {
+      catatanSitus.text = kotak.value;
+    }
     panelSegarkan?.();
   }
 }
 
 function openPanel(title: string, build: (body: HTMLDivElement) => void, autoHeight = false): void {
+  panelSegarkan = panelSegarkanBerikut;
+  panelSegarkanBerikut = null;
   el("panel-title").textContent = title;
   const body = el<HTMLDivElement>("panel-body");
   body.innerHTML = "";
@@ -2840,7 +2876,10 @@ function openSiteDetail(name: string): void {
   // C23: panel ini dibangun ulang dari snapshot terbaru saat jendela kembali
   // fokus atau status layanan diperbarui, supaya keadaannya tidak beku pada
   // saat panel dibuka.
-  panelSegarkan = () => openSiteDetail(name);
+  panelSegarkanBerikut = () => openSiteDetail(name);
+  if (catatanSitus && catatanSitus.name !== name) {
+    catatanSitus = null;
+  }
   const databases = snapshot?.databases ?? [];
   const access = databases.find((item) => item.engine === "mysql");
   const mysqlRunning = (snapshot?.services ?? []).some((service) => service.id === "mysql" && service.running);
@@ -3244,18 +3283,27 @@ function openSiteDetail(name: string): void {
     notesActions.append(saveNotes, notesStatus);
     notesBox.append(notesLabel, notesHint, notesInput, notesActions);
 
-    // Catatan yang belum pernah ditulis berarti kosong, bukan galat.
-    void (async () => {
-      try {
-        const text = await invoke<string>("read_site_notes", { name: site.name });
-        notesInput.value = typeof text === "string" ? text : "";
-        notesStatus.textContent = "";
-      } catch (error) {
-        notesStatus.textContent = `Larasan could not read the notes: ${String(error)}`;
-      } finally {
-        saveNotes.disabled = false;
-      }
-    })();
+    // Catatan yang belum pernah ditulis berarti kosong, bukan galat. Berkasnya
+    // hanya dibaca sekali per panel; penyegaran memakai simpanan di atas.
+    const simpanan = catatanSitus && catatanSitus.name === site.name ? catatanSitus : null;
+    if (simpanan && simpanan.sudahDibaca) {
+      notesInput.value = simpanan.text;
+      notesStatus.textContent = "";
+      saveNotes.disabled = false;
+    } else {
+      void (async () => {
+        try {
+          const text = await invoke<string>("read_site_notes", { name: site.name });
+          notesInput.value = typeof text === "string" ? text : "";
+          notesStatus.textContent = "";
+          catatanSitus = { name: site.name, text: notesInput.value, sudahDibaca: true };
+        } catch (error) {
+          notesStatus.textContent = `Larasan could not read the notes: ${String(error)}`;
+        } finally {
+          saveNotes.disabled = false;
+        }
+      })();
+    }
 
     saveNotes.addEventListener("click", () => {
       void (async () => {
@@ -4292,8 +4340,10 @@ function serviceMenu(serviceId: string): MenuNode[] {
 // memanggil perintah lalu refresh, sehingga layanan yang gagal berhenti tidak
 // pernah diberitahukan kepada pengguna.
 async function jalankanSemuaLayanan(berhenti: boolean): Promise<void> {
+  const kerja = kabarKerja(berhenti ? "Working... stopping all services" : "Working... starting all services");
   try {
     const report = await call<ActionReport>(berhenti ? "stop_all" : "start_all");
+    selesaiKerja(kerja);
     banner(
       reportText(report, berhenti ? "stopped" : "started") ||
         (berhenti ? "All services stopped" : "All services were asked to start"),
@@ -4302,6 +4352,7 @@ async function jalankanSemuaLayanan(berhenti: boolean): Promise<void> {
   } catch {
     // call() sudah menampilkan galatnya di banner.
   }
+  selesaiKerja(kerja);
   await refresh();
 }
 
@@ -4968,8 +5019,10 @@ function profileReportText(name: string, report: ActionReport): { text: string; 
 }
 
 async function startProfile(name: string): Promise<void> {
+  const kerja = kabarKerja(`Working... starting ${name}`);
   try {
     const report = await call<ActionReport>("start_profile", { name });
+    selesaiKerja(kerja);
     const { text, kind } = profileReportText(name, report);
     banner(text, kind, report.notes.join(" | "));
   } catch {

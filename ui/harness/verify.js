@@ -348,6 +348,26 @@ const openPath = async (doc, labels) => {
   ok("sync: konfigurasi tidak berubah tidak mengaku restart",
     unchanged.text === "3 vhost files written, hosts unchanged. No site configuration changed, so Apache was left running.",
     unchanged.text);
+
+  // B-30: pekerjaan berat berjalan di tugas latar. Selama menunggu, banner
+  // menyebut apa yang sedang dikerjakan, lalu hilang lagi sesudah selesai.
+  const kerjaFrame = await frame("norun=1&servicelambat=1500");
+  const kerjaDoc = kerjaFrame.contentWindow.document;
+  const apacheToggle = [...kerjaDoc.querySelectorAll("#service-list .toggle")]
+    .find((b) => b.getAttribute("aria-label") === "Apache service");
+  if (apacheToggle) apacheToggle.click();
+  await wait(400);
+  const kerjaBanner = kerjaDoc.getElementById("banner");
+  const kerjaTeks = kerjaBanner.textContent;
+  const kerjaTersembunyiSaatKerja = kerjaBanner.hidden;
+  await wait(1900);
+  const sesudahKerja = kerjaDoc.getElementById("banner");
+  ok("layanan: selama menyalakan, banner menyebut pekerjaannya lalu hilang sesudah selesai",
+    !!apacheToggle && kerjaTeks === "Working... starting Apache" && kerjaTersembunyiSaatKerja === false &&
+      sesudahKerja.hidden === true,
+    (apacheToggle ? "tombol ada" : "tombol tidak ada") + " / " + kerjaTeks + " / sesudah: " +
+      (sesudahKerja.hidden ? "tersembunyi" : sesudahKerja.textContent.slice(0, 60)));
+  kerjaFrame.remove();
   const notRunning = await syncBanner("sync=notrunning");
   ok("sync: web server berhenti disebut apa adanya",
     notRunning.text === "3 vhost files written, hosts unchanged. Apache is not running, so the change applies the next time it starts.",
@@ -2008,6 +2028,21 @@ const openPath = async (doc, labels) => {
       !!notesStatus && /^Saved \d\d:\d\d$/.test(notesStatus.textContent),
     (writeCall ? writeCall.args.text.slice(0, 20) : "tidak ada write") + " / " +
       (notesStatus ? notesStatus.textContent : ""));
+
+  // C23: penyegaran panel tidak boleh menghapus ketikan yang belum disimpan,
+  // dan berkas catatan tidak dibaca ulang setiap panel dibangun ulang.
+  const notesBeforeRefresh = document.querySelector("#panel-body .site-notes");
+  if (notesBeforeRefresh) {
+    notesBeforeRefresh.value = "Draf yang belum disimpan";
+    window.dispatchEvent(new Event("focus"));
+    await wait(200);
+  }
+  const notesAfterRefresh = document.querySelector("#panel-body .site-notes");
+  const bacaCatatan = window.__CALLS__.filter((call) => call.cmd === "read_site_notes").length;
+  ok("Catatan: penyegaran panel mempertahankan ketikan dan tidak membaca ulang berkasnya",
+    !!notesAfterRefresh && notesAfterRefresh.value === "Draf yang belum disimpan" && bacaCatatan === 1,
+    (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
+      " / baca " + String(bacaCatatan));
 
   // ---- composer di kartu PHP ----
   const composerBox = document.querySelector("#panel-body .composer-actions");

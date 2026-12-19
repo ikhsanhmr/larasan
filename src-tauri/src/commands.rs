@@ -124,7 +124,7 @@ pub async fn service_status(
 /// Memeriksa paket Apache sebelum dinyalakan dan, kalau tidak lengkap,
 /// memasang ulangnya sekali. Unduhan berjalan tanpa memegang kunci state
 /// (B-32); pemeriksaan dan pemasangan ulangnya ada di engine.
-fn perbaiki_apache_kalau_perlu(state: &State<'_, AppState>) -> Result<Option<String>, String> {
+fn perbaiki_apache_kalau_perlu(state: &AppState) -> Result<Option<String>, String> {
     match state.with(|core| Ok(core.periksa_apache()))? {
         ApacheSiap::Siap => return Ok(None),
         // Keadaan yang tidak bisa diperbaiki otomatis (mis. bin/httpd.exe
@@ -170,62 +170,90 @@ fn perbaiki_apache_kalau_perlu(state: &State<'_, AppState>) -> Result<Option<Str
     })
 }
 
+// B-30: menyalakan dan mematikan layanan menjalankan proses, menunggu port
+// terbuka, dan kadang mengunduh komponen. Semua itu pekerjaan berat, dan
+// menjalankannya di jalur async membuat jendela membeku sampai selesai.
+// Perintah di bawah memindahkannya ke tugas latar; UI tetap bisa menggambar
+// dan menampilkan kabar kemajuan selama menunggu.
 #[tauri::command]
 pub async fn start_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
-    let catatan = perbaiki_apache_kalau_perlu(&state)?;
-    let mut report = state.with(|core| Ok(core.start_all(&CurlFetcher::system())))?;
-    if let Some(note) = catatan {
-        report.notes.insert(0, note);
-    }
-    Ok(report)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let catatan = perbaiki_apache_kalau_perlu(&state)?;
+        let mut report = state.with(|core| Ok(core.start_all(&CurlFetcher::system())))?;
+        if let Some(note) = catatan {
+            report.notes.insert(0, note);
+        }
+        Ok(report)
+    })
+    .await
+    .map_err(|err| format!("could not start the services: {err}"))?
 }
 
 #[tauri::command]
 pub async fn stop_all(state: State<'_, AppState>) -> Result<ActionReport, String> {
-    state.with(|core| Ok(core.stop_all()))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.with(|core| Ok(core.stop_all())))
+        .await
+        .map_err(|err| format!("could not stop the services: {err}"))?
 }
 
 #[tauri::command]
 pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
-    let catatan = if id == "apache" {
-        perbaiki_apache_kalau_perlu(&state)?
-    } else {
-        None
-    };
-    state.with(|core| {
-        core.start_service(&id)
-            .map(|status| match catatan {
-                Some(note) => format!("{note} {}", status.detail),
-                None => status.detail,
-            })
-            .map_err(error_text)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let catatan = if id == "apache" {
+            perbaiki_apache_kalau_perlu(&state)?
+        } else {
+            None
+        };
+        state.with(|core| {
+            core.start_service(&id)
+                .map(|status| match catatan {
+                    Some(note) => format!("{note} {}", status.detail),
+                    None => status.detail,
+                })
+                .map_err(error_text)
+        })
     })
+    .await
+    .map_err(|err| format!("could not start the service: {err}"))?
 }
 
 #[tauri::command]
 pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
-    state.with(|core| {
-        core.stop_service(&id)
-            .map(|status| status.detail)
-            .map_err(error_text)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with(|core| {
+            core.stop_service(&id)
+                .map(|status| status.detail)
+                .map_err(error_text)
+        })
     })
+    .await
+    .map_err(|err| format!("could not stop the service: {err}"))?
 }
 
 #[tauri::command]
 pub async fn restart_service(id: String, state: State<'_, AppState>) -> Result<String, String> {
-    let catatan = if id == "apache" {
-        perbaiki_apache_kalau_perlu(&state)?
-    } else {
-        None
-    };
-    state.with(|core| {
-        core.restart_service(&id)
-            .map(|status| match catatan {
-                Some(note) => format!("{note} {}", status.detail),
-                None => status.detail,
-            })
-            .map_err(error_text)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let catatan = if id == "apache" {
+            perbaiki_apache_kalau_perlu(&state)?
+        } else {
+            None
+        };
+        state.with(|core| {
+            core.restart_service(&id)
+                .map(|status| match catatan {
+                    Some(note) => format!("{note} {}", status.detail),
+                    None => status.detail,
+                })
+                .map_err(error_text)
+        })
     })
+    .await
+    .map_err(|err| format!("could not restart the service: {err}"))?
 }
 
 /// Memilih ulang port web server dan database kalau port yang dikonfigurasi
@@ -312,10 +340,16 @@ pub async fn start_profile(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
-    state.with(|core| {
-        core.start_profile(&name, &CurlFetcher::system())
-            .map_err(error_text)
+    // B-30: satu profil menyalakan beberapa layanan sekaligus.
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with(|core| {
+            core.start_profile(&name, &CurlFetcher::system())
+                .map_err(error_text)
+        })
     })
+    .await
+    .map_err(|err| format!("could not start the profile: {err}"))?
 }
 
 #[tauri::command]
@@ -537,7 +571,12 @@ pub async fn stop_profile(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<ActionReport, String> {
-    state.with(|core| core.stop_profile(&name).map_err(error_text))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.with(|core| core.stop_profile(&name).map_err(error_text))
+    })
+    .await
+    .map_err(|err| format!("could not stop the profile: {err}"))?
 }
 
 /// Berkas di folder satu situs, untuk halaman detail situs.

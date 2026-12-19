@@ -388,6 +388,10 @@
         return { started: profile.services, failed: [], skipped: ["ngrok (not installed)"], notes: [] };
       }
       if (cmd === "start_service") {
+        // servicelambat=<ms>: menyalakan layanan ditahan selama itu, seperti
+        // pekerjaan berat di tugas latar, supaya kabar kemajuan bisa diperiksa.
+        const tahanLayanan = Number(PARAMS.get("servicelambat") || "0");
+        if (tahanLayanan > 0) await delay(tahanLayanan);
         if (PARAMS.get("startfail") === "1") throw "could not start apache: httpd.exe exited with code 1";
         // repair=1: backend memasang ulang Apache dulu, seperti jalur
         // pemeriksaan modul yang sebenarnya.
