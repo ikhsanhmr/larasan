@@ -139,10 +139,10 @@ impl Activity {
     }
 
     fn selesai(&self, kegiatan: Kegiatan) {
-        // `saturating_sub` lewat `fetch_update`: penjaga yang dilepas dua kali
+        // `saturating_sub` lewat `try_update`: penjaga yang dilepas dua kali
         // tidak boleh membuat penghitung di bawah nol.
         let counter = self.counter(kegiatan);
-        let _ = counter.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        let _ = counter.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             Some(n.saturating_sub(1))
         });
     }
@@ -433,17 +433,24 @@ impl AppState {
 mod tests {
     use super::*;
 
+    /// Meniru `AppState::mulai_kegiatan`: penghitung naik, penjaga dikembalikan.
+    fn mulai(activity: &Arc<Activity>, kegiatan: Kegiatan) -> PenjagaKegiatan {
+        activity.mulai(kegiatan);
+        PenjagaKegiatan {
+            activity: activity.clone(),
+            kegiatan,
+        }
+    }
+
     /// Penanda pekerjaan harus lepas walau pekerjaannya gagal di tengah. Ini
     /// yang membuat pemasangan pembaruan tidak tertahan selamanya gara-gara
-    /// satu backup yang galat.
+    /// satu restore yang galat.
     #[test]
     fn penanda_lepas_walau_pekerjaan_gagal() {
         let activity = Arc::new(Activity::default());
         let hasil: Result<(), String> = (|| {
-            let _penjaga = PenjagaKegiatan {
-                activity: activity.clone(),
-                kegiatan: Kegiatan::Restore,
-            };
+            let _penjaga = mulai(&activity, Kegiatan::Restore);
+            assert_eq!(activity.yang_berjalan(), Some(Kegiatan::Restore));
             Err("restore failed halfway".to_string())
         })();
         assert!(hasil.is_err());
@@ -458,17 +465,24 @@ mod tests {
     #[test]
     fn penanda_lepas_saat_yang_terakhir_selesai() {
         let activity = Arc::new(Activity::default());
-        let satu = PenjagaKegiatan {
-            activity: activity.clone(),
-            kegiatan: Kegiatan::Backup,
-        };
-        let dua = PenjagaKegiatan {
-            activity: activity.clone(),
-            kegiatan: Kegiatan::Composer,
-        };
+        let satu = mulai(&activity, Kegiatan::Backup);
+        let dua = mulai(&activity, Kegiatan::Composer);
         drop(satu);
         assert_eq!(activity.yang_berjalan(), Some(Kegiatan::Composer));
         drop(dua);
+        assert!(activity.yang_berjalan().is_none());
+    }
+
+    /// Pelepasan berlebih tidak boleh membuat penghitung di bawah nol: kalau
+    /// itu terjadi, pemasangan pembaruan tidak akan pernah dianggap aman lagi.
+    #[test]
+    fn pelepasan_berlebih_tidak_membuat_penghitung_negatif() {
+        let activity = Arc::new(Activity::default());
+        activity.selesai(Kegiatan::Backup);
+        assert!(activity.yang_berjalan().is_none());
+        let penjaga = mulai(&activity, Kegiatan::Backup);
+        assert_eq!(activity.yang_berjalan(), Some(Kegiatan::Backup));
+        drop(penjaga);
         assert!(activity.yang_berjalan().is_none());
     }
 }

@@ -29,9 +29,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-use larasan_core::update_store::{
-    baca_unduhan, bersihkan_unduhan_lain, folder_unduhan, nama_unduhan, simpan_unduhan,
-};
+use larasan_core::update_store::{baca_unduhan, bersihkan_unduhan_lain, simpan_unduhan};
 
 use crate::state::AppState;
 
@@ -158,7 +156,10 @@ pub async fn download_update(app: AppHandle) -> Result<(), String> {
 /// apakah penutupan aplikasi perlu mencoba memasang lebih dulu.
 pub fn has_pending_install(app: &AppHandle) -> bool {
     let state = app.state::<UpdateState>();
-    match state.0.lock() {
+    // Kunci diikat ke variabel dulu: kalau `match` langsung memakai hasil
+    // `lock()`, penjaganya hidup lebih lama daripada `state` yang dipinjamnya.
+    let hasil = state.0.lock();
+    match hasil {
         Ok(inner) => inner.pending.is_some(),
         Err(_) => false,
     }
@@ -226,7 +227,8 @@ fn attempt_blocked(app: &AppHandle, version: &str) -> bool {
 /// menampilkan alasan yang sudah tidak berlaku.
 fn set_stage(app: &AppHandle, stage: &str, hold: Option<String>) {
     let state = app.state::<UpdateState>();
-    if let Ok(mut inner) = state.0.lock() {
+    let hasil = state.0.lock();
+    if let Ok(mut inner) = hasil {
         inner.progress.stage = stage.to_string();
         inner.progress.hold = hold;
     }
