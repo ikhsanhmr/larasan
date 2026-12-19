@@ -5252,6 +5252,20 @@ impl Larasan {
     ///
     /// Kalau tunnel lain sedang menyala untuk situs lain, tunnel itu diganti,
     /// dan laporannya menyebut kedua nama. Tidak ada pertukaran senyap.
+    /// Situs yang digantikan tunnel baru, kalau ada.
+    ///
+    /// Satu tunnel hanya menunjuk satu situs, jadi menyalakan tunnel untuk
+    /// situs lain menggantikan yang lama. Keputusan ini dipisahkan dari
+    /// prosesnya supaya bisa diuji tanpa menjalankan ngrok sama sekali: di
+    /// sinilah satu-satunya tempat pertukaran tunnel bisa salah, dan kesalahan
+    /// di sini berarti dua tautan publik hidup tanpa ada yang menjelaskannya.
+    fn situs_yang_digantikan(sebelumnya: Option<&str>, baru: &str) -> Option<String> {
+        match sebelumnya {
+            Some(lama) if lama != baru => Some(lama.to_string()),
+            _ => None,
+        }
+    }
+
     pub fn ngrok_start_situs(&mut self, situs: &str) -> Result<NgrokTunnel> {
         let situs = vhost::validate_name(situs)?;
         if !self.layout.www().join(&situs).is_dir() {
@@ -5260,17 +5274,13 @@ impl Larasan {
             )));
         }
         let host = format!("{}.{}", situs, self.state.settings.tld);
-        let sebelumnya = self.state.ngrok_situs.clone();
-        let digantikan = match sebelumnya {
-            Some(lama) if lama != situs => {
-                // Tunnel lama dihentikan lebih dulu: ngrok hanya satu proses,
-                // dan membiarkannya menyala membuat dua tautan publik hidup
-                // untuk dua situs tanpa ada yang menjelaskannya.
-                self.manager.stop("ngrok").ok();
-                Some(lama)
-            }
-            _ => None,
-        };
+        let digantikan = Self::situs_yang_digantikan(self.state.ngrok_situs.as_deref(), &situs);
+        if digantikan.is_some() {
+            // Tunnel lama dihentikan lebih dulu: ngrok hanya satu proses, dan
+            // membiarkannya menyala membuat dua tautan publik hidup untuk dua
+            // situs tanpa ada yang menjelaskannya.
+            self.manager.stop("ngrok").ok();
+        }
 
         let exe = self
             .component_exe("ngrok", platform::exe_name("ngrok").as_str())
@@ -9528,6 +9538,80 @@ mod tests {
         assert!(pesan.contains("unknown service"), "{pesan}");
     }
 
+    /// Argumen ngrok membawa host header situs yang diminta, dan pertukaran
+    /// tunnel diputuskan tanpa menjalankan proses apa pun.
+    ///
+    /// Di sinilah host header ditentukan, dan kesalahan di sini membuat tunnel
+    /// menunjuk situs yang salah. Karena itu ujinya tidak boleh bergantung pada
+    /// shell atau izin berkas: ia harus jalan di Linux dan Windows.
+    #[test]
+    fn argumen_ngrok_membawa_host_situs_dan_pertukaran_tunnel_diputuskan_tanpa_proses() {
+        let dir = crate::testutil::tempdir_aman();
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("layout");
+        // Berkas biasa sudah cukup: pembentukan argumen tidak menjalankan
+        // programnya, hanya memeriksa bahwa berkasnya ada.
+        let exe = dir.path().join(crate::platform::exe_name("ngrok"));
+        std::fs::write(&exe, b"stub").expect("berkas ngrok");
+
+        let command =
+            crate::ngrok::command_dengan_host(&layout, &exe, 8080, None, Some("blog.test"))
+                .expect("argumen ngrok");
+        assert_eq!(
+            command.args,
+            vec![
+                "http".to_string(),
+                "8080".to_string(),
+                "--log".to_string(),
+                "stdout".to_string(),
+                "--log-format".to_string(),
+                "json".to_string(),
+                "--log-level".to_string(),
+                crate::ngrok::LOG_LEVEL.to_string(),
+                "--host-header=blog.test".to_string(),
+            ],
+            "host header harus nama situs, dan port harus port web server"
+        );
+        // Tanpa host header tidak ada argumen karangan: ini jalur tunnel biasa.
+        let tanpa_host = crate::ngrok::command_dengan_host(&layout, &exe, 8080, None, None)
+            .expect("argumen ngrok tanpa host");
+        assert!(
+            !tanpa_host
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("--host-header")),
+            "tanpa situs tidak boleh ada host header: {:?}",
+            tanpa_host.args
+        );
+
+        // Pertukaran tunnel: situs lain menggantikan yang lama, situs yang sama
+        // tidak menggantikan apa pun, dan tunnel pertama tidak menggantikan apa
+        // pun.
+        assert_eq!(
+            Larasan::situs_yang_digantikan(None, "blog"),
+            None,
+            "tunnel pertama tidak menggantikan apa pun"
+        );
+        assert_eq!(
+            Larasan::situs_yang_digantikan(Some("blog"), "shop").as_deref(),
+            Some("blog"),
+            "situs lain menggantikan tunnel lama, dan yang lama harus disebut"
+        );
+        assert_eq!(
+            Larasan::situs_yang_digantikan(Some("blog"), "blog"),
+            None,
+            "menyalakan ulang situs yang sama bukan pertukaran"
+        );
+    }
+
+    /// Uji ujung ke ujung dengan stub shell: tunnel benar-benar dinyalakan,
+    /// diganti, dan situs yang tidak ada ditolak.
+    ///
+    /// Hanya jalan di Unix: stub-nya skrip `#!/bin/sh` yang harus bisa
+    /// dieksekusi, dan izin berkasnya diatur lewat std::os::unix. Bagian yang
+    /// menentukan host header dan pertukaran tunnel diuji terpisah di atas
+    /// tanpa proses, supaya cakupannya tidak hilang di Windows.
+    #[cfg(unix)]
     #[test]
     fn tunnel_ngrok_menunjuk_situs_yang_diminta_dan_menggantikan_yang_lama() {
         use std::os::unix::fs::PermissionsExt;
