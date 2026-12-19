@@ -1111,7 +1111,19 @@ select:focus-visible,
   background: var(--primary-bg);
   color: var(--primary-fg);
 }
-.site-crumb { flex: 1 0 100%; margin: 0; font-size: 11px; color: var(--primary-fg); opacity: 0.85; }
+/* Remah "Sites" adalah tombol kembali ke daftar situs. Ia tetap satu baris
+   penuh di atas nama situs supaya kepala panel tidak bergeser, dan hiasan
+   tombolnya dibuang supaya bentuknya tetap remah. Opacity 1 memberi putih
+   penuh: 5,47:1 di atas --primary-bg, lolos ambang 4,5:1 pada 11 px. */
+.site-crumb {
+  flex: 1 0 100%; margin: 0; padding: 0; border: 0; background: none;
+  font: inherit; font-size: 11px; text-align: left; cursor: pointer;
+  color: var(--primary-fg); opacity: 1; position: relative;
+}
+/* Sasaran klik 23 px tanpa mengubah tinggi baris: pola yang sama dengan
+   .toggle::before. */
+.site-crumb::before { content: ""; position: absolute; inset: -5px -4px; }
+.site-crumb:hover { text-decoration: underline; }
 .site-detail-main { flex: 1 1 240px; display: grid; gap: 3px; }
 .site-detail-name { margin: 0; font-size: 20px; font-weight: 600; color: var(--primary-fg); }
 .link-btn.site-detail-address {

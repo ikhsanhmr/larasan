@@ -232,6 +232,10 @@ layar galat: kepala Services dan Stop all tidak tampil
 layar galat: kepala tabel situs tidak tampil
 layar galat: Search, Sync, dan New site tidak bisa dipakai
 layar galat: kotak Search yang nonaktif terlihat berbeda dari yang aktif
+catatan: isi yang berbeda dari teks tersimpan ditandai Unsaved changes
+catatan: draf bertahan dan tetap bertanda sesudah panel dibangun ulang
+catatan: ketikan bertahan sesudah Close lalu situs dibuka lagi
+panel situs: remah Sites adalah tombol kembali, bukan teks mati
 layar galat: kartu galat selebar 720 px, bukan 560
 layar galat: kartu muat di 860x560 dan tombolnya terlihat tanpa menggulir
 keadaan normal: blok layanan tampil dan Search, Sync, New site aktif

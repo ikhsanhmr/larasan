@@ -164,7 +164,7 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan") {
     if (shoot === "galat") {
       // Layar gagal buka apa adanya: tidak ada yang perlu diklik, halamannya
       // sudah menampilkan kartu galat sejak snapshot pertama.
@@ -172,6 +172,26 @@ const openPath = async (doc, labels) => {
       const keluaran = document.getElementById("out");
       keluaran.textContent = "[]";
       keluaran.setAttribute("data-done", "1");
+      return;
+    }
+    if (shoot === "catatan") {
+      // Kotak Notes dengan ketikan yang belum disimpan: satu-satunya cara
+      // memperlihatkan keadaan "Unsaved changes" tanpa mengetik di jendela.
+      const namaCatatan = [...document.querySelectorAll("#site-list .site-name")]
+        .find((node) => node.textContent.includes("laravel-app"));
+      namaCatatan?.click();
+      await wait(900);
+      const kotakCatatan = document.querySelector("#panel-body .site-notes");
+      if (kotakCatatan) {
+        kotakCatatan.value = "Client wants the staging copy on port 8081 before Friday.";
+        kotakCatatan.dispatchEvent(new Event("input", { bubbles: true }));
+        await wait(200);
+        kotakCatatan.closest(".site-card")?.scrollIntoView({ block: "center" });
+        await wait(300);
+      }
+      const keluaranCatatan = document.getElementById("out");
+      keluaranCatatan.textContent = "[]";
+      keluaranCatatan.setAttribute("data-done", "1");
       return;
     }
     if (shoot === "layanan") {
@@ -2542,6 +2562,66 @@ const openPath = async (doc, labels) => {
     !!notesAfterRefresh && notesAfterRefresh.value === "Draf yang belum disimpan" && bacaCatatan === 1,
     (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
       " / baca " + String(bacaCatatan));
+
+  // F5: catatan yang belum disimpan harus terbaca sebagai belum tersimpan, dan
+  // bertahan saat panel dibangun ulang (jendela kembali fokus, status layanan
+  // diperbarui). Tanpa ini ketikan hilang tanpa peringatan.
+  const drafF5 = document.querySelector("#panel-body .site-notes");
+  const statusF5 = document.querySelector("#panel-body .site-notes-status");
+  if (drafF5) {
+    drafF5.value = "Klien minta salinan staging di port 8081 sebelum Jumat.";
+    drafF5.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(120);
+  }
+  ok("catatan: isi yang berbeda dari teks tersimpan ditandai Unsaved changes",
+    !!statusF5 && statusF5.textContent === "Unsaved changes",
+    statusF5 ? statusF5.textContent : "tidak ada status");
+  window.dispatchEvent(new Event("focus"));
+  await wait(250);
+  const drafF5b = document.querySelector("#panel-body .site-notes");
+  const statusF5b = document.querySelector("#panel-body .site-notes-status");
+  ok("catatan: draf bertahan dan tetap bertanda sesudah panel dibangun ulang",
+    !!drafF5b && drafF5b.value === "Klien minta salinan staging di port 8081 sebelum Jumat." &&
+      !!statusF5b && statusF5b.textContent === "Unsaved changes",
+    (drafF5b ? drafF5b.value.slice(0, 24) : "tidak ada kotak") + " / " +
+      (statusF5b ? statusF5b.textContent : ""));
+
+  // F5 inti: ketikan harus bertahan melewati Close lalu buka lagi. Penyegaran
+  // panel sudah menyalin isi kotak, tetapi Close tidak: tanpa draf yang
+  // diperbarui saat mengetik, teks kembali ke versi berkas dan hilang tanpa
+  // peringatan.
+  const drafSebelumTutup = document.querySelector("#panel-body .site-notes");
+  if (drafSebelumTutup) {
+    drafSebelumTutup.value = "Draf yang harus bertahan sesudah Close.";
+    drafSebelumTutup.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(80);
+  }
+  document.getElementById("panel-close").click();
+  await wait(200);
+  const namaSitusF5 = [...document.querySelectorAll("#site-list .site-name")]
+    .find((node) => node.textContent.includes("laravel-app"));
+  if (namaSitusF5) {
+    namaSitusF5.click();
+    await wait(400);
+  }
+  const drafSesudahBuka = document.querySelector("#panel-body .site-notes");
+  const statusSesudahBuka = document.querySelector("#panel-body .site-notes-status");
+  ok("catatan: ketikan bertahan sesudah Close lalu situs dibuka lagi",
+    !!drafSesudahBuka && drafSesudahBuka.value === "Draf yang harus bertahan sesudah Close." &&
+      !!statusSesudahBuka && statusSesudahBuka.textContent === "Unsaved changes",
+    (drafSesudahBuka ? JSON.stringify(drafSesudahBuka.value) : "tidak ada kotak") + " / " +
+      (statusSesudahBuka ? statusSesudahBuka.textContent : ""));
+
+  // F8: remah "Sites" terbaca seperti jalan kembali, jadi ia harus tombol.
+  const remahF8 = document.querySelector("#panel-body .site-crumb");
+  const gayaRemah = remahF8 ? window.getComputedStyle(remahF8) : null;
+  ok("panel situs: remah Sites adalah tombol kembali, bukan teks mati",
+    !!remahF8 && remahF8.tagName === "BUTTON" &&
+      remahF8.getAttribute("aria-label") === "Back to all sites" &&
+      remahF8.title === "Back to all sites" &&
+      !!gayaRemah && gayaRemah.cursor === "pointer" && gayaRemah.opacity === "1",
+    remahF8 ? remahF8.tagName + " / " + remahF8.getAttribute("aria-label") + " / " +
+      (gayaRemah ? gayaRemah.cursor + " " + gayaRemah.opacity : "?") : "tidak ada remah");
 
   // ---- tautan publik per situs ----
   // Tanpa tunnel: kartu mengatakannya, dan Copy link menyalin pesan bahwa

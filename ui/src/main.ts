@@ -1166,7 +1166,9 @@ let panelSegarkanBerikut: (() => void) | null = null;
 /// Catatan situs yang sedang dibuka. Panel situs dibangun ulang saat jendela
 /// kembali fokus, dan tanpa simpanan ini berkas catatan dibaca ulang dan
 /// ketikan yang belum disimpan ikut terhapus.
-let catatanSitus: { name: string; text: string; sudahDibaca: boolean } | null = null;
+let catatanSitus:
+  | { name: string; text: string; sudahDibaca: boolean; tersimpan: string | null }
+  | null = null;
 
 function segarkanPanelTerbuka(): void {
   if (!el("panel").classList.contains("hidden")) {
@@ -3158,9 +3160,15 @@ function openSiteDetail(name: string): void {
 
     const head = document.createElement("div");
     head.className = "site-detail-head";
-    const crumb = document.createElement("p");
+    // Remah ini terbaca seperti jalan kembali, jadi ia harus benar-benar jadi
+    // jalan kembali: satu klik sama dengan menekan Close.
+    const crumb = document.createElement("button");
+    crumb.type = "button";
     crumb.className = "site-crumb";
     crumb.textContent = "Sites";
+    crumb.title = "Back to all sites";
+    crumb.setAttribute("aria-label", "Back to all sites");
+    crumb.addEventListener("click", () => closePanel());
     const title = document.createElement("h2");
     title.className = "site-detail-name";
     title.textContent = site.name;
@@ -3729,10 +3737,38 @@ function openSiteDetail(name: string): void {
 
     // Catatan yang belum pernah ditulis berarti kosong, bukan galat. Berkasnya
     // hanya dibaca sekali per panel; penyegaran memakai simpanan di atas.
+    // Status di sebelah tombol menyebut keadaan yang sesungguhnya: "Saved
+    // HH:MM" sesudah simpan berhasil, dan "Unsaved changes" selama isi kotak
+    // berbeda dari teks yang terakhir tersimpan.
+    let stempelTersimpan = "";
+    const tampilkanStatus = (): void => {
+      const tersimpan = catatanSitus?.tersimpan ?? "";
+      const kotor = notesInput.value !== tersimpan;
+      notesStatus.textContent = kotor ? "Unsaved changes" : stempelTersimpan;
+    };
+    notesInput.addEventListener("input", () => {
+      // Draf disimpan sambil mengetik. Panel ini dibangun ulang saat jendela
+      // kembali fokus dan saat status layanan diperbarui, bukan hanya saat
+      // Close: tanpa draf, ketikan di tengah kalimat hilang tanpa peringatan.
+      if (catatanSitus && catatanSitus.name === site.name) {
+        catatanSitus.text = notesInput.value;
+        catatanSitus.sudahDibaca = true;
+      } else {
+        catatanSitus = {
+          name: site.name,
+          text: notesInput.value,
+          sudahDibaca: true,
+          tersimpan: null,
+        };
+      }
+      tampilkanStatus();
+    });
+
     const simpanan = catatanSitus && catatanSitus.name === site.name ? catatanSitus : null;
     if (simpanan && simpanan.sudahDibaca) {
       notesInput.value = simpanan.text;
       notesStatus.textContent = "";
+      tampilkanStatus();
       saveNotes.disabled = false;
     } else {
       void (async () => {
@@ -3740,7 +3776,12 @@ function openSiteDetail(name: string): void {
           const text = await invoke<string>("read_site_notes", { name: site.name });
           notesInput.value = typeof text === "string" ? text : "";
           notesStatus.textContent = "";
-          catatanSitus = { name: site.name, text: notesInput.value, sudahDibaca: true };
+          catatanSitus = {
+            name: site.name,
+            text: notesInput.value,
+            sudahDibaca: true,
+            tersimpan: notesInput.value,
+          };
         } catch (error) {
           notesStatus.textContent = `Larasan could not read the notes: ${String(error)}`;
         } finally {
@@ -3757,7 +3798,14 @@ function openSiteDetail(name: string): void {
           await call("write_site_notes", { name: site.name, text: notesInput.value });
           const now = new Date();
           const stamp = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-          notesStatus.textContent = `Saved ${stamp}`;
+          stempelTersimpan = `Saved ${stamp}`;
+          catatanSitus = {
+            name: site.name,
+            text: notesInput.value,
+            sudahDibaca: true,
+            tersimpan: notesInput.value,
+          };
+          notesStatus.textContent = stempelTersimpan;
         } catch {
           // call() menampilkan pesan backend apa adanya, termasuk penolakan
           // karena catatan lebih dari 1 MB.
