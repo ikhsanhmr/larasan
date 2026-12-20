@@ -8501,6 +8501,40 @@ mod tests {
         (server, pid_berkas)
     }
 
+    /// Server PostgreSQL tiruan yang BENAR-BENAR membuka port.
+    ///
+    /// Diperlukan begitu postgresql.conf memuat port: manager menunggu port itu
+    /// siap sebelum melaporkan layanan menyala, dan server yang tidak
+    /// mendengarkan membuat uji menunggu satu menit lalu gagal. Penolongnya
+    /// dipakai ulang oleh uji PostgreSQL lain yang butuh layanan benar-benar
+    /// siap.
+    #[cfg(unix)]
+    fn server_postgres_tiruan_port(
+        engine: &mut Larasan,
+        isi_psql: &str,
+        port: u16,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        let server = versi
+            .join("bin")
+            .join(crate::platform::exe_name("postgres"));
+        let pid_berkas = engine.layout().root().join("server-port.pid");
+        let skrip = format!(
+            "#!/bin/sh\necho $$ > \"{pid}\"\nexec python3 -c \"import socket,time\ns=socket.socket()\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\ns.bind(('127.0.0.1',{port}))\ns.listen(5)\ntime.sleep(120)\"\n",
+            pid = pid_berkas.display(),
+            port = port
+        );
+        std::fs::write(&server, skrip).expect("server");
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        std::fs::write(&psql, isi_psql).expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        engine.rebuild_specs();
+        (server, pid_berkas)
+    }
+
     /// Proses server yang ditulis server tiruan masih hidup?
     #[cfg(unix)]
     fn server_masih_hidup(pid_berkas: &std::path::Path) -> bool {
@@ -8682,6 +8716,64 @@ mod tests {
             !engine.state.load_notes.join(" ").contains("pg_hba.conf"),
             "tidak ada penggantian, jadi tidak boleh ada catatan: {:?}",
             engine.state.load_notes
+        );
+    }
+
+    /// Butir 7: klaster benar, pg_hba benar, berkas sandi ada tetapi isinya
+    /// ditolak server. Keadaannya harus dilaporkan RUSAK dengan sebab dan jalan
+    /// keluarnya, bukan sebagai "refused the sample database".
+    #[cfg(unix)]
+    #[test]
+    fn sandi_ditolak_di_jalur_sambungan_dilaporkan_rusak() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        klaster_postgres_lama(&mut engine);
+        // pg_hba sudah benar dan berkas sandi ada: tidak ada yang perlu
+        // disetel saat start, jadi satu-satunya jalan yang menyentuh server
+        // adalah sambungan biasa.
+        std::fs::write(
+            crate::postgres::hba_path(&crate::postgres::datadir(engine.layout())),
+            crate::postgres::isi_pg_hba(),
+        )
+        .expect("hba");
+        let sandi_path = crate::postgres::superuser_password_path(engine.layout());
+        std::fs::create_dir_all(sandi_path.parent().expect("folder")).expect("folder");
+        std::fs::write(&sandi_path, "sandi-lama").expect("sandi");
+        // Port bebas dipilih sendiri: port tetap bisa dipakai proses lain di
+        // mesin uji, dan uji yang gagal karena port sibuk bukan uji tentang
+        // sandi.
+        let port = (5600u16..5700)
+            .find(|port| crate::ports::is_free(*port))
+            .expect("port bebas untuk uji");
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, format!("port = {port}\n")).expect("conf");
+        // psql menolak autentikasi, seperti server dengan sandi berbeda.
+        let (_server, _pid) = server_postgres_tiruan_port(
+            &mut engine,
+            "#!/bin/sh\necho 'psql: error: FATAL:  password authentication failed for user \"postgres\"' >&2\nexit 2\n",
+            port,
+        );
+        engine
+            .manager
+            .start(crate::postgres::ID)
+            .expect("server harus menyala dan mendengarkan port");
+
+        let pesan = engine
+            .buat_database_postgres()
+            .expect_err("harus dilaporkan sebagai rusak")
+            .to_string();
+        assert!(
+            pesan.contains("rejects the superuser password"),
+            "pesan harus menyebut sandi ditolak: {pesan}"
+        );
+        assert!(
+            pesan.contains("Repair"),
+            "pesan harus menyebut jalan keluarnya: {pesan}"
+        );
+        assert!(
+            !pesan.contains("refused the sample database"),
+            "kalimat lama tidak boleh dipakai untuk keadaan ini: {pesan}"
         );
     }
 
