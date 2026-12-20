@@ -339,6 +339,130 @@ pub fn galat_setel_sandi(datadir: &Path, sebab: &str) -> Error {
     ))
 }
 
+/// PID dari `postmaster.pid` (baris pertama), kalau berkasnya masuk akal.
+pub fn pid_postmaster(isi: &str) -> Option<u32> {
+    isi.lines().next()?.trim().parse::<u32>().ok()
+}
+
+/// Data directory yang ditulis `postmaster.pid` di baris kedua.
+pub fn datadir_postmaster(isi: &str) -> Option<&str> {
+    isi.lines().nth(1).map(str::trim)
+}
+
+/// Port yang ditulis `postmaster.pid` di baris keempat.
+pub fn port_postmaster(isi: &str) -> Option<u16> {
+    isi.lines().nth(3)?.trim().parse::<u16>().ok()
+}
+
+/// Bukti yang dikumpulkan sebelum menyimpulkan bahwa sebuah proses adalah
+/// sisa server PostgreSQL milik Larasan.
+///
+/// Setiap medan boleh kosong: yang tidak bisa dibuktikan tidak boleh
+/// disimpulkan. Server yatim yang dibiarkan jauh lebih baik daripada proses
+/// milik orang lain yang dibunuh.
+#[derive(Debug)]
+pub struct BuktiYatim<'a> {
+    /// PID dari postmaster.pid.
+    pub pid_berkas: u32,
+    /// Data directory dari baris kedua postmaster.pid.
+    pub datadir_berkas: Option<&'a str>,
+    /// Data directory kita.
+    pub datadir: &'a Path,
+    /// Jalur program proses yang hidup, kalau bisa dibaca.
+    pub exe_proses: Option<&'a Path>,
+    /// Nama program proses yang hidup, kalau hanya nama yang bisa dibaca.
+    pub nama_proses: Option<&'a str>,
+    /// Baris perintah proses, kalau bisa dibaca.
+    pub cmdline: Option<&'a str>,
+    /// Port dari postmaster.pid.
+    pub port_berkas: Option<u16>,
+    /// PID yang benar-benar memegang port itu sekarang.
+    pub port_pemilik: Option<u32>,
+    /// Program postgres milik Larasan yang diharapkan.
+    pub exe_diharapkan: &'a Path,
+}
+
+/// Apakah proses ini boleh dihentikan sebagai sisa server Larasan.
+///
+/// Tiga syarat, semuanya harus terbukti: berkasnya menunjuk data directory
+/// kita, programnya adalah biner postgres milik Larasan, dan prosesnya memang
+/// memakai data directory kita (dari baris perintah, atau - kalau baris
+/// perintah tidak terbaca - dari port yang ditulis postmaster.pid dan
+/// pemiliknya sekarang).
+pub fn yatim_boleh_dihentikan(bukti: &BuktiYatim<'_>) -> bool {
+    if bukti.pid_berkas == 0 {
+        return false;
+    }
+    // 1. Berkas itu milik data directory kita.
+    let Some(datadir_berkas) = bukti.datadir_berkas else {
+        return false;
+    };
+    let sama = |kiri: &str, kanan: &Path| {
+        let kiri = kiri.trim();
+        if kiri.is_empty() {
+            return false;
+        }
+        let kanan = kanan.to_string_lossy();
+        if cfg!(windows) {
+            kiri.eq_ignore_ascii_case(&kanan)
+        } else {
+            kiri == kanan
+        }
+    };
+    if !sama(datadir_berkas, bukti.datadir) {
+        return false;
+    }
+    // 2. Programnya biner postgres milik Larasan.
+    let nama_diharapkan = bukti
+        .exe_diharapkan
+        .file_name()
+        .map(|nama| nama.to_string_lossy().to_string())
+        .unwrap_or_default();
+    match bukti.exe_proses {
+        Some(exe) => {
+            if !sama(&exe.to_string_lossy(), bukti.exe_diharapkan) {
+                return false;
+            }
+        }
+        None => {
+            let nama = bukti.nama_proses.unwrap_or_default();
+            if nama.is_empty() || !nama.eq_ignore_ascii_case(&nama_diharapkan) {
+                return false;
+            }
+        }
+    }
+    // 3. Prosesnya memakai data directory kita.
+    match bukti.cmdline {
+        Some(cmdline) => {
+            let datadir = bukti.datadir.to_string_lossy().to_string();
+            cmdline.contains("-D") && cmdline.contains(&datadir)
+        }
+        None => match (bukti.port_berkas, bukti.port_pemilik) {
+            (Some(_), Some(pemilik)) => pemilik == bukti.pid_berkas,
+            _ => false,
+        },
+    }
+}
+
+/// Baris di `pg_hba.conf` yang bukan aturan Larasan dan bukan penanda Larasan.
+///
+/// Berkas ini milik aplikasi, jadi baris seperti itu akan diganti. Jumlahnya
+/// dilaporkan supaya pemilik yang pernah menambahkan aturan sendiri tahu
+/// bahwa aturannya hilang, bukan menemukannya sendiri suatu hari.
+pub fn baris_aturan_asing(isi: &str) -> Vec<String> {
+    let larasan: Vec<String> = isi_pg_hba()
+        .lines()
+        .map(|baris| baris.trim().to_string())
+        .collect();
+    isi.lines()
+        .map(str::trim)
+        .filter(|baris| !baris.is_empty())
+        .filter(|baris| !baris.starts_with('#'))
+        .filter(|baris| !larasan.iter().any(|milik| milik == baris))
+        .map(|baris| baris.to_string())
+        .collect()
+}
+
 /// Apakah `pg_hba.conf` masih memuat aturan trust SEMENTARA milik Larasan.
 ///
 /// Berkas seperti itu hanya boleh ada selama Larasan menyetel kata sandi
@@ -621,6 +745,96 @@ mod tests {
 
     /// Klaster lama (tanpa berkas sandi, pg_hba bawaan trust) harus dianggap
     /// perlu disetel sandinya; klaster yang sudah benar tidak.
+    #[test]
+    fn yatim_hanya_dihentikan_dengan_bukti_lengkap() {
+        let data = Path::new("/data/pgdata");
+        let exe = Path::new("/bin/postgres");
+        let lengkap = BuktiYatim {
+            pid_berkas: 4242,
+            datadir_berkas: Some("/data/pgdata"),
+            datadir: data,
+            exe_proses: Some(exe),
+            nama_proses: None,
+            cmdline: Some("/bin/postgres -D /data/pgdata"),
+            port_berkas: Some(5432),
+            port_pemilik: Some(4242),
+            exe_diharapkan: exe,
+        };
+        assert!(yatim_boleh_dihentikan(&lengkap));
+
+        // Program lain di folder data kita: bukan sisa Larasan.
+        let exe_lain = BuktiYatim {
+            exe_proses: Some(Path::new("/usr/bin/python3")),
+            ..lengkap_ulang(&lengkap)
+        };
+        assert!(!yatim_boleh_dihentikan(&exe_lain));
+
+        // Berkasnya menunjuk folder data lain.
+        let data_lain = BuktiYatim {
+            datadir_berkas: Some("/data/pgdata-lama"),
+            ..lengkap_ulang(&lengkap)
+        };
+        assert!(!yatim_boleh_dihentikan(&data_lain));
+
+        // Tanpa baris perintah DAN port tidak membuktikan apa pun.
+        let tanpa_bukti = BuktiYatim {
+            cmdline: None,
+            port_pemilik: Some(999),
+            ..lengkap_ulang(&lengkap)
+        };
+        assert!(!yatim_boleh_dihentikan(&tanpa_bukti));
+
+        // Tanpa baris perintah, port yang dipegang PID itu sendiri sudah bukti.
+        let lewat_port = BuktiYatim {
+            cmdline: None,
+            ..lengkap_ulang(&lengkap)
+        };
+        assert!(yatim_boleh_dihentikan(&lewat_port));
+
+        // PID 0 atau tanpa keterangan apa pun: jangan sentuh.
+        let nol = BuktiYatim {
+            pid_berkas: 0,
+            ..lengkap_ulang(&lengkap)
+        };
+        assert!(!yatim_boleh_dihentikan(&nol));
+        let kosong = BuktiYatim {
+            datadir_berkas: None,
+            ..lengkap_ulang(&lengkap)
+        };
+        assert!(!yatim_boleh_dihentikan(&kosong));
+    }
+
+    /// Pembantu: menyalin bukti tanpa meminjam medan yang sudah dipinjam.
+    fn lengkap_ulang<'a>(asli: &BuktiYatim<'a>) -> BuktiYatim<'a> {
+        BuktiYatim {
+            pid_berkas: asli.pid_berkas,
+            datadir_berkas: asli.datadir_berkas,
+            datadir: asli.datadir,
+            exe_proses: asli.exe_proses,
+            nama_proses: asli.nama_proses,
+            cmdline: asli.cmdline,
+            port_berkas: asli.port_berkas,
+            port_pemilik: asli.port_pemilik,
+            exe_diharapkan: asli.exe_diharapkan,
+        }
+    }
+
+    #[test]
+    fn aturan_asing_dihitung() {
+        assert!(baris_aturan_asing(&isi_pg_hba()).is_empty());
+        assert!(baris_aturan_asing("").is_empty());
+        assert!(baris_aturan_asing("# komentar\n\n").is_empty());
+        let dengan_aturan = format!(
+            "{}host all all 192.168.1.0/24 scram-sha-256\n",
+            isi_pg_hba()
+        );
+        assert_eq!(
+            baris_aturan_asing(&dengan_aturan),
+            vec!["host all all 192.168.1.0/24 scram-sha-256".to_string()]
+        );
+        assert!(hba_sementara_tertinggal(&isi_pg_hba_sementara()));
+    }
+
     #[test]
     fn penanda_trust_sementara_dikenali() {
         assert!(hba_sementara_tertinggal(&isi_pg_hba_sementara()));
