@@ -339,6 +339,18 @@ pub fn galat_setel_sandi(datadir: &Path, sebab: &str) -> Error {
     ))
 }
 
+/// Selisih waktu mulai yang masih dianggap proses yang sama.
+///
+/// `postmaster.pid` menulis waktunya saat server mulai, dan jam sistem bisa
+/// bergeser sedikit; dua menit jauh lebih longgar daripada selisih nyata antara
+/// proses lama dan proses baru yang memakai PID yang sama.
+pub const BATAS_SELISIH_MULAI: u64 = 120;
+
+/// Waktu mulai server menurut `postmaster.pid` (baris ketiga, detik epoch).
+pub fn waktu_mulai_postmaster(isi: &str) -> Option<u64> {
+    isi.lines().nth(2)?.trim().parse::<u64>().ok()
+}
+
 /// PID dari `postmaster.pid` (baris pertama), kalau berkasnya masuk akal.
 pub fn pid_postmaster(isi: &str) -> Option<u32> {
     isi.lines().next()?.trim().parse::<u32>().ok()
@@ -376,6 +388,10 @@ pub struct BuktiYatim<'a> {
     pub cmdline: Option<&'a str>,
     /// Port dari postmaster.pid.
     pub port_berkas: Option<u16>,
+    /// Waktu mulai proses (detik epoch), kalau bisa dibaca.
+    pub waktu_mulai_proses: Option<u64>,
+    /// Waktu mulai dari postmaster.pid (detik epoch).
+    pub waktu_mulai_berkas: Option<u64>,
     /// PID yang benar-benar memegang port itu sekarang.
     pub port_pemilik: Option<u32>,
     /// Program postgres milik Larasan yang diharapkan.
@@ -431,7 +447,22 @@ pub fn yatim_boleh_dihentikan(bukti: &BuktiYatim<'_>) -> bool {
             }
         }
     }
-    // 3. Prosesnya memakai data directory kita.
+    // 3. Kalau programnya hanya dikenal dari NAMANYA (bukan jalur lengkap),
+    //    nama saja tidak cukup: postmaster.pid yang basi bisa menunjuk PID
+    //    yang sekarang dipakai postgres.exe lain yang kebetulan memegang port
+    //    yang sama. Waktu mulai proses harus cocok dengan waktu di berkas.
+    if bukti.exe_proses.is_none() {
+        match (bukti.waktu_mulai_proses, bukti.waktu_mulai_berkas) {
+            (Some(proses), Some(berkas)) => {
+                let selisih = proses.abs_diff(berkas);
+                if selisih > BATAS_SELISIH_MULAI {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    // 4. Prosesnya memakai data directory kita.
     match bukti.cmdline {
         Some(cmdline) => {
             let datadir = bukti.datadir.to_string_lossy().to_string();
@@ -758,6 +789,8 @@ mod tests {
             cmdline: Some("/bin/postgres -D /data/pgdata"),
             port_berkas: Some(5432),
             port_pemilik: Some(4242),
+            waktu_mulai_proses: None,
+            waktu_mulai_berkas: None,
             exe_diharapkan: exe,
         };
         assert!(yatim_boleh_dihentikan(&lengkap));
@@ -815,6 +848,70 @@ mod tests {
             cmdline: asli.cmdline,
             port_berkas: asli.port_berkas,
             port_pemilik: asli.port_pemilik,
+            waktu_mulai_proses: asli.waktu_mulai_proses,
+            waktu_mulai_berkas: asli.waktu_mulai_berkas,
+            exe_diharapkan: asli.exe_diharapkan,
+        }
+    }
+
+    /// Jalur nama-saja (Windows) hanya boleh menghentikan proses kalau waktu
+    /// mulainya cocok dengan postmaster.pid.
+    #[test]
+    fn nama_saja_perlu_waktu_mulai_yang_cocok() {
+        let data = Path::new("/data/pgdata");
+        // Jalur program lengkap yang namanya sama dengan nama proses.
+        let exe = Path::new("/pg/bin/postgres.exe");
+        let dasar = BuktiYatim {
+            pid_berkas: 77,
+            datadir_berkas: Some("/data/pgdata"),
+            datadir: data,
+            exe_proses: None,
+            nama_proses: Some("postgres.exe"),
+            cmdline: None,
+            port_berkas: Some(5432),
+            port_pemilik: Some(77),
+            waktu_mulai_proses: Some(1_700_000_000),
+            waktu_mulai_berkas: Some(1_700_000_030),
+            exe_diharapkan: exe,
+        };
+        assert!(
+            yatim_boleh_dihentikan(&dasar),
+            "nama cocok, port cocok, waktu mulai cocok -> boleh"
+        );
+
+        // PID yang sama, tetapi prosesnya mulai jauh sesudah berkas ditulis:
+        // postmaster.pid basi, dan prosesnya bukan sisa kita.
+        let basi = BuktiYatim {
+            waktu_mulai_proses: Some(1_700_090_000),
+            ..salin_bukti(&dasar)
+        };
+        assert!(
+            !yatim_boleh_dihentikan(&basi),
+            "waktu mulai tidak cocok -> jangan sentuh"
+        );
+
+        // Tanpa waktu mulai sama sekali, nama saja tidak cukup.
+        let tanpa_waktu = BuktiYatim {
+            waktu_mulai_proses: None,
+            waktu_mulai_berkas: None,
+            ..salin_bukti(&dasar)
+        };
+        assert!(!yatim_boleh_dihentikan(&tanpa_waktu));
+    }
+
+    /// Pembantu: salin bukti untuk variasi uji.
+    fn salin_bukti<'a>(asli: &BuktiYatim<'a>) -> BuktiYatim<'a> {
+        BuktiYatim {
+            pid_berkas: asli.pid_berkas,
+            datadir_berkas: asli.datadir_berkas,
+            datadir: asli.datadir,
+            exe_proses: asli.exe_proses,
+            nama_proses: asli.nama_proses,
+            cmdline: asli.cmdline,
+            port_berkas: asli.port_berkas,
+            port_pemilik: asli.port_pemilik,
+            waktu_mulai_proses: asli.waktu_mulai_proses,
+            waktu_mulai_berkas: asli.waktu_mulai_berkas,
             exe_diharapkan: asli.exe_diharapkan,
         }
     }
