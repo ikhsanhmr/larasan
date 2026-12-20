@@ -1991,6 +1991,7 @@ impl Larasan {
             if crate::postgres::galat_autentikasi(&stderr) {
                 return Err(crate::postgres::galat_sandi_ditolak(
                     &crate::postgres::datadir(&self.layout),
+                    &crate::postgres::superuser_password_path(&self.layout),
                     stderr.trim(),
                 ));
             }
@@ -5578,7 +5579,13 @@ impl Larasan {
     fn backup_now_inner(&mut self, engine: &str, database: &str) -> Result<PathBuf> {
         let command = self.dump_command(engine, database)?;
         let path = backup::run(&command)?;
-        let _ = backup::prune(&self.layout.backups(), self.state.settings.backup_keep);
+        // Rotasi per mesin: backup MariaDB tidak boleh memangkas backup
+        // PostgreSQL, dan sebaliknya.
+        let _ = backup::prune_mesin(
+            &self.layout.backups(),
+            self.state.settings.backup_keep,
+            engine,
+        );
         Ok(path)
     }
 
@@ -13672,7 +13679,7 @@ mod tests {
         std::fs::create_dir_all(&backups).expect("mkdir");
         let dump = backups.join(nama_dump);
         std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
-        crate::backup::record_backup(&dump, "blog").expect("manifest");
+        crate::backup::record_backup(&dump, "blog", crate::backup::ENGINE).expect("manifest");
 
         let vdir = engine.layout().component_version_dir("mariadb", "11.4.2");
         std::fs::create_dir_all(vdir.join("bin")).expect("bin");
@@ -13701,7 +13708,7 @@ mod tests {
         std::fs::create_dir_all(&backups).expect("mkdir");
         let dump = backups.join("mysql-blog-1700000000.sql");
         std::fs::write(&dump, "CREATE TABLE x();\n").expect("tulis");
-        crate::backup::record_backup(&dump, "blog").expect("manifest");
+        crate::backup::record_backup(&dump, "blog", crate::backup::ENGINE).expect("manifest");
 
         let hasil = engine.restore_backup("mysql", "blog", &dump, false);
         assert!(hasil.is_err(), "restore tanpa konfirmasi harus ditolak");

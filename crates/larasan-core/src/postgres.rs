@@ -519,10 +519,17 @@ pub fn galat_autentikasi(keluaran: &str) -> bool {
 ///
 /// Kalimatnya menyebut sebabnya dan apa yang bisa dilakukan, bukan meneruskan
 /// keluaran vendor apa adanya.
-pub fn galat_sandi_ditolak(datadir: &Path, sebab: &str) -> Error {
+pub fn galat_sandi_ditolak(datadir: &Path, sandi_path: &Path, sebab: &str) -> Error {
+    // Kalimat ini TIDAK boleh menjanjikan pemulihan yang tidak dijalankan.
+    // Menyalakan Larasan lagi tidak menyetel sandi baru: `init_postgres`
+    // berhenti lebih awal begitu berkas sandi ada dan pg_hba.conf sudah aturan
+    // Larasan, jadi sandi tersimpan yang ditolak server tetap tersimpan. Repair
+    // hanya memasang ulang berkas program, bukan sandi klaster. Yang benar:
+    // sebut keadaannya, dan katakan bahwa Larasan belum bisa memperbaikinya.
     Error::config(format!(
-        "PostgreSQL in {} is running but it rejects the superuser password Larasan has stored, so the database cannot be used yet: {sebab}. The usual cause is a secrets folder restored from an older backup, or a superuser password changed by hand. Press Repair on PostgreSQL in Components, or start Larasan again so it sets a new password.",
-        datadir.display()
+        "PostgreSQL in {} is running but it rejects the superuser password Larasan has stored, so the database cannot be used yet: {sebab}. The usual cause is a secrets folder restored from an older backup, or a superuser password changed by hand. Larasan cannot reset that password yet: starting Larasan again keeps the stored password, and Repair only reinstalls PostgreSQL's files. To recover, set the cluster's superuser password back to the one in {} by hand, or restore a secrets folder that matches this cluster.",
+        datadir.display(),
+        sandi_path.display()
     ))
 }
 
@@ -955,14 +962,39 @@ mod tests {
         assert!(!galat_autentikasi("could not connect to server"));
         assert!(!galat_autentikasi(""));
 
-        let pesan =
-            galat_sandi_ditolak(Path::new("/data/pgdata"), "password authentication failed")
-                .to_string();
+        let pesan = galat_sandi_ditolak(
+            Path::new("/data/pgdata"),
+            Path::new("/data/secrets/postgres-superuser"),
+            "password authentication failed",
+        )
+        .to_string();
         assert!(
             pesan.contains("rejects the superuser password"),
             "pesan harus menyebut sandi ditolak: {pesan}"
         );
-        assert!(pesan.contains("Repair"), "jalan keluarnya disebut: {pesan}");
+        // Jalan keluar yang disebut harus jalan keluar yang benar-benar ada.
+        // Dulu pesan ini menjanjikan "start Larasan again so it sets a new
+        // password", padahal start berhenti sebelum menyetel apa pun.
+        assert!(
+            !pesan.contains("start Larasan again so it sets a new password"),
+            "pesan tidak boleh menjanjikan setel sandi otomatis: {pesan}"
+        );
+        assert!(
+            pesan.contains("cannot reset that password yet"),
+            "pesan harus jujur bahwa Larasan belum bisa: {pesan}"
+        );
+        assert!(
+            pesan.contains("starting Larasan again keeps the stored password"),
+            "pesan harus menyebut bahwa menyalakan ulang tidak menolong: {pesan}"
+        );
+        assert!(
+            pesan.contains("/data/secrets/postgres-superuser"),
+            "berkas sandi yang harus dicocokkan disebut: {pesan}"
+        );
+        assert!(
+            pesan.contains("Repair"),
+            "Repair disebut apa adanya: {pesan}"
+        );
         assert!(
             pesan.contains("secrets folder"),
             "sebab yang paling mungkin disebut: {pesan}"
