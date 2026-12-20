@@ -59,10 +59,10 @@ pub fn ruang_penuh_teks(teks: &str) -> bool {
 pub fn pesan_ruang_penuh(butuh: Option<u64>) -> String {
     match butuh {
         Some(ukuran) if ukuran > 0 => format!(
-            "Ruang penyimpanan habis. Unduhan ini berukuran sekitar {}; kosongkan ruang di drive tempat Larasan menyimpan datanya, lalu coba lagi.",
+            "Not enough disk space. This download is about {}. Free up space on the drive where Larasan stores its data, then try again.",
             format_ukuran(ukuran)
         ),
-        _ => "Ruang penyimpanan habis. Kosongkan ruang di drive tempat Larasan menyimpan datanya, lalu coba lagi."
+        _ => "Not enough disk space. Free up space on the drive where Larasan stores its data, then try again."
             .to_string(),
     }
 }
@@ -133,11 +133,11 @@ mod tests {
         let pesan = hasil.expect_err("harus gagal");
         assert_eq!(pesan, pesan_ruang_penuh(Some(8 * 1024 * 1024)));
         assert!(
-            pesan.contains("Ruang penyimpanan habis"),
+            pesan.contains("Not enough disk space"),
             "pesan harus menyebut sebabnya: {pesan}"
         );
         assert!(
-            pesan.contains("kosongkan ruang"),
+            pesan.contains("Free up space"),
             "pesan harus menyebut tindakannya: {pesan}"
         );
         assert!(
@@ -196,7 +196,7 @@ mod tests {
             pesan.contains("akses ditolak"),
             "penyebab asli harus tetap ada: {pesan}"
         );
-        assert!(!pesan.contains("Ruang penyimpanan habis"));
+        assert!(!pesan.contains("Not enough disk space"));
         assert_eq!(
             pesan_galat_teks("signature verification failed", None),
             "signature verification failed"
