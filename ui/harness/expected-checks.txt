@@ -159,7 +159,7 @@ judul jendela adalah daerah geser
 tepi jendela memanggil start_resize_dragging
 pertama kali: tiga langkah panduan, bukan daftar kosong
 pertama kali: langkahnya web server, PHP, lalu situs pertama
-Database: tombol Back up now membuat backup database yang dipakai
+Database: tombol Back up MariaDB now membuat backup database yang dipakai
 Database: hasil backup disebut di banner
 bar bawah diganti ringkasan halaman
 menu memuat aksi yang dulu di bar bawah
@@ -331,3 +331,7 @@ composer: versi terpasang disebut dari backend, bukan ditebak UI
 Database: tombol backup PostgreSQL ada dan mati saat database contohnya belum dibuat
 Database: tombol backup PostgreSQL meminta dump engine postgres
 Database: hasil backup PostgreSQL disebut dengan namanya
+Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil
+Database: penjelasan pg_dump tetap ada sesudah backup berhasil
+Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan
+Database: alur pulihkan tidak pernah mengirim mesin postgres

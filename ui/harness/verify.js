@@ -2376,14 +2376,14 @@ const openPath = async (doc, labels) => {
   // Backup dari panel Database: tombol Back up now memakai database yang
   // dilaporkan engine, bukan nama yang diketik ulang.
   await openPath(document, ["Tools", "Database..."]);
-  const backupButton = [...document.querySelectorAll("#panel-body .link-btn")].find((node) => node.textContent === "Back up now");
+  const backupButton = [...document.querySelectorAll("#panel-body .link-btn")].find((node) => node.textContent === "Back up MariaDB now");
   const backupBefore = window.__CALLS__.filter((call) => call.cmd === "backup_now").length;
   if (backupButton) {
     backupButton.click();
     await wait(400);
   }
   const backupCall = window.__CALLS__.filter((call) => call.cmd === "backup_now").pop();
-  ok("Database: tombol Back up now membuat backup database yang dipakai",
+  ok("Database: tombol Back up MariaDB now membuat backup database yang dipakai",
     !!backupButton && backupCall && backupCall.args.engine === "mysql" && backupCall.args.database === "larasan" &&
       window.__CALLS__.filter((call) => call.cmd === "backup_now").length === backupBefore + 1,
     JSON.stringify(backupCall && backupCall.args));
@@ -2423,6 +2423,55 @@ const openPath = async (doc, labels) => {
     ok("Database: hasil backup PostgreSQL disebut dengan namanya",
       pgDoc.getElementById("banner").textContent.includes("PostgreSQL backup written"),
       pgDoc.getElementById("banner").textContent.slice(0, 70));
+
+    // Nama mesin tidak boleh tercetak mentah, dan penjelasan pg_dump harus
+    // tetap ada sesudah backup berhasil.
+    // Kalimat "backup dari mesin lain" menyebut nama mesin lewat engineLabel:
+    // sebelum diperbaiki ia tercetak "postgres" huruf kecil, sesudahnya
+    // "PostgreSQL".
+    const sebutMesin = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
+      .map((node) => node.textContent)
+      .find((text) => text.includes("cannot restore it yet")) ?? "";
+    ok("Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil",
+      sebutMesin.includes("(PostgreSQL)") && !sebutMesin.includes("(postgres)"),
+      sebutMesin.slice(0, 110));
+    const pgStatus = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
+      .map((node) => node.textContent)
+      .find((text) => text.includes("PostgreSQL backup written")) ?? "";
+    ok("Database: penjelasan pg_dump tetap ada sesudah backup berhasil",
+      pgStatus.includes("pg_dump") && pgStatus.includes("PostgreSQL backup written"),
+      pgStatus.slice(0, 110));
+
+    // Daftar pulihkan tidak boleh menawarkan dump PostgreSQL: pemulihannya
+    // belum didukung, dan menawarkannya berarti menawarkan sesuatu yang gagal
+    // sesudah diklik.
+    const opsiPulih = [...pgDoc.querySelectorAll("#panel-body select option")].map((node) => node.textContent);
+    const statusPulih = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
+      .map((node) => node.textContent)
+      .find((text) => text.includes("cannot restore it yet")) ?? "";
+    const sebelumRestore = pgFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "restore_database").length;
+    const tombolRestore = [...pgDoc.querySelectorAll("#panel-body .link-btn")]
+      .find((node) => node.textContent === "Restore...");
+    if (tombolRestore && !tombolRestore.disabled) {
+      tombolRestore.click();
+      await wait(250);
+      const batal = pgDoc.querySelector("#dialog-cancel");
+      if (batal) {
+        batal.click();
+        await wait(150);
+      }
+    }
+    const panggilanRestore = pgFrame.contentWindow.__CALLS__
+      .filter((call) => call.cmd === "restore_database")
+      .slice(sebelumRestore);
+    ok("Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan",
+      opsiPulih.every((teks) => !teks.includes("postgres")) &&
+        opsiPulih.every((teks) => teks.includes("MariaDB")) &&
+        statusPulih.length > 0,
+      opsiPulih.join(" | ") + " || " + statusPulih.slice(0, 90));
+    ok("Database: alur pulihkan tidak pernah mengirim mesin postgres",
+      panggilanRestore.every((call) => call.args.engine !== "postgres"),
+      JSON.stringify(panggilanRestore.map((call) => call.args)));
     pgFrame.remove();
   }
 
@@ -3615,7 +3664,7 @@ const openPath = async (doc, labels) => {
   await openPath(mtDoc, ["Tools", "Database..."]);
   await wait(450);
   const mtMati = [...mtDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
-    .find((node) => node.textContent === "Back up now");
+    .find((node) => node.textContent === "Back up MariaDB now");
   const mtHidup = [...mtDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
     .find((node) => node.textContent === "Open phpMyAdmin");
   const gayaMati = mtMati ? getComputedStyle(mtMati) : null;
@@ -3996,7 +4045,7 @@ const openPath = async (doc, labels) => {
     .map((node) => node.textContent).find((text) => text.includes("Backs up") || text.includes("Backup written")) ?? "";
   const bkSebelum = bkStatus();
   const bkTombol = [...bkDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
-    .find((node) => node.textContent === "Back up now");
+    .find((node) => node.textContent === "Back up MariaDB now");
   if (bkTombol) {
     bkTombol.click();
     await wait(700);
@@ -4036,7 +4085,7 @@ const openPath = async (doc, labels) => {
   const belumStatus = [...blDoc.querySelectorAll("#panel-body .panel-note")]
     .map((node) => node.textContent).join(" | ");
   const belumTombol = [...blDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
-    .find((node) => node.textContent === "Back up now");
+    .find((node) => node.textContent === "Back up MariaDB now");
   const belumPre = blDoc.querySelector("#panel-body pre")?.textContent ?? "";
   ok("Database: database bawaan belum dibuat tidak menawarkan backup",
     belumStatus.includes("The default database has not been created yet") &&
@@ -4057,7 +4106,7 @@ const openPath = async (doc, labels) => {
   await openPath(gbDoc, ["Tools", "Database..."]);
   await wait(450);
   const gbTombol = [...gbDoc.querySelectorAll("#panel-body .setup-row .link-btn")]
-    .find((node) => node.textContent === "Back up now");
+    .find((node) => node.textContent === "Back up MariaDB now");
   if (gbTombol) {
     gbTombol.click();
     await wait(600);
@@ -4290,7 +4339,7 @@ const openPath = async (doc, labels) => {
     await wait(600);
   }
   const dbBackupButton = [...backupDoc.querySelectorAll("#panel-body button")].find(
-    (node) => node.textContent === "Back up now",
+    (node) => node.textContent === "Back up MariaDB now",
   );
   if (dbBackupButton) {
     dbBackupButton.click();
