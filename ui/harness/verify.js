@@ -2007,6 +2007,38 @@ const openPath = async (doc, labels) => {
     "scroll " + lebarDe.scrollWidth + "/" + lebarDe.clientWidth + ", sakelar " + sakelar.length);
   lebarFrame.remove();
 
+  // Jendela minimum 860x560: kolom tindakan baris ngrok ("Install ngrok...
+  // Set token... no token") harus utuh, bisa diklik, dan tidak bertumpuk dengan
+  // kolom sakelar. Baris itu yang paling lebar, jadi ia yang menentukan.
+  {
+    const sempitFrame = document.createElement("iframe");
+    sempitFrame.width = 860 + 4;
+    sempitFrame.height = 560 + 4;
+    sempitFrame.src = location.pathname + "?web=nginx";
+    document.body.appendChild(sempitFrame);
+    await new Promise((resolve) => { sempitFrame.onload = resolve; });
+    await wait(1100);
+    const sempitDoc = sempitFrame.contentWindow.document;
+    const sempitWin = sempitFrame.contentWindow;
+    const barisNgrok = [...sempitDoc.querySelectorAll("#service-list .svc")]
+      .find((row) => row.textContent.includes("ngrok"));
+    const aksi = barisNgrok ? barisNgrok.querySelector(".svc-actions") : null;
+    const penanda = barisNgrok ? barisNgrok.querySelector(".toggle-none, .toggle") : null;
+    const kotakAksi = aksi ? aksi.getBoundingClientRect() : null;
+    const kotakPenanda = penanda ? penanda.getBoundingClientRect() : null;
+    const tombolAksi = aksi ? [...aksi.querySelectorAll("button")] : [];
+    const tombolUtuh = tombolAksi.length >= 2 && tombolAksi.every((node) => {
+      const kotak = node.getBoundingClientRect();
+      return kotak.width > 0 && kotak.right <= sempitWin.innerWidth && kotak.height > 0;
+    });
+    ok("tata letak 860: tindakan baris ngrok utuh dan tidak bertumpuk dengan kolom sakelar",
+      !!kotakAksi && !!kotakPenanda && tombolUtuh && kotakAksi.right <= kotakPenanda.left,
+      (kotakAksi ? "aksi " + Math.round(kotakAksi.left) + "-" + Math.round(kotakAksi.right) : "tidak ada aksi") +
+        ", penanda mulai " + (kotakPenanda ? Math.round(kotakPenanda.left) : "?") +
+        ", tombol " + tombolAksi.length + ", utuh " + tombolUtuh);
+    sempitFrame.remove();
+  }
+
   // Lebar menengah: dua kolom hanya boleh dipakai kalau kedua kolom benar-benar
   // muat. Dulu media query mulai 1200 px, padahal baris situs minimal 578 px
   // dan kolom kanan 700 px, jadi di 1200-1365 px kolom situs melimpah ke kanan

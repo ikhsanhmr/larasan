@@ -87,6 +87,21 @@
     elevated: false,
     hosts_path: "C:\\Windows\\System32\\drivers\\etc\\hosts",
     notes: [],
+    // Medan Snapshot yang sebelumnya tidak pernah dikirim mock, padahal backend
+    // mengirimnya: tanpa ini, keadaan hosts hanya-baca, peringatan OneDrive,
+    // peringatan lokasi, dan migrasi folder data yang gagal tidak pernah bisa
+    // dirender.
+    www_path: "C:\\laragon\\www",
+    hosts_hanya_baca: PARAMS.get("hostsreadonly") === "1",
+    peringatan_onedrive: PARAMS.get("onedrive") === "1"
+      ? "Your projects are stored in C:\\Users\\Muhammad Ikhsan\\Documents\\laragon, inside OneDrive. Everything there is uploaded to the cloud, including .env files with database passwords. Larasan does not move anything by itself: keep Documents, or choose another folder for projects."
+      : null,
+    peringatan_lokasi: null,
+    migrasi_gagal: PARAMS.get("migrasigagal") === "1"
+      ? "Access is denied. (os error 5) while moving C:\\Users\\Muhammad Ikhsan\\Documents\\laragon\\data to D:\\Larasan\\data: the destination folder is open in another program"
+      : null,
+    folder_data_lama: PARAMS.get("migrasigagal") === "1" ? "C:\\Users\\Muhammad Ikhsan\\Documents\\laragon\\data" : null,
+    folder_data_baru: PARAMS.get("migrasigagal") === "1" ? "D:\\Larasan\\data" : null,
     settings: {
       tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
       php_fastcgi_port: 9000, web_server: PARAMS.get("web") === "nginx" ? "nginx" : "apache",
@@ -165,7 +180,15 @@
     sites: [
       {
         name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app",
-        paused: false, tls: false, php: true,
+        paused: false, tls: PARAMS.get("tlsmasalah") === "1", php: true,
+        // Medan SiteView yang juga tidak pernah dikirim mock.
+        php_version: "8.3.14",
+        tls_masalah: PARAMS.get("tlsmasalah") === "1"
+          ? "The certificate for laravel-app.test is missing, so HTTPS does not work for this site. Turn HTTPS off, or press Enable HTTPS again."
+          : null,
+        document_root: PARAMS.get("docroot") === "1" ? "public" : null,
+        document_root_path: PARAMS.get("docroot") === "1" ? "C:\\laragon\\www\\laravel-app\\public" : null,
+        butuh_htaccess: PARAMS.get("docroot") === "1",
         port: PARAMS.get("portaktif") === "unknown"
           ? { ports: [], berkas: ["C:\\larasan\\etc\\vhosts\\apache-laravel-app.conf"], galat: "apache-laravel-app.conf could not be read: the file does not exist" }
           : PARAMS.get("portaktif") === "beda"

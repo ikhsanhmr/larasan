@@ -133,6 +133,7 @@ Repair mengirim checksum null dan versi yang terisi
 kolom versi di panel Components terisi versi aktif
 kolom checksum terisi checksum bawaan untuk versi terpasang
 tata letak lebar: tidak ada gulir mendatar dan semua sakelar service terlihat
+tata letak 860: tindakan baris ngrok utuh dan tidak bertumpuk dengan kolom sakelar
 lebar 1200 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1280 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1366 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
