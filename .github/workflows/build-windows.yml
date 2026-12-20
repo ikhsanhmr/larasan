@@ -446,7 +446,9 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: Larasan ${{ needs.build.outputs.version }}
-          generate_release_notes: true
+          # Badan rilis diisi sendiri dalam bahasa pemakai sesudah rilis terbit.
+          # generate_release_notes menghasilkan "What's Changed" berisi nomor PR
+          # dan judul commit, yang tidak boleh muncul di catatan rilis.
           fail_on_unmatched_files: true
           draft: true
           files: |
