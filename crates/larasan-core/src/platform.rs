@@ -481,8 +481,6 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// Menghentikan proses beserta anak-anaknya. Di Windows memakai
-/// `taskkill /T /F` supaya Apache/MySQL tidak meninggalkan proses yatim.
 /// Kode galat Linux "text file busy": exec ditolak karena berkasnya masih
 /// dibuka untuk menulis oleh proses lain.
 const ETXTBSY: i32 = 26;
@@ -519,6 +517,8 @@ pub fn jalankan_dengan_ulang_etxtbsy(
     ulangi_jika_etxtbsy(|| perintah.output())
 }
 
+/// Menghentikan proses beserta anak-anaknya. Di Windows memakai
+/// `taskkill /T /F` supaya Apache/MySQL tidak meninggalkan proses yatim.
 pub fn kill_tree(pid: u32) -> Result<()> {
     let pid_text = pid.to_string();
     #[cfg(windows)]
