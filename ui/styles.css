@@ -555,7 +555,10 @@ html, body {
 .toggle-none {
   flex: none; width: 34px; text-align: center; color: var(--muted); cursor: default;
 }
-.svc-install { flex: none; white-space: nowrap; }
+/* Satu kolom tindakan per baris: lebarnya tetap supaya sejajar dari baris ke
+   baris, dan isinya tidak pernah patah dua baris. */
+.svc-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
+.svc-action { flex: none; }
 
 /* Satu kelas yang sama: kontrol mati tidak boleh menampilkan kursor tangan.
    Aturan ini menyapu tombol yang tidak punya aturan disabled sendiri. */

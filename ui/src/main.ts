@@ -838,19 +838,32 @@ function renderServices(services: ServiceStatus[]): void {
       row.appendChild(open);
     }
 
-    // Jalan pintas ke log: jendela yang sama dengan menu Tools > Log, sudah
-    // terisi service ini dan 200 baris terakhir.
-    const log = document.createElement("button");
-    log.className = "link-btn svc-log";
+    // Satu kolom tindakan untuk semua baris, urut dari yang paling masuk akal
+    // dilakukan: memasang dulu kalau belum terpasang, lalu membaca log, lalu
+    // menyimpan token. Dulu ketiganya tersebar di tiga kolom berbeda, dan mata
+    // pengguna tidak tahu mana yang harus dibaca lebih dulu.
+    const actions = document.createElement("span");
+    actions.className = "svc-actions";
     if (!terpasang) {
-      // Tidak ada log untuk program yang tidak ada; yang dibutuhkan jalan
-      // memasangnya, bukan tautan ke berkas yang belum pernah dibuat.
-      log.classList.add("hidden");
+      const pasang = document.createElement("button");
+      pasang.className = "link-btn svc-action";
+      pasang.textContent = `Install ${service.display}...`;
+      pasang.title = `Open Components to install ${service.display}`;
+      pasang.addEventListener("click", () => openComponents());
+      actions.appendChild(pasang);
     }
-    log.textContent = "View log";
-    log.title = `Read the last 200 lines of the ${service.display} log`;
-    log.addEventListener("click", () => openLog(service.id));
-    row.appendChild(log);
+    // Jalan pintas ke log: jendela yang sama dengan menu Tools > Log, sudah
+    // terisi service ini dan 200 baris terakhir. Tidak ada log untuk program
+    // yang tidak ada, jadi tautannya tidak ditawarkan.
+    if (terpasang) {
+      const log = document.createElement("button");
+      log.className = "link-btn svc-action svc-log";
+      log.textContent = "View log";
+      log.title = `Read the last 200 lines of the ${service.display} log`;
+      log.addEventListener("click", () => openLog(service.id));
+      actions.appendChild(log);
+    }
+    row.appendChild(actions);
 
     // ngrok punya dua hal yang tidak dimiliki layanan lain: token rahasia
     // dan URL publik yang hanya ada selama tunnel menyala. Jalan masuknya
@@ -899,8 +912,8 @@ function renderServices(services: ServiceStatus[]): void {
           await refresh();
         })();
       });
-      row.appendChild(token);
-      row.appendChild(tokenState);
+      actions.appendChild(token);
+      actions.appendChild(tokenState);
       // Keadaan token dibaca dari backend, bukan dari teks yang pernah
       // diketik: setelah aplikasi dibuka ulang pun penandanya tetap benar.
       void call<boolean>("ngrok_has_token")
@@ -955,12 +968,6 @@ function renderServices(services: ServiceStatus[]): void {
       diam.setAttribute("aria-hidden", "true");
       diam.textContent = "\u2013";
       row.appendChild(diam);
-      const pasang = document.createElement("button");
-      pasang.className = "link-btn svc-install";
-      pasang.textContent = `Install ${service.display}...`;
-      pasang.title = `Open Components to install ${service.display}`;
-      pasang.addEventListener("click", () => openComponents());
-      row.appendChild(pasang);
       list.appendChild(row);
       return;
     }
