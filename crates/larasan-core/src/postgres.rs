@@ -291,6 +291,30 @@ pub fn galat_siapkan(datadir: &Path, sebab: impl std::fmt::Display) -> Error {
     ))
 }
 
+/// Membuang kata sandi yang baru dibuat tetapi tidak sempat dipakai server.
+///
+/// Kalau penyetelan gagal di tengah, sandi di berkas tidak dikenal server.
+/// Menyimpannya berarti aplikasi memegang sandi yang salah dan pengguna
+/// terkunci dari database-nya sendiri. Sandi lama (kalau ada) tidak disentuh.
+pub fn bersihkan_sandi_gagal(sandi_path: &Path, sandi_baru: bool) {
+    if sandi_baru {
+        let _ = std::fs::remove_file(sandi_path);
+    }
+}
+
+/// Galat penyetelan kata sandi superuser pada klaster yang sudah ada.
+///
+/// Kalimatnya menyebut apa yang terjadi, apa yang sudah dikembalikan, dan apa
+/// yang bisa dilakukan pemilik. Klaster TIDAK ditinggalkan dengan sandi yang
+/// tidak diketahui siapa pun: sandi yang baru dibuat dibuang lagi oleh
+/// pemanggil, dan `pg_hba.conf` sudah ditutup kembali.
+pub fn galat_setel_sandi(datadir: &Path, sebab: &str) -> Error {
+    Error::config(format!(
+        "PostgreSQL in {} is still installed but its superuser password could not be set: {sebab}. Larasan closed the temporary access again, so the database is not left open, and it will try once more on the next Start all. If it keeps failing, open Components, press Repair on PostgreSQL, and start it again.",
+        datadir.display()
+    ))
+}
+
 /// Apakah klaster yang sudah ada masih perlu diberi kata sandi.
 ///
 /// Dua keadaan yang harus diperbaiki: belum ada berkas kata sandi superuser
@@ -583,6 +607,21 @@ mod tests {
         // akhir: kalau prosesnya terputus di tengah, ia ditutup pada start
         // berikutnya.
         assert!(perlu_setel_sandi(true, &isi_pg_hba_sementara()));
+    }
+
+    /// Jalur gagal penyetelan sandi: sandi baru dibuang, sandi lama dibiarkan.
+    #[test]
+    fn sandi_baru_dibuang_saat_penyetelan_gagal() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("sandi.txt");
+        std::fs::write(&path, "baru").expect("berkas");
+        bersihkan_sandi_gagal(&path, true);
+        assert!(!path.exists(), "sandi yang tidak terpakai harus dibuang");
+
+        std::fs::write(&path, "lama").expect("berkas");
+        bersihkan_sandi_gagal(&path, false);
+        assert!(path.exists(), "sandi lama tidak boleh disentuh");
+        assert_eq!(std::fs::read_to_string(&path).expect("isi"), "lama");
     }
 
     #[test]

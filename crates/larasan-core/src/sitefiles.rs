@@ -164,8 +164,20 @@ fn pindahkan_catatan_lama(layout: &Layout, nama: &str, root: &Path) -> Option<St
     if let Some(induk) = baru.parent() {
         let _ = std::fs::create_dir_all(induk);
     }
-    if crate::paths::write_atomic(&baru, isi.as_bytes()).is_ok() {
+    // Salin dulu, baca ulang untuk memastikan isinya benar-benar sampai, baru
+    // hapus berkas lama. Kalau salah satu langkah gagal, berkas lama TIDAK
+    // dihapus dan catatannya tetap terbaca dari sana: kehilangan tulisan
+    // pengguna jauh lebih buruk daripada kebocoran yang sedang diperbaiki.
+    let tersalin = crate::paths::write_atomic(&baru, isi.as_bytes()).is_ok()
+        && std::fs::read_to_string(&baru)
+            .map(|kembali| kembali == isi)
+            .unwrap_or(false);
+    if tersalin {
         let _ = std::fs::remove_file(&lama);
+    } else {
+        // Salinan yang tidak utuh tidak boleh tertinggal: ia akan dibaca
+        // sebagai catatan yang benar pada pembukaan berikutnya.
+        let _ = std::fs::remove_file(&baru);
     }
     Some(isi)
 }
@@ -352,6 +364,31 @@ mod tests {
         assert_eq!(
             baca_catatan(&layout, "blog", &root).expect("baca"),
             "isi lama\n"
+        );
+    }
+
+    /// Kalau salinan gagal, berkas lama tetap ada dan catatannya tetap
+    /// terbaca - pengguna tidak kehilangan tulisannya karena perbaikan
+    /// keamanan.
+    #[test]
+    fn migrasi_catatan_yang_gagal_tidak_menghapus_berkas_lama() {
+        let (dir, www) = www_uji();
+        let layout = layout_uji(dir.path());
+        let root = root_situs(&www, "blog").expect("root");
+        std::fs::write(root.join(NAMA_CATATAN_LAMA), "isi lama\n").expect("berkas lama");
+        // Folder data dibuat tidak bisa ditulisi dengan menaruh berkas di
+        // tempat folder catatan seharusnya berada.
+        let catatan_dir = layout.data().join("site-notes");
+        std::fs::write(&catatan_dir, b"bukan folder").expect("penghalang");
+
+        assert_eq!(
+            baca_catatan(&layout, "blog", &root).expect("baca"),
+            "isi lama\n",
+            "catatan lama tetap terbaca walau migrasi gagal"
+        );
+        assert!(
+            root.join(NAMA_CATATAN_LAMA).is_file(),
+            "berkas lama tidak boleh dihapus kalau salinan gagal"
         );
     }
 

@@ -2107,13 +2107,13 @@ impl Larasan {
         self.manager.start(crate::postgres::ID)?;
 
         // 2. Sandi: pakai yang sudah tersimpan, atau buat baru.
-        let sandi = match crate::secret::read(&sandi_path) {
-            Some(sandi) => sandi,
+        let (sandi, sandi_baru) = match crate::secret::read(&sandi_path) {
+            Some(sandi) => (sandi, false),
             None => {
                 let baru = crate::secret::generate_password()?;
                 crate::secret::write(&sandi_path, &baru)?;
                 crate::secret::restrict_acl(&sandi_path)?;
-                baru
+                (baru, true)
             }
         };
         let sql = format!("ALTER ROLE postgres WITH PASSWORD '{sandi}';");
@@ -2126,13 +2126,14 @@ impl Larasan {
         })?;
         if !output.status.success() {
             let pesan = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            // Jalan sementara tetap ditutup sebelum galat dilaporkan: kalau
+            // Jalur sementara tetap ditutup sebelum galat dilaporkan: kalau
             // tidak, trust tertinggal justru saat perbaikannya gagal.
             let _ = crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes());
-            return Err(crate::postgres::galat_siapkan(
-                &data,
-                format!("the superuser password could not be set: {pesan}"),
-            ));
+            // Sandi yang baru dibuat dan tidak sempat dipakai HARUS dibuang:
+            // menyimpannya berarti aplikasi memegang sandi yang tidak dikenal
+            // server, dan pengguna terkunci dari database-nya sendiri.
+            crate::postgres::bersihkan_sandi_gagal(&sandi_path, sandi_baru);
+            return Err(crate::postgres::galat_setel_sandi(&data, &pesan));
         }
 
         // 3. Tutup lagi: hanya scram-sha-256, lalu mulai ulang supaya aturannya
