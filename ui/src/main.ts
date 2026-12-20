@@ -5200,10 +5200,21 @@ function openSites(): void {
 // ---------------------------------------------------------------- database
 
 function engineLabel(engine: string): string {
+  // Nama mesin yang dikenal selalu punya bentuk tertulis. Yang tidak dikenal
+  // tidak pernah dikembalikan mentah: "postgres" huruf kecil di daftar
+  // pemulihan terbaca seperti kesalahan, dan mesin baru dari backend tidak
+  // boleh muncul sebagai potongan kode di layar pengguna.
   if (engine === "mysql") {
     return "MariaDB";
   }
-  return engine;
+  if (engine === "postgres") {
+    return "PostgreSQL";
+  }
+  const bersih = engine.trim();
+  if (bersih === "") {
+    return "Unknown engine";
+  }
+  return `Unknown engine (${bersih})`;
 }
 
 // Waktu dibuat dari manifest backup (detik Unix). Nilai yang tidak masuk akal
@@ -5383,9 +5394,15 @@ function openDatabase(): void {
         ? `Backs up ${access.database} to data/backups as a .sql file. ${rotasi}`
         : "The default database has not been created yet. Start MariaDB once, then come back to make a backup."
       : "Larasan has not created its database yet, so there is nothing to back up.";
+    // Judul kecil per mesin: dua blok backup berdampingan tanpa pemisah
+    // terbaca sebagai satu blok, dan pembaca tidak tahu kalimat mana milik
+    // mesin yang mana.
+    const mariadbHeading = document.createElement("h4");
+    mariadbHeading.className = "backup-engine";
+    mariadbHeading.textContent = engineLabel("mysql");
     const backupRow = document.createElement("div");
     backupRow.className = "setup-row";
-    const backupButton = actionButton("Back up now", () => {
+    const backupButton = actionButton("Back up MariaDB now", () => {
       if (!access || !access.ready) {
         return;
       }
@@ -5451,17 +5468,24 @@ function openDatabase(): void {
     backupActions.className = "setup-actions";
     backupActions.append(backupButton, phpmyadmin);
     backupRow.appendChild(backupActions);
-    body.append(backupHeading, backupStatus, backupRow);
+    body.append(backupHeading, mariadbHeading, backupStatus, backupRow);
 
     // PostgreSQL punya dump sendiri (pg_dump dari komponen yang terpasang).
     // Tanpa baris ini panel Database menampilkan PostgreSQL seolah tidak bisa
     // di-backup, padahal tahap 3 menjanjikannya.
     if (pgAccess) {
-      const pgBackupStatus = document.createElement("p");
-      pgBackupStatus.className = "panel-note";
-      pgBackupStatus.textContent = pgAccess.ready
+      const pgHeading = document.createElement("h4");
+      pgHeading.className = "backup-engine";
+      pgHeading.textContent = engineLabel("postgres");
+      // Kalimat penjelas ini TIDAK diganti oleh pesan berhasil: pengguna yang
+      // baru selesai membuat backup tetap harus bisa membaca apa yang barusan
+      // terjadi dan apa yang Larasan lakukan dengan berkasnya.
+      const pgDasar = pgAccess.ready
         ? `Backs up ${pgAccess.database} with pg_dump to data/backups as a .sql file. ${rotasi}`
         : "The PostgreSQL sample database has not been created yet, so there is nothing to back up. Create it above, then come back.";
+      const pgBackupStatus = document.createElement("p");
+      pgBackupStatus.className = "panel-note";
+      pgBackupStatus.textContent = pgDasar;
       const pgBackupRow = document.createElement("div");
       pgBackupRow.className = "setup-row";
       const pgBackupButton = actionButton("Back up PostgreSQL now", () => {
@@ -5487,7 +5511,8 @@ function openDatabase(): void {
             }
             const kabar = `PostgreSQL backup written: ${berkas}${ukuran}`;
             banner(kabar, "success", path);
-            pgBackupStatus.textContent = `${kabar}. ${rotasi}`;
+            // Pesan berhasil DITAMBAHKAN ke penjelasan, bukan menggantikannya.
+            pgBackupStatus.textContent = `${kabar}. ${pgDasar}`;
             await load();
           } catch {
             // call() sudah menampilkan galat backend apa adanya; kalau pg_dump
@@ -5505,7 +5530,7 @@ function openDatabase(): void {
         pgBackupButton.title = `Write a .sql dump of ${pgAccess.database} with pg_dump to data/backups`;
       }
       pgBackupRow.appendChild(pgBackupButton);
-      body.append(pgBackupStatus, pgBackupRow);
+      body.append(pgHeading, pgBackupStatus, pgBackupRow);
     }
 
     const heading = document.createElement("h3");
@@ -5624,16 +5649,29 @@ function openDatabase(): void {
       }
     };
 
+    // Pemulihan hanya didukung untuk MariaDB: mesinnya diperiksa backend dan
+    // dump PostgreSQL tidak bisa dipulihkan lewat jalur ini. Menawarkannya di
+    // daftar berarti menawarkan sesuatu yang gagal sesudah diklik, jadi entri
+    // mesin lain dikeluarkan dan sebabnya dikatakan di layar.
+    const bisaDipulihkan = (entry: BackupEntry): boolean => entry.engine === "mysql";
     const render = (entries: BackupEntry[]): void => {
       list.innerHTML = "";
-      if (entries.length === 0) {
+      const entriBisa = entries.filter(bisaDipulihkan);
+      const entriLain = entries.filter((entry) => !bisaDipulihkan(entry));
+      const catatanMesinLain = entriLain.length === 0
+        ? ""
+        : ` ${entriLain.length} backup from another database engine (${[...new Set(entriLain.map((entry) => engineLabel(entry.engine)))].join(", ")}) ${entriLain.length === 1 ? "is" : "are"} kept in data/backups but not offered here: Larasan can back up PostgreSQL but cannot restore it yet.`;
+      if (entriBisa.length === 0) {
         status.textContent =
-          "There are no backups in data/backups yet. Make one from MySQL > Backup database, then restore it here.";
+          (entries.length === 0
+            ? "There are no backups in data/backups yet. Make one from MariaDB > Back up MariaDB now, then restore it here."
+            : "There is nothing here that Larasan can restore yet.") + catatanMesinLain;
         return;
       }
       status.textContent =
-        "Restoring a backup overwrites the database it belongs to. Larasan saves the current contents to a new backup first.";
-      const sorted = [...entries].sort((left, right) => right.created_at - left.created_at);
+        "Restoring a backup overwrites the database it belongs to. Larasan saves the current contents to a new backup first." +
+        catatanMesinLain;
+      const sorted = [...entriBisa].sort((left, right) => right.created_at - left.created_at);
       const row = document.createElement("div");
       row.className = "setup-row";
       const select = document.createElement("select");
@@ -5660,6 +5698,12 @@ function openDatabase(): void {
       const restore = actionButton("Restore...", () => {
         void (async () => {
           const entry = current();
+          // Penjaga kedua: daftar sudah menyaring, tetapi jalur ini tidak boleh
+          // pernah mengirim mesin yang tidak didukung, apa pun yang terjadi di
+          // layar.
+          if (entry.engine !== "mysql") {
+            return;
+          }
           if (!(typeof entry.byte_size === "number" && entry.byte_size > 0)) {
             return;
           }
