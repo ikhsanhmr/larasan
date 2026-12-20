@@ -483,6 +483,42 @@ pub fn pid_alive(pid: u32) -> bool {
 
 /// Menghentikan proses beserta anak-anaknya. Di Windows memakai
 /// `taskkill /T /F` supaya Apache/MySQL tidak meninggalkan proses yatim.
+/// Kode galat Linux "text file busy": exec ditolak karena berkasnya masih
+/// dibuka untuk menulis oleh proses lain.
+const ETXTBSY: i32 = 26;
+
+/// Menjalankan satu percobaan, dan mengulanginya SEKALI kalau gagal karena
+/// ETXTBSY.
+///
+/// Balapan ini nyata: berkas yang baru ditulis (skrip uji, biner yang baru
+/// diekstrak) bisa masih dipegang proses lain saat `exec` dijalankan, dan
+/// hasilnya ETXTBSY - bukan kesalahan berkasnya. Percobaan kedua sesudah jeda
+/// pendek biasanya berhasil. Kegagalan lain tidak diulang: mengulang galat
+/// yang bukan balapan hanya menyembunyikan sebabnya.
+pub fn ulangi_jika_etxtbsy<T, F>(mut percobaan: F) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    let mut sisa_ulang = 1;
+    loop {
+        match percobaan() {
+            Ok(nilai) => return Ok(nilai),
+            Err(err) if err.raw_os_error() == Some(ETXTBSY) && sisa_ulang > 0 => {
+                sisa_ulang -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// `Command::output()` dengan pengulangan ETXTBSY di atas.
+pub fn jalankan_dengan_ulang_etxtbsy(
+    perintah: &mut std::process::Command,
+) -> std::io::Result<std::process::Output> {
+    ulangi_jika_etxtbsy(|| perintah.output())
+}
+
 pub fn kill_tree(pid: u32) -> Result<()> {
     let pid_text = pid.to_string();
     #[cfg(windows)]
@@ -955,5 +991,102 @@ mod tests {
         std::fs::create_dir_all(&sub).expect("mkdir");
         let checked = validate_terminal_dir(&sub).expect("folder sah");
         assert!(checked.is_dir());
+    }
+
+    /// Balapan ETXTBSY diulang sekali, dan hanya ETXTBSY yang diulang. Uji ini
+    /// merah kalau pengulangannya hilang.
+    #[test]
+    fn etxtbsy_diulang_sekali_lalu_menyerah() {
+        use std::cell::Cell;
+        use std::io::{Error, ErrorKind};
+
+        // Percobaan pertama ETXTBSY, kedua berhasil.
+        let percobaan = Cell::new(0);
+        let hasil = ulangi_jika_etxtbsy(|| {
+            percobaan.set(percobaan.get() + 1);
+            if percobaan.get() == 1 {
+                Err(Error::from_raw_os_error(ETXTBSY))
+            } else {
+                Ok("berhasil")
+            }
+        });
+        assert_eq!(hasil.expect("percobaan kedua harus berhasil"), "berhasil");
+        assert_eq!(percobaan.get(), 2, "ETXTBSY harus diulang sekali");
+
+        // ETXTBSY yang menetap dilaporkan, bukan diulang tanpa henti.
+        let percobaan = Cell::new(0);
+        let hasil = ulangi_jika_etxtbsy(|| -> std::io::Result<()> {
+            percobaan.set(percobaan.get() + 1);
+            Err(Error::from_raw_os_error(ETXTBSY))
+        });
+        assert_eq!(
+            hasil
+                .expect_err("ETXTBSY yang menetap harus jadi galat")
+                .raw_os_error(),
+            Some(ETXTBSY)
+        );
+        assert_eq!(percobaan.get(), 2, "hanya satu pengulangan");
+
+        // Galat lain tidak diulang: mengulangnya menyembunyikan sebabnya.
+        let percobaan = Cell::new(0);
+        let hasil = ulangi_jika_etxtbsy(|| -> std::io::Result<()> {
+            percobaan.set(percobaan.get() + 1);
+            Err(Error::from(ErrorKind::PermissionDenied))
+        });
+        assert!(hasil.is_err());
+        assert_eq!(percobaan.get(), 1, "galat lain tidak boleh diulang");
+    }
+
+    /// ETXTBSY sungguhan dari proses sungguhan: berkas yang masih dibuka untuk
+    /// menulis tidak bisa dieksekusi. Ini membuktikan kode galat yang diulang
+    /// memang kode yang dikeluarkan sistem, bukan angka karangan.
+    #[cfg(unix)]
+    #[test]
+    fn etxtbsy_sungguhan_dari_berkas_yang_masih_dibuka() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let skrip = dir.path().join("skrip.sh");
+        std::fs::write(&skrip, "#!/bin/sh\nexit 0\n").expect("tulis");
+        std::fs::set_permissions(&skrip, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        // Berkas dibuka untuk menulis dan TETAP terbuka: exec-nya ETXTBSY.
+        // append, bukan write: write akan menimpa awal berkas dan merusak
+        // baris #! sehingga galatnya ENOEXEC, bukan ETXTBSY.
+        let mut terbuka = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&skrip)
+            .expect("buka untuk menulis");
+        terbuka.write_all(b"# masih dipegang\n").expect("tulis");
+
+        let percobaan = std::cell::Cell::new(0);
+        let hasil = ulangi_jika_etxtbsy(|| {
+            percobaan.set(percobaan.get() + 1);
+            std::process::Command::new(&skrip).output()
+        });
+        let galat = match hasil {
+            Ok(_) => {
+                // Sebagian sistem berkas (mis. overlayfs di sandbox) tidak
+                // menolak exec berkas yang masih dibuka. Keadaan itu tidak
+                // membuktikan apa pun, jadi dikatakan, bukan dipaksa lulus.
+                println!(
+                    "DILEWATI: sistem berkas ini tidak menghasilkan ETXTBSY untuk berkas yang masih dibuka; pengulangan ETXTBSY tetap diuji oleh etxtbsy_diulang_sekali_lalu_menyerah"
+                );
+                return;
+            }
+            Err(galat) => galat,
+        };
+        assert_eq!(
+            galat.raw_os_error(),
+            Some(ETXTBSY),
+            "kode galatnya harus ETXTBSY: {galat}"
+        );
+        assert_eq!(percobaan.get(), 2, "harus dicoba dua kali");
+        drop(terbuka);
+
+        // Sesudah berkasnya ditutup, percobaan yang sama berhasil.
+        let keluaran = jalankan_dengan_ulang_etxtbsy(&mut std::process::Command::new(&skrip))
+            .expect("sesudah ditutup harus berhasil");
+        assert!(keluaran.status.success());
     }
 }
