@@ -47,6 +47,9 @@ pub struct BackupCommand {
     /// penjelasan, tetapi tidak dibuang: ia ditulis ke sini supaya bisa
     /// dibuka dari folder logs.
     pub log_path: PathBuf,
+    /// Mesin yang membuat dump ini. Ikut ke manifest, jadi catatan
+    /// backup menyebut mesin yang benar-benar menjalankannya.
+    pub engine: String,
 }
 
 /// Kata sandi root MariaDB untuk `mysqldump` dan restore.
@@ -173,6 +176,7 @@ pub fn mysql_dump(
         env: mysql_env(layout),
         dest,
         database: database.to_string(),
+        engine: ENGINE.to_string(),
         log_path: layout.logs().join("backup.log"),
     }
 }
@@ -214,6 +218,7 @@ pub fn postgres_dump(
         env: crate::postgres::psql_env(layout),
         dest,
         database: database.to_string(),
+        engine: ENGINE_POSTGRES.to_string(),
         log_path: layout.logs().join("backup.log"),
     }
 }
@@ -231,18 +236,25 @@ fn pesan_gagal_dump(
     status: &std::process::ExitStatus,
     mentah: &str,
 ) -> String {
+    // Alat yang disebut harus alat yang benar-benar gagal: pesan yang menyebut
+    // mysqldump untuk kegagalan pg_dump mengirim pembaca ke tempat yang salah.
+    let alat = if command.engine == ENGINE_POSTGRES {
+        "pg_dump"
+    } else {
+        "mysqldump"
+    };
     let baris = format!(
-        "dump of database {} failed ({status}): {mentah}",
+        "dump of database {} with {alat} failed ({status}): {mentah}",
         command.database
     );
     match tulis_log_backup(&command.log_path, &baris) {
         Ok(()) => format!(
-            "Backup of database {} failed: mysqldump could not read the database ({status}). The exact message from mysqldump was saved to {}.",
+            "Backup of database {} failed: {alat} could not read the database ({status}). The exact message from {alat} was saved to {}.",
             command.database,
             command.log_path.display()
         ),
         Err(_) => format!(
-            "Backup of database {} failed: mysqldump could not read the database ({status}). The message could not be saved to {}, so it is shown here: {mentah}",
+            "Backup of database {} failed: {alat} could not read the database ({status}). The message could not be saved to {}, so it is shown here: {mentah}",
             command.database,
             command.log_path.display()
         ),
@@ -301,7 +313,7 @@ pub fn run(command: &BackupCommand) -> Result<PathBuf> {
             &mentah,
         )));
     }
-    if let Err(err) = verify_dump(&partial) {
+    if let Err(err) = verify_dump_mesin(&partial, &command.engine) {
         let _ = std::fs::remove_file(&partial);
         return Err(err);
     }
@@ -309,7 +321,7 @@ pub fn run(command: &BackupCommand) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&partial);
         return Err(Error::io(&command.dest, err));
     }
-    record_backup(&command.dest, &command.database)?;
+    record_backup(&command.dest, &command.database, &command.engine)?;
     Ok(command.dest.clone())
 }
 
@@ -324,7 +336,32 @@ fn remove_if_exists(path: &Path) -> Result<()> {
 /// Memeriksa bahwa berkas hasil dump benar-benar dump MariaDB yang utuh:
 /// ukuran, awal berkas, dan akhir berkas. Dump yang berhenti di tengah
 /// pernyataan ditolak.
+/// Verifikasi dump untuk satu mesin.
+///
+/// Penanda selesai berbeda: mysqldump menutup dengan "Dump completed" atau
+/// titik koma, pg_dump menutup dengan komentar "-- PostgreSQL database dump
+/// complete". Titik koma saja TIDAK cukup untuk PostgreSQL: berkas yang
+/// terpotong tepat sesudah satu pernyataan juga berakhir dengan titik koma.
+pub fn verify_dump_mesin(path: &Path, engine: &str) -> Result<()> {
+    verify_dump_umum(path)?;
+    if engine == ENGINE_POSTGRES {
+        let ekor = read_tail(path, 8192)?;
+        let teks = String::from_utf8_lossy(&ekor);
+        if !teks.contains("PostgreSQL database dump complete") {
+            return Err(Error::process(format!(
+                "backup file {} has no pg_dump completion marker, so it is treated as a failure",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn verify_dump(path: &Path) -> Result<()> {
+    verify_dump_umum(path)
+}
+
+fn verify_dump_umum(path: &Path) -> Result<()> {
     let meta = std::fs::metadata(path).map_err(|e| Error::io(path, e))?;
     if !meta.is_file() {
         return Err(Error::process(format!(
@@ -464,7 +501,7 @@ fn save_manifest(dir: &Path, manifest: &BackupManifest) -> Result<()> {
     crate::paths::write_atomic(&manifest_path(dir), text.as_bytes())
 }
 
-pub fn record_backup(dest: &Path, database: &str) -> Result<()> {
+pub fn record_backup(dest: &Path, database: &str, engine: &str) -> Result<()> {
     let dir = dest
         .parent()
         .ok_or_else(|| Error::config("backup file has no parent folder"))?;
@@ -478,7 +515,7 @@ pub fn record_backup(dest: &Path, database: &str) -> Result<()> {
     manifest.entries.retain(|entry| entry.file != file);
     manifest.entries.push(BackupEntry {
         file,
-        engine: ENGINE.to_string(),
+        engine: engine.to_string(),
         database: database.to_string(),
         created_at: now_parts().0,
     });
@@ -489,8 +526,8 @@ pub fn record_backup(dest: &Path, database: &str) -> Result<()> {
 /// `mysql-<database>-<angka>[-<angka>[-<angka>]].sql`.
 ///
 /// Nama dari versi yang masih memakai PostgreSQL (`postgres-...sql`) sengaja
-/// tidak dikenali: berkas itu sekarang milik pengguna, jadi rotasi backup
-/// tidak boleh menghapusnya.
+/// tidak dikenali di sini: fungsi ini khusus berkas MariaDB. Rotasi memakai
+/// [`is_app_backup_name_mesin`], yang mengenali awalan mesin mana pun.
 pub fn is_app_backup_name(name: &str) -> bool {
     let Some(rest) = name.strip_suffix(".sql") else {
         return false;
@@ -513,9 +550,28 @@ pub fn is_app_backup_name(name: &str) -> bool {
     numeric_tail >= 1 && segments.len() > numeric_tail
 }
 
+/// Varian per mesin dari [`is_app_backup_name`]: awalan nama mesin ikut
+/// diperiksa, jadi backup PostgreSQL dikenali sebagai milik kita tanpa
+/// membuat [`is_app_backup_name`] (khusus MariaDB) berubah arti.
+pub fn is_app_backup_name_mesin(name: &str, engine: &str) -> bool {
+    match name.strip_prefix(engine) {
+        Some(rest) => is_app_backup_name(&format!("mysql{rest}")),
+        None => false,
+    }
+}
+
 /// Menyisakan `keep` backup terbaru, sisanya dihapus. Hanya berkas buatan
 /// Larasan yang dipertimbangkan, dan backup terbaru tidak pernah dihapus.
 pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>> {
+    prune_mesin(dir, keep, ENGINE)
+}
+
+/// Rotasi per mesin: hitungan `keep` berlaku untuk satu mesin saja.
+///
+/// Dulu satu hitungan dipakai bersama, jadi aktivitas MariaDB bisa memangkas
+/// habis backup PostgreSQL (dan sebaliknya) walau pengguna mengira tiap mesin
+/// menyimpan jumlah yang sama.
+pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -545,8 +601,19 @@ pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>> {
             }
             continue;
         }
-        let milik_kita =
-            is_app_backup_name(&name) || manifest.entries.iter().any(|entry| entry.file == name);
+        let milik_mesin_ini = name.starts_with(&format!("{engine}-"))
+            || manifest
+                .entries
+                .iter()
+                .any(|entry| entry.file == name && entry.engine == engine);
+        if !milik_mesin_ini {
+            continue;
+        }
+        let milik_kita = is_app_backup_name_mesin(&name, engine)
+            || manifest
+                .entries
+                .iter()
+                .any(|entry| entry.file == name && entry.engine == engine);
         if !milik_kita {
             continue;
         }
@@ -689,6 +756,14 @@ pub fn plan_restore(
         return Err(Error::config(format!(
             "{name} is a {} backup, not {ENGINE}",
             entry.engine
+        )));
+    }
+    // Lapis kedua: nama berkas Larasan selalu dimulai nama mesinnya. Manifest
+    // yang salah mencatat (mis. dari versi sebelum perbaikan) tidak boleh
+    // membuat pg_dump dijalankan klien mysql.
+    if name.starts_with(&format!("{ENGINE_POSTGRES}-")) {
+        return Err(Error::config(format!(
+            "{name} is a PostgreSQL backup; Larasan can back PostgreSQL up but cannot restore it yet"
         )));
     }
     if entry.database != database {
@@ -926,6 +1001,7 @@ mod tests {
             dest: dir.path().join("hasil.sql"),
             database: "uji".to_string(),
             log_path: dir.path().join("backup.log"),
+            engine: ENGINE.to_string(),
         };
         let result = run(&command);
         assert!(matches!(result, Err(Error::Process(_))));
@@ -947,6 +1023,7 @@ mod tests {
             dest: dest.clone(),
             database: "uji".to_string(),
             log_path: dir.path().join("backup.log"),
+            engine: ENGINE.to_string(),
         };
         let path = run(&command).expect("jalan");
         assert!(path.exists());
@@ -965,6 +1042,7 @@ mod tests {
             dest: dest.clone(),
             database: "uji".to_string(),
             log_path: dir.path().join("backup.log"),
+            engine: ENGINE.to_string(),
         };
         let result = run(&command);
         assert!(matches!(result, Err(Error::Process(_))));
@@ -987,6 +1065,7 @@ mod tests {
             dest,
             database: "blog".to_string(),
             log_path: log.clone(),
+            engine: ENGINE.to_string(),
         };
         let err = run(&command).expect_err("dump gagal");
         let pesan = err.to_string();
@@ -1221,11 +1300,15 @@ mod tests {
         assert!(terbaru.exists(), "backup terbaru tidak boleh ikut terhapus");
     }
     fn siapkan_backup(dir: &Path, nama: &str, database: &str) -> PathBuf {
+        siapkan_backup_mesin(dir, nama, database, ENGINE)
+    }
+
+    fn siapkan_backup_mesin(dir: &Path, nama: &str, database: &str, engine: &str) -> PathBuf {
         let backups = Layout::new(dir).backups();
         std::fs::create_dir_all(&backups).expect("mkdir");
         let path = backups.join(nama);
         std::fs::write(&path, b"CREATE TABLE x();\n").expect("tulis");
-        record_backup(&path, database).expect("manifest");
+        record_backup(&path, database, engine).expect("manifest");
         path
     }
 
@@ -1614,5 +1697,193 @@ mod tests {
 
         // Jam mesin mundur: tidak dijalankan berulang, dan tidak panik.
         assert!(!perlu_otomatis(1_000, Some(10_000), 6));
+    }
+
+    // ==== Perbaikan audit putaran tiga (N1, N2, N4, N5, N6) ====
+
+    /// N1: catatan backup menyebut mesin yang benar-benar menjalankan dump.
+    ///
+    /// Mesinnya diambil dari `BackupCommand`, jadi pemanggil tidak bisa lupa
+    /// mengirimnya: perintah dump-lah yang membawanya.
+    #[cfg(unix)]
+    #[test]
+    fn record_backup_menyebut_mesin_dari_perintahnya() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        for (mesin, isi, harapan) in [
+            (
+                ENGINE_POSTGRES,
+                "printf '%s\\n' '-- PostgreSQL database dump complete'".to_string(),
+                ENGINE_POSTGRES,
+            ),
+            (
+                ENGINE,
+                "printf '%s\\n' 'CREATE TABLE x();'".to_string(),
+                ENGINE,
+            ),
+        ] {
+            let dest = layout
+                .backups()
+                .join(format!("{mesin}-toko-1700000000.sql"));
+            let partial = partial_path(&dest);
+            let command = BackupCommand {
+                env: Vec::new(),
+                program: PathBuf::from("/bin/sh"),
+                args: vec!["-c".to_string(), format!("{isi} > {}", partial.display())],
+                dest: dest.clone(),
+                database: "toko".to_string(),
+                engine: mesin.to_string(),
+                log_path: layout.logs().join("backup.log"),
+            };
+            let hasil = run(&command).expect("dump");
+            let nama = hasil
+                .file_name()
+                .expect("nama")
+                .to_string_lossy()
+                .to_string();
+            let manifest = load_manifest(&layout.backups());
+            let entry = manifest
+                .entries
+                .iter()
+                .find(|entry| entry.file == nama)
+                .unwrap_or_else(|| panic!("catatan untuk {nama} harus ada"));
+            assert_eq!(
+                entry.engine, harapan,
+                "catatan {nama} harus menyebut mesin {harapan}, bukan {}",
+                entry.engine
+            );
+        }
+    }
+
+    /// N2: daftar pulihkan menolak dump PostgreSQL, bukan hanya tidak
+    /// menampilkannya.
+    #[test]
+    fn daftar_pulihkan_menolak_dump_postgres() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+
+        // (a) manifest mencatat mesin postgres: ditolak karena mesinnya.
+        let dump = siapkan_backup_mesin(
+            dir.path(),
+            "postgres-toko-1700000000.sql",
+            "toko",
+            ENGINE_POSTGRES,
+        );
+        let pesan = plan_restore(&layout, ENGINE, "toko", &dump, true)
+            .expect_err("dump PostgreSQL harus ditolak");
+        assert!(
+            pesan.to_string().contains(ENGINE_POSTGRES),
+            "penolakan harus menyebut mesinnya: {pesan}"
+        );
+
+        // (b) manifest salah mencatat mysql (keadaan yang dulu ditulis
+        // `record_backup` untuk semua dump): tetap ditolak dari namanya.
+        let dump2 =
+            siapkan_backup_mesin(dir.path(), "postgres-toko-1700000001.sql", "toko", ENGINE);
+        let pesan2 = plan_restore(&layout, ENGINE, "toko", &dump2, true)
+            .expect_err("manifest yang salah mencatat tidak boleh meloloskan dump PostgreSQL");
+        assert!(
+            pesan2.to_string().contains("PostgreSQL"),
+            "penolakan lapis kedua harus jelas: {pesan2}"
+        );
+    }
+
+    /// N5: kegagalan pg_dump menyebut pg_dump, bukan mysqldump.
+    #[cfg(unix)]
+    #[test]
+    fn dump_postgres_gagal_menyebut_pg_dump() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("logs").join("backup.log");
+        let command = BackupCommand {
+            env: Vec::new(),
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".to_string(),
+                "printf 'pg_dump: error: connection to server failed\\n' >&2; exit 1".to_string(),
+            ],
+            dest: dir.path().join("toko.sql"),
+            database: "toko".to_string(),
+            engine: ENGINE_POSTGRES.to_string(),
+            log_path: log.clone(),
+        };
+        let err = run(&command).expect_err("dump gagal");
+        let pesan = err.to_string();
+        assert!(pesan.contains("pg_dump"), "harus menyebut pg_dump: {pesan}");
+        assert!(
+            !pesan.contains("mysqldump"),
+            "tidak boleh menyebut mysqldump untuk kegagalan pg_dump: {pesan}"
+        );
+        let isi_log = std::fs::read_to_string(&log).expect("log");
+        assert!(
+            !isi_log.contains("mysqldump"),
+            "log juga tidak boleh menyebut mysqldump: {isi_log}"
+        );
+    }
+
+    /// N6: titik koma saja bukan bukti dump PostgreSQL selesai.
+    #[test]
+    fn dump_postgres_tanpa_penanda_selesai_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let potong = dir.path().join("potong.sql");
+        // Berkas yang berhenti tepat sesudah satu pernyataan juga berakhir
+        // dengan titik koma. Dulu itu diterima sebagai dump utuh.
+        std::fs::write(&potong, "CREATE TABLE t (id int);\n").expect("tulis");
+        assert!(
+            verify_dump_mesin(&potong, ENGINE_POSTGRES).is_err(),
+            "tanpa penanda pg_dump, dump harus dianggap gagal"
+        );
+        assert!(
+            verify_dump(&potong).is_ok(),
+            "aturan MariaDB tidak berubah: titik koma tetap sah untuk mysqldump"
+        );
+        assert!(verify_dump_mesin(&potong, ENGINE).is_ok());
+
+        let utuh = dir.path().join("utuh.sql");
+        std::fs::write(&utuh, "--\n-- PostgreSQL database dump complete\n--\n").expect("tulis");
+        assert!(
+            verify_dump_mesin(&utuh, ENGINE_POSTGRES).is_ok(),
+            "dump pg_dump yang selesai harus diterima"
+        );
+    }
+
+    /// N4: rotasi dihitung per mesin, bukan satu hitungan bersama.
+    #[test]
+    fn rotasi_backup_dihitung_per_mesin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for detik in 0..3u64 {
+            berkas_backup(
+                dir.path(),
+                &format!("mysql-toko-17000000{detik:02}.sql"),
+                detik,
+            );
+            berkas_backup(
+                dir.path(),
+                &format!("postgres-toko-17000000{detik:02}.sql"),
+                detik,
+            );
+        }
+
+        let dihapus = prune_mesin(dir.path(), 1, ENGINE).expect("prune");
+        assert_eq!(dihapus.len(), 2, "hanya backup MariaDB yang dipangkas");
+        for detik in 0..3u64 {
+            assert!(
+                dir.path()
+                    .join(format!("postgres-toko-17000000{detik:02}.sql"))
+                    .exists(),
+                "backup PostgreSQL tidak boleh ikut terhapus oleh rotasi MariaDB"
+            );
+        }
+        assert!(dir.path().join("mysql-toko-1700000002.sql").exists());
+
+        let dihapus_pg = prune_mesin(dir.path(), 1, ENGINE_POSTGRES).expect("prune");
+        assert_eq!(
+            dihapus_pg.len(),
+            2,
+            "rotasi PostgreSQL menghitung miliknya sendiri"
+        );
+        assert!(dir.path().join("postgres-toko-1700000002.sql").exists());
+        assert!(dir.path().join("mysql-toko-1700000002.sql").exists());
     }
 }
