@@ -403,6 +403,56 @@ impl PenjalanDump for DumpSungguhan {
     }
 }
 
+/// Jalur program dan baris perintah sebuah proses, kalau bisa dibaca.
+///
+/// Yang tidak terbaca dikembalikan `None`: bukti yang tidak ada tidak boleh
+/// diganti tebakan.
+fn info_proses(pid: u32) -> (Option<std::path::PathBuf>, Option<String>) {
+    #[cfg(unix)]
+    {
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "));
+        (exe, cmdline)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        (None, None)
+    }
+}
+
+/// Nama program sebuah proses, kalau hanya nama yang bisa dibaca.
+fn nama_proses(pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let keluaran = std::process::Command::new("tasklist.exe")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()?;
+        let teks = String::from_utf8_lossy(&keluaran.stdout).to_string();
+        let nama = teks
+            .lines()
+            .next()?
+            .split(',')
+            .next()?
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        if nama.is_empty() {
+            None
+        } else {
+            Some(nama)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Penjaga jendela trust PostgreSQL.
 ///
 /// Selama hidupnya `pg_hba.conf` berisi aturan sementara (trust) dan server
@@ -2072,6 +2122,88 @@ impl Larasan {
         notes
     }
 
+    /// Catatan startup untuk PostgreSQL: sisa jendela trust, aturan pemilik
+    /// yang akan diganti, dan server yatim yang memakai data folder ini.
+    fn catatan_postgres_start(&self) -> Vec<String> {
+        let mut catatan = Vec::new();
+        let data = crate::postgres::datadir(&self.layout);
+        if !crate::postgres::sudah_disiapkan(&data) {
+            return catatan;
+        }
+        let hba = crate::postgres::hba_path(&data);
+        let isi = std::fs::read_to_string(&hba).unwrap_or_default();
+        if crate::postgres::hba_sementara_tertinggal(&isi) {
+            if self.pulihkan_pg_hba_sementara_tertinggal().is_ok() {
+                catatan.push(
+                    "PostgreSQL was left with Larasan's temporary access rules by an interrupted password setup; the rules were closed again before starting"
+                        .to_string(),
+                );
+            }
+        } else {
+            // Berkas ini milik aplikasi, jadi baris asing diganti. Pemilik yang
+            // pernah menambahkan aturannya sendiri harus tahu, bukan menemukan
+            // sendiri suatu hari.
+            let asing = crate::postgres::baris_aturan_asing(&isi);
+            if !asing.is_empty() {
+                catatan.push(format!(
+                    "{} line(s) in pg_hba.conf were not Larasan's rules and were replaced: {}",
+                    asing.len(),
+                    asing.join(" | ")
+                ));
+            }
+        }
+        if let Some(note) = self.sapu_server_postgres_yatim(&data) {
+            catatan.push(note);
+        }
+        catatan
+    }
+
+    /// Menyapu sisa server PostgreSQL yang ditinggal proses Larasan yang mati.
+    ///
+    /// Server seperti itu sudah membaca aturan trust saat menyala, jadi
+    /// memulihkan berkasnya saja tidak menutup sambungannya. Yang dihentikan
+    /// hanya proses yang buktinya lengkap; yang tidak terbukti dibiarkan dan
+    /// dilaporkan.
+    fn sapu_server_postgres_yatim(&self, data: &std::path::Path) -> Option<String> {
+        let isi = std::fs::read_to_string(data.join("postmaster.pid")).ok()?;
+        let pid = crate::postgres::pid_postmaster(&isi)?;
+        let (exe, cmdline) = info_proses(pid);
+        let exe_diharapkan = self
+            .active_dir(crate::postgres::ID)?
+            .join("bin")
+            .join(crate::platform::exe_name("postgres"));
+        let port = crate::postgres::port_postmaster(&isi);
+        let nama = if exe.is_none() {
+            nama_proses(pid)
+        } else {
+            None
+        };
+        let bukti = crate::postgres::BuktiYatim {
+            pid_berkas: pid,
+            datadir_berkas: crate::postgres::datadir_postmaster(&isi),
+            datadir: data,
+            exe_proses: exe.as_deref(),
+            nama_proses: nama.as_deref(),
+            cmdline: cmdline.as_deref(),
+            port_berkas: port,
+            port_pemilik: port.and_then(crate::ports::port_owner),
+            exe_diharapkan: &exe_diharapkan,
+        };
+        if !crate::postgres::yatim_boleh_dihentikan(&bukti) {
+            return Some(format!(
+                "a process (PID {pid}) is using PostgreSQL's data folder but is not provably a leftover Larasan server, so it was left alone; check it yourself before starting PostgreSQL"
+            ));
+        }
+        match crate::platform::kill_tree(pid) {
+            Ok(()) => Some(format!(
+                "a leftover PostgreSQL server from an interrupted run (PID {pid}) was stopped before starting"
+            )),
+            Err(err) => Some(format!(
+                "a leftover PostgreSQL server (PID {pid}) could not be stopped: {err}"
+            )),
+        }
+    }
+
     /// Mengembalikan `pg_hba.conf` kalau ia masih memuat aturan trust
     /// sementara milik Larasan.
     ///
@@ -2428,6 +2560,7 @@ impl Larasan {
         // layanan menyala. Dulu pemindahan hanya terjadi saat panel satu situs
         // dibuka, jadi situs yang tidak pernah dibuka terus menyimpan berkas
         // catatan di folder yang disajikan web server.
+        notes.extend(self.catatan_postgres_start());
         let dipindah = self.pindahkan_catatan_lama_semua_situs();
         if dipindah > 0 {
             notes.push(format!(
@@ -8311,6 +8444,95 @@ mod tests {
             pesan.contains("could not be restored to Larasan's rules"),
             "kegagalan memulihkan pg_hba harus disebut, bukan ditelan: {pesan}"
         );
+    }
+
+    /// Aturan pemilik di pg_hba.conf diganti, dan penggantiannya disebut di
+    /// catatan startup. Uji ini merah kalau catatannya dihapus.
+    #[test]
+    fn catatan_start_menyebut_aturan_pg_hba_yang_diganti() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        std::fs::write(
+            crate::postgres::hba_path(&data),
+            format!(
+                "{}host all all 192.168.1.0/24 scram-sha-256\n",
+                crate::postgres::isi_pg_hba()
+            ),
+        )
+        .expect("hba");
+
+        let catatan = engine.catatan_postgres_start();
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("1 line(s) in pg_hba.conf")),
+            "catatan harus menyebut jumlah baris yang diganti: {catatan:?}"
+        );
+        assert!(
+            catatan.iter().any(|baris| baris.contains("192.168.1.0/24")),
+            "baris yang diganti harus ikut disebut: {catatan:?}"
+        );
+    }
+
+    /// Berkas yang sudah berisi aturan Larasan tidak menghasilkan catatan.
+    #[test]
+    fn catatan_start_tidak_menyebut_apa_pun_saat_aturan_sudah_benar() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        std::fs::write(
+            crate::postgres::hba_path(&data),
+            crate::postgres::isi_pg_hba(),
+        )
+        .expect("hba");
+
+        assert!(
+            engine.catatan_postgres_start().is_empty(),
+            "tidak ada yang perlu dilaporkan"
+        );
+    }
+
+    /// Proses yang memakai data folder kita tetapi tidak terbukti sisa Larasan
+    /// TIDAK boleh dibunuh, dan keadaannya harus dilaporkan.
+    #[cfg(unix)]
+    #[test]
+    fn server_yatim_yang_tidak_terbukti_dibiarkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        // Program lain (sleep), bukan biner postgres Larasan.
+        let mut anak = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("proses uji");
+        std::fs::write(
+            data.join("postmaster.pid"),
+            format!(
+                "{}\n{}\n0\n5432\n/tmp\n127.0.0.1\n0\nready\n",
+                anak.id(),
+                data.display()
+            ),
+        )
+        .expect("postmaster.pid");
+
+        let catatan = engine.catatan_postgres_start();
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("not provably a leftover Larasan server")),
+            "keadaannya harus dilaporkan: {catatan:?}"
+        );
+        let masih_hidup = anak
+            .try_wait()
+            .map(|status| status.is_none())
+            .unwrap_or(false);
+        assert!(
+            masih_hidup,
+            "proses yang tidak terbukti tidak boleh dibunuh"
+        );
+        let _ = anak.kill();
+        let _ = anak.wait();
     }
 
     /// Jendela crash: pg_hba yang masih memuat penanda trust sementara milik
