@@ -403,6 +403,115 @@ impl PenjalanDump for DumpSungguhan {
     }
 }
 
+/// Penjaga jendela trust PostgreSQL.
+///
+/// Selama hidupnya `pg_hba.conf` berisi aturan sementara (trust) dan server
+/// mungkin menyala dengan aturan itu sudah terbaca di memori. Saat ditutup -
+/// jalur normal, galat, atau panic - penjaga mengembalikan aturan Larasan dan
+/// menghentikan server yang dinyalakan jalur ini. Pembersihannya satu tempat,
+/// bukan urutan panggilan yang harus diingat di setiap cabang.
+struct JendelaTrust<'a> {
+    hba: std::path::PathBuf,
+    manager: &'a mut crate::process::ServiceManager,
+    /// Jalur ini yang menyalakan server dan belum menyerahkan urusannya ke
+    /// langkah terakhir.
+    dinyalakan: bool,
+    /// Langkah terakhir sudah mengurus server sendiri.
+    selesai: bool,
+    /// Berkas sandi yang baru dibuat dan belum dipakai server.
+    sandi_baru: Option<std::path::PathBuf>,
+    /// Server sudah memakai sandi itu, jadi berkasnya harus disimpan.
+    sandi_terpakai: bool,
+    sudah_ditutup: bool,
+}
+
+/// Apa yang dilakukan penjaga saat ditutup, untuk dilaporkan pemanggil.
+#[derive(Default)]
+struct BersihTrust {
+    server_dihentikan: bool,
+    galat_pulih: Option<String>,
+}
+
+impl<'a> JendelaTrust<'a> {
+    fn buka(manager: &'a mut crate::process::ServiceManager, hba: &std::path::Path) -> Self {
+        Self {
+            hba: hba.to_path_buf(),
+            manager,
+            dinyalakan: false,
+            selesai: false,
+            sandi_baru: None,
+            sandi_terpakai: false,
+            sudah_ditutup: false,
+        }
+    }
+
+    fn nyalakan(&mut self, id: &str) -> std::result::Result<(), String> {
+        self.manager
+            .start(id)
+            .map(|_| {
+                self.dinyalakan = true;
+            })
+            .map_err(|err| err.to_string())
+    }
+
+    fn hentikan(&mut self, id: &str) {
+        let _ = self.manager.stop(id);
+        self.dinyalakan = false;
+    }
+
+    fn catat_sandi_baru(&mut self, path: &std::path::Path) {
+        self.sandi_baru = Some(path.to_path_buf());
+    }
+
+    fn sandi_dipakai(&mut self) {
+        self.sandi_terpakai = true;
+    }
+
+    fn selesai(&mut self) {
+        self.selesai = true;
+        self.dinyalakan = false;
+    }
+
+    /// Membersihkan sekali, dan mengembalikan apa yang terjadi supaya galatnya
+    /// bisa menyebut keadaan yang sebenarnya.
+    fn tutup(&mut self) -> BersihTrust {
+        if self.sudah_ditutup {
+            return BersihTrust::default();
+        }
+        self.sudah_ditutup = true;
+        let mut bersih = BersihTrust::default();
+        // pg_hba dipulihkan apa pun yang terjadi. Kegagalannya TIDAK ditelan:
+        // trust yang tertinggal di disk adalah kebocoran, jadi pemanggil harus
+        // bisa menyebutnya.
+        if let Err(err) =
+            crate::paths::write_atomic(&self.hba, crate::postgres::isi_pg_hba().as_bytes())
+        {
+            bersih.galat_pulih = Some(format!(
+                "pg_hba.conf could not be restored to Larasan's rules ({err}), so the temporary rules may still be in that file"
+            ));
+        }
+        // Sandi baru yang tidak sempat dipakai server dibuang: menyimpannya
+        // berarti aplikasi memegang sandi yang tidak dikenal server.
+        if !self.sandi_terpakai {
+            if let Some(path) = self.sandi_baru.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        if !self.selesai && self.dinyalakan {
+            let _ = self.manager.stop(crate::postgres::ID);
+            bersih.server_dihentikan = true;
+        }
+        bersih
+    }
+}
+
+impl Drop for JendelaTrust<'_> {
+    fn drop(&mut self) {
+        // Jaring terakhir: panic di tengah jendela trust tetap membersihkan.
+        let _ = self.tutup();
+    }
+}
+
 impl Larasan {
     pub fn open(layout: Layout) -> Result<Self> {
         // U-1: pemasangan lama menyimpan proyek dan data di dalam folder
@@ -1963,6 +2072,30 @@ impl Larasan {
         notes
     }
 
+    /// Mengembalikan `pg_hba.conf` kalau ia masih memuat aturan trust
+    /// sementara milik Larasan.
+    ///
+    /// Penjaga jendela trust sudah mengembalikannya di jalur normal, tetapi
+    /// proses yang mati di tengah jendela (listrik, crash, task manager)
+    /// meninggalkan berkasnya di disk. Server yang sempat menyala dengan
+    /// aturan itu tetap menerima sambungan tanpa sandi sampai ia berhenti,
+    /// dan itu tidak bisa diperbaiki dengan menulis berkas saja - karena itu
+    /// keadaan ini juga dilaporkan ke log lewat catatan Start all.
+    fn pulihkan_pg_hba_sementara_tertinggal(&self) -> Result<()> {
+        let data = crate::postgres::datadir(&self.layout);
+        if !crate::postgres::sudah_disiapkan(&data) {
+            return Ok(());
+        }
+        let hba = crate::postgres::hba_path(&data);
+        let isi = std::fs::read_to_string(&hba).unwrap_or_default();
+        if !crate::postgres::hba_sementara_tertinggal(&isi) {
+            return Ok(());
+        }
+        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes())
+            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
+        Ok(())
+    }
+
     /// Memindahkan catatan lama dari folder setiap situs ke folder data.
     ///
     /// Dipanggil Start all, jadi berlaku untuk situs yang panelnya belum
@@ -1981,7 +2114,14 @@ impl Larasan {
     pub fn ensure_database_initialised(&mut self, id: &str) -> Result<()> {
         match id {
             "mysql" => self.init_mariadb(),
-            "postgres" => self.init_postgres(),
+            "postgres" => {
+                // Jendela crash: kalau Larasan mati di antara penulisan aturan
+                // trust sementara dan pemulihannya, berkas itu tertinggal di
+                // disk. Dipulihkan lebih dulu, sebelum apa pun menyentuh
+                // klaster.
+                self.pulihkan_pg_hba_sementara_tertinggal()?;
+                self.init_postgres()
+            }
             _ => Ok(()),
         }
     }
@@ -2111,69 +2251,81 @@ impl Larasan {
             .map(|status| status.running)
             .unwrap_or(false);
 
-        // 1. Jalan sementara, hanya untuk loopback. Server membaca pg_hba saat
-        //    menyala, jadi ia dimatikan dulu kalau sedang menyala.
-        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba_sementara().as_bytes())
-            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
-        if tadinya_menyala {
-            let _ = self.manager.stop(crate::postgres::ID);
-        }
-        // Butir 1: kalau server gagal dinyalakan, `?` dulu keluar dengan
-        // pg_hba.conf masih berisi aturan trust di disk. Aturan Larasan
-        // dikembalikan lebih dulu, baru galatnya dilaporkan.
-        if let Err(err) = self.manager.start(crate::postgres::ID) {
-            let _ = self.manager.stop(crate::postgres::ID);
-            let _ = crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes());
-            return Err(err);
-        }
-
-        // 2. Sandi: pakai yang sudah tersimpan, atau buat baru.
-        let (sandi, sandi_baru) = match crate::secret::read(&sandi_path) {
-            Some(sandi) => (sandi, false),
-            None => {
-                let baru = crate::secret::generate_password()?;
-                crate::secret::write(&sandi_path, &baru)?;
-                crate::secret::restrict_acl(&sandi_path)?;
-                (baru, true)
+        // Seluruh jendela trust - menulis aturan sementara, menyalakan server,
+        // menjalankan psql, memulihkan pg_hba, menghentikan server - berada di
+        // dalam satu penjaga. Setiap jalan keluar (galat, `?`, return dini,
+        // panic) melewati pembersihan yang sama, jadi tidak ada cabang yang
+        // harus ingat membersihkan sendiri.
+        let mut penjaga = JendelaTrust::buka(&mut self.manager, &hba);
+        let hasil = (|| -> std::result::Result<(), String> {
+            // 1. Jalan sementara, hanya untuk loopback. Server membaca pg_hba
+            //    saat menyala, jadi ia dimatikan dulu kalau sedang menyala.
+            crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba_sementara().as_bytes())
+                .map_err(|err| format!("pg_hba.conf: {err}"))?;
+            if tadinya_menyala {
+                penjaga.hentikan(crate::postgres::ID);
             }
-        };
-        let sql = format!("ALTER ROLE postgres WITH PASSWORD '{sandi}';");
-        let mut command = std::process::Command::new(&psql);
-        command.args(crate::postgres::argumen_psql(port, &sql));
-        command.stdin(std::process::Stdio::null());
-        crate::platform::hide_console(&mut command);
-        let output = command.output().map_err(|err| {
-            crate::postgres::galat_siapkan(&data, format!("psql could not be started: {err}"))
-        })?;
-        if !output.status.success() {
-            let pesan = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            // Jalur sementara tetap ditutup sebelum galat dilaporkan: kalau
-            // tidak, trust tertinggal justru saat perbaikannya gagal.
-            let _ = crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes());
-            // Butir 2: server yang baru dinyalakan sudah MEMBACA pg_hba
-            // sementara (trust) saat menyala. Menutup berkasnya saja tidak
-            // menutup sambungannya: prosesnya tetap menerima sambungan tanpa
-            // sandi sampai dihentikan, dan tidak ada jalur lain yang
-            // menghentikannya karena start_all hanya mencatat gagal lalu
-            // lanjut. Jadi server dihentikan di sini.
-            let _ = self.manager.stop(crate::postgres::ID);
-            // Sandi yang baru dibuat dan tidak sempat dipakai HARUS dibuang:
-            // menyimpannya berarti aplikasi memegang sandi yang tidak dikenal
-            // server, dan pengguna terkunci dari database-nya sendiri.
-            crate::postgres::bersihkan_sandi_gagal(&sandi_path, sandi_baru);
-            return Err(crate::postgres::galat_setel_sandi(&data, &pesan));
-        }
+            penjaga.nyalakan(crate::postgres::ID)?;
 
-        // 3. Tutup lagi: hanya scram-sha-256, lalu mulai ulang supaya aturannya
-        //    benar-benar dipakai.
-        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes())
-            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
-        let _ = self.manager.stop(crate::postgres::ID);
-        self.manager.start(crate::postgres::ID)?;
-        if !tadinya_menyala {
-            let _ = self.manager.stop(crate::postgres::ID);
+            // 2. Sandi: pakai yang sudah tersimpan, atau buat baru.
+            let sandi = match crate::secret::read(&sandi_path) {
+                Some(sandi) => sandi,
+                None => {
+                    let baru = crate::secret::generate_password().map_err(|err| {
+                        format!("the superuser password could not be made: {err}")
+                    })?;
+                    // Berkas sandi yang baru dibuat tetapi belum dipakai server
+                    // dibuang lagi oleh penjaga kalau langkah berikutnya gagal.
+                    penjaga.catat_sandi_baru(&sandi_path);
+                    crate::secret::write(&sandi_path, &baru).map_err(|err| {
+                        format!("the superuser password could not be saved: {err}")
+                    })?;
+                    crate::secret::restrict_acl(&sandi_path).map_err(|err| {
+                        format!("the superuser password file could not be restricted: {err}")
+                    })?;
+                    baru
+                }
+            };
+            let sql = format!("ALTER ROLE postgres WITH PASSWORD '{sandi}';");
+            let mut command = std::process::Command::new(&psql);
+            command.args(crate::postgres::argumen_psql(port, &sql));
+            command.stdin(std::process::Stdio::null());
+            crate::platform::hide_console(&mut command);
+            let output = command
+                .output()
+                .map_err(|err| format!("psql could not be started: {err}"))?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            }
+            // Server sudah memakai sandi ini: berkasnya tidak boleh dibuang
+            // lagi walaupun langkah berikutnya gagal.
+            penjaga.sandi_dipakai();
+
+            // 3. Tutup lagi: hanya scram-sha-256, lalu mulai ulang supaya
+            //    aturannya benar-benar dipakai.
+            crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes())
+                .map_err(|err| format!("pg_hba.conf: {err}"))?;
+            penjaga.hentikan(crate::postgres::ID);
+            penjaga.nyalakan(crate::postgres::ID)?;
+            if !tadinya_menyala {
+                penjaga.hentikan(crate::postgres::ID);
+            }
+            // Server sudah diurus langkah ini; penjaga tidak perlu berbuat apa
+            // pun lagi selain memastikan pg_hba sudah benar.
+            penjaga.selesai();
+            Ok(())
+        })();
+        let bersih = penjaga.tutup();
+
+        match hasil {
+            Ok(()) => Ok(()),
+            Err(sebab) => Err(crate::postgres::galat_setel_sandi_keadaan(
+                &data,
+                &sebab,
+                tadinya_menyala && bersih.server_dihentikan,
+                bersih.galat_pulih.as_deref(),
+            )),
         }
-        Ok(())
     }
 
     fn init_mariadb(&mut self) -> Result<()> {
@@ -8001,6 +8153,190 @@ mod tests {
         assert!(
             !crate::postgres::superuser_password_path(engine.layout()).is_file(),
             "sandi baru yang tidak sempat dipakai harus dibuang"
+        );
+    }
+
+    /// Menyiapkan server tiruan yang benar-benar berjalan dan psql tiruan.
+    /// Mengembalikan jalur berkas pid server.
+    #[cfg(unix)]
+    fn server_postgres_tiruan(
+        engine: &mut Larasan,
+        isi_psql: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        let server = versi
+            .join("bin")
+            .join(crate::platform::exe_name("postgres"));
+        let pid_berkas = engine.layout().root().join("server.pid");
+        std::fs::write(
+            &server,
+            format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 60\n",
+                pid_berkas.display()
+            ),
+        )
+        .expect("server");
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        std::fs::write(&psql, isi_psql).expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        engine.rebuild_specs();
+        (server, pid_berkas)
+    }
+
+    /// Proses server yang ditulis server tiruan masih hidup?
+    #[cfg(unix)]
+    fn server_masih_hidup(pid_berkas: &std::path::Path) -> bool {
+        let pid_teks = std::fs::read_to_string(pid_berkas).unwrap_or_default();
+        let pid: u32 = match pid_teks.trim().parse() {
+            Ok(pid) => pid,
+            Err(_) => return false,
+        };
+        std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    /// Jalan keluar ketiga: berkas sandi tidak bisa ditulis (folder secrets
+    /// read-only). Dulu `?` di sini keluar dengan pg_hba masih trust di disk
+    /// dan server masih menyala. Sekarang penjaga membersihkan keduanya.
+    #[cfg(unix)]
+    #[test]
+    fn sandi_gagal_disimpan_mengembalikan_pg_hba_dan_menghentikan_server() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        let (_server, pid) = server_postgres_tiruan(&mut engine, "#!/bin/sh\nexit 0\n");
+        // Folder sandi read-only: generate_password lolos, penulisan gagal.
+        let sandi_path = crate::postgres::superuser_password_path(engine.layout());
+        let folder = sandi_path.parent().expect("folder secrets").to_path_buf();
+        std::fs::create_dir_all(&folder).expect("folder secrets");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555))
+            .expect("read-only");
+
+        let hasil = engine.pastikan_postgres_berkata_sandi();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))
+            .expect("izin kembali");
+
+        assert!(
+            hasil.is_err(),
+            "penulisan sandi yang gagal harus dilaporkan"
+        );
+        let hba = std::fs::read_to_string(crate::postgres::hba_path(&data)).expect("hba");
+        assert!(
+            crate::postgres::hba_sesuai(&hba),
+            "pg_hba.conf harus kembali ke aturan Larasan:\n{hba}"
+        );
+        assert!(
+            !server_masih_hidup(&pid),
+            "server yang dinyalakan jalur ini harus berhenti"
+        );
+    }
+
+    /// Jalan keluar keempat: psql tidak bisa dijalankan sama sekali.
+    #[cfg(unix)]
+    #[test]
+    fn psql_tidak_bisa_dijalankan_mengembalikan_pg_hba() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        let (_server, pid) = server_postgres_tiruan(&mut engine, "#!/bin/sh\nexit 0\n");
+        let psql = engine
+            .layout()
+            .component_version_dir("postgres", "17.7")
+            .join("bin")
+            .join(crate::platform::exe_name("psql"));
+        // Ada, tetapi tidak bisa dieksekusi: `command.output()` gagal.
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o644)).expect("izin");
+
+        let hasil = engine.pastikan_postgres_berkata_sandi();
+        assert!(
+            hasil.is_err(),
+            "psql yang tidak bisa dijalankan harus dilaporkan"
+        );
+        let hba = std::fs::read_to_string(crate::postgres::hba_path(&data)).expect("hba");
+        assert!(
+            crate::postgres::hba_sesuai(&hba),
+            "pg_hba.conf harus kembali ke aturan Larasan:\n{hba}"
+        );
+        assert!(
+            !server_masih_hidup(&pid),
+            "server yang dinyalakan jalur ini harus berhenti"
+        );
+        assert!(
+            !crate::postgres::superuser_password_path(engine.layout()).is_file(),
+            "sandi baru yang tidak dipakai server harus dibuang"
+        );
+    }
+
+    /// Jalan keluar kelima: pemulihan pg_hba sendiri gagal. Kegagalan itu
+    /// tidak boleh ditelan - galatnya harus menyebut trust mungkin tertinggal.
+    #[cfg(unix)]
+    #[test]
+    fn pg_hba_yang_tidak_bisa_dipulihkan_dilaporkan() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        // psql tiruan membuat folder data read-only lalu menolak: penulisan
+        // pg_hba sesudahnya pasti gagal.
+        let (_server, _pid) = server_postgres_tiruan(
+            &mut engine,
+            &format!(
+                "#!/bin/sh\nchmod 0555 \"{}\"\necho 'FATAL: password authentication failed' >&2\nexit 1\n",
+                data.display()
+            ),
+        );
+
+        let hasil = engine.pastikan_postgres_berkata_sandi();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755))
+            .expect("izin kembali");
+
+        let pesan = hasil.expect_err("galat harus dilaporkan").to_string();
+        assert!(
+            pesan.contains("password authentication failed"),
+            "sebab aslinya harus tetap ada: {pesan}"
+        );
+        assert!(
+            pesan.contains("could not be restored to Larasan's rules"),
+            "kegagalan memulihkan pg_hba harus disebut, bukan ditelan: {pesan}"
+        );
+    }
+
+    /// Jendela crash: pg_hba yang masih memuat penanda trust sementara milik
+    /// Larasan dipulihkan saat start, sebelum apa pun menyentuh klaster.
+    #[test]
+    fn sisa_jendela_trust_dipulihkan_saat_start() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        let hba = crate::postgres::hba_path(&data);
+        std::fs::write(&hba, crate::postgres::isi_pg_hba_sementara()).expect("hba sementara");
+        assert!(crate::postgres::hba_sementara_tertinggal(
+            &std::fs::read_to_string(&hba).expect("baca")
+        ));
+
+        engine
+            .pulihkan_pg_hba_sementara_tertinggal()
+            .expect("pemulihan harus berhasil");
+        let sesudah = std::fs::read_to_string(&hba).expect("baca");
+        assert!(
+            crate::postgres::hba_sesuai(&sesudah),
+            "pg_hba harus kembali ke aturan Larasan:\n{sesudah}"
+        );
+        assert!(
+            !sesudah.contains("trust"),
+            "tidak boleh ada trust:\n{sesudah}"
         );
     }
 
