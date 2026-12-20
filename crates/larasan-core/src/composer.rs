@@ -348,8 +348,9 @@ pub fn jalankan_dengan_path(
     if let Some(path) = path {
         perintah.env("PATH", path);
     }
-    let keluaran = perintah
-        .output()
+    // ETXTBSY: skrip PHP (atau composer.phar) yang baru ditulis bisa masih
+    // dipegang proses lain saat exec, dan itu bukan kesalahan berkasnya.
+    let keluaran = crate::platform::jalankan_dengan_ulang_etxtbsy(&mut perintah)
         .map_err(|err| Error::process(format!("Composer could not be started: {err}")))?;
 
     // Seluruh keluaran, apa adanya: pesan Composer menyebut paket dan versi
