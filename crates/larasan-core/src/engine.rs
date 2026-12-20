@@ -2917,15 +2917,20 @@ impl Larasan {
     }
 
     /// Catatan situs. Berkas yang belum ada berarti catatan kosong.
+    ///
+    /// Catatan disimpan di folder data aplikasi, bukan di folder situs: folder
+    /// situs disajikan web server, jadi catatan di sana terbaca siapa pun yang
+    /// menjangkau situs itu. Catatan lama di folder situs dipindahkan di sini.
     pub fn site_notes(&self, name: &str) -> Result<String> {
         let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
-        crate::sitefiles::baca_catatan(&root)
+        crate::sitefiles::baca_catatan(&self.layout, name, &root)
     }
 
-    /// Menulis catatan situs. Hanya `.larasan-notes.txt` di folder situs itu.
+    /// Menulis catatan situs, di folder data aplikasi.
     pub fn write_site_notes(&self, name: &str, teks: &str) -> Result<()> {
-        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
-        crate::sitefiles::tulis_catatan(&root, teks)
+        // Nama situs divalidasi lebih dulu: catatan disimpan dengan nama itu.
+        crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        crate::sitefiles::tulis_catatan(&self.layout, name, teks)
     }
 
     pub fn sites(&self) -> Result<Vec<SiteView>> {

@@ -277,6 +277,13 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     out.push_str("        Options FollowSymLinks\n");
     out.push_str("        AllowOverride All\n");
     out.push_str("        Require all granted\n");
+    // Berkas berawalan titik tidak pernah disajikan: .env berisi kata sandi
+    // database, .git berisi seluruh riwayat, dan catatan situs dulu ada di
+    // sini. Ini lapis kedua - lapis pertama adalah tidak menyimpan berkas
+    // sensitif di folder situs sama sekali.
+    out.push_str("        <FilesMatch \"^\\\\.\">\n");
+    out.push_str("            Require all denied\n");
+    out.push_str("        </FilesMatch>\n");
     out.push_str("    </Directory>\n");
     out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
     // Sengaja tanpa Strict-Transport-Security di mana pun. Keputusan pemilik
@@ -326,6 +333,11 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str("        Options FollowSymLinks\n");
         out.push_str("        AllowOverride All\n");
         out.push_str("        Require all granted\n");
+        // Lapis kedua yang sama dengan blok HTTP: berkas berawalan titik tidak
+        // pernah disajikan, termasuk di HTTPS.
+        out.push_str("        <FilesMatch \"^\\\\.\">\n");
+        out.push_str("            Require all denied\n");
+        out.push_str("        </FilesMatch>\n");
         out.push_str("    </Directory>\n");
         out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
         out.push_str("    SSLEngine on\n");
@@ -386,6 +398,10 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         "    error_log \"{logs}/{}-error.log\";\n",
         site.name
     ));
+    // Berkas berawalan titik tidak pernah disajikan (lihat catatan yang sama
+    // pada vhost Apache). .well-known dikecualikan karena dipakai penerbitan
+    // sertifikat.
+    out.push_str("    location ~ /\\.(?!well-known) { deny all; }\n");
     out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
     out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
     if site.php {
@@ -446,7 +462,11 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         // fisik dijawab 404 hanya pada situs HTTPS, padahal situs HTTP yang
         // sama menyajikannya lewat index.php: halaman depan tampil, lalu
         // memuat ulang di /artikel/1 memberi 404.
-        out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
+        // Berkas berawalan titik tidak pernah disajikan (lihat catatan yang sama
+    // pada vhost Apache). .well-known dikecualikan karena dipakai penerbitan
+    // sertifikat.
+    out.push_str("    location ~ /\\.(?!well-known) { deny all; }\n");
+    out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
         out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
         if site.php {
             out.push_str("    location ~ \\.php(/|$) {\n");
@@ -1135,6 +1155,36 @@ mod tests {
             format!("-----BEGIN PRIVATE KEY-----\n{badan}\n-----END PRIVATE KEY-----\n"),
         )
         .expect("key");
+    }
+
+    /// Berkas berawalan titik tidak boleh disajikan, di kedua web server dan
+    /// di kedua blok (HTTP dan HTTPS).
+    ///
+    /// Folder situs berisi .env dengan kata sandi database dan .git dengan
+    /// seluruh riwayat. Dulu catatan situs juga ada di sana. Aturan ini lapis
+    /// kedua; lapis pertama adalah tidak menyimpan berkas sensitif di folder
+    /// situs.
+    #[test]
+    fn berkas_berawalan_titik_ditolak_di_semua_vhost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        for (nama, teks) in [
+            ("apache", apache_vhost(&site, &settings, &layout)),
+            ("nginx", nginx_server(&site, &settings, &layout)),
+        ] {
+            assert!(
+                teks.contains("^\\\\.\"") || teks.contains("/\\.(?!well-known)"),
+                "vhost {nama} harus menolak berkas berawalan titik:\n{teks}"
+            );
+            assert!(
+                teks.contains("Require all denied") || teks.contains("deny all"),
+                "vhost {nama} harus menolak, bukan hanya menyebut polanya"
+            );
+        }
     }
 
     /// Tidak ada blok yang boleh memasang HSTS.
