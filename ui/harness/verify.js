@@ -3761,6 +3761,23 @@ const openPath = async (doc, labels) => {
       ? nodeRow.querySelector(".setup-state").textContent.slice(0, 120) +
         " / Start mati: " + (nodeStart ? nodeStart.disabled : "tidak ada tombol")
       : "baris Node tidak ada");
+  // Profil dinilai dari kemampuan Larasan, bukan dari daftar layanan yang
+  // sedang punya baris: nginx yang terpasang tetapi bukan web server terpilih
+  // tidak boleh dilaporkan "not supported".
+  {
+    const nginxTerpasangFrame = await frame("nginxada=1&web=apache");
+    const ntDoc = nginxTerpasangFrame.contentWindow.document;
+    await openPath(ntDoc, ["Tools", "Profiles", "Profile details..."]);
+    await wait(500);
+    const nodeRowNt = [...ntDoc.querySelectorAll("#panel-body .setup-row")]
+      .find((row) => row.querySelector(".setup-name")?.textContent === "Node");
+    const teksNt = nodeRowNt ? nodeRowNt.querySelector(".setup-state").textContent : "";
+    ok("Profiles: nginx yang terpasang tidak dilaporkan tidak didukung",
+      teksNt.includes("not supported: node") && !teksNt.includes("not supported: nginx"),
+      teksNt.slice(0, 120));
+    nginxTerpasangFrame.remove();
+  }
+
   // Berpindah profil: tombolnya bernama Switch, dan daftar apa yang berhenti
   // serta apa yang menyala muncul sebelum apa pun dikirim ke backend.
   const klasikRow = [...profDoc.querySelectorAll("#panel-body .setup-row")]

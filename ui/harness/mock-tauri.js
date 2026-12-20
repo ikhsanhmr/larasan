@@ -179,7 +179,11 @@
     ],
     components: [
       { id: "apache", display: "Apache", installed: ["2.4.62"], active: "2.4.62" },
-      { id: "nginx", display: "Nginx", installed: [], active: null },
+      {
+        id: "nginx", display: "Nginx",
+        installed: PARAMS.get("nginxada") === "1" ? ["1.27.3"] : [],
+        active: PARAMS.get("nginxada") === "1" ? "1.27.3" : null
+      },
       {
         id: "php",
         display: "PHP",

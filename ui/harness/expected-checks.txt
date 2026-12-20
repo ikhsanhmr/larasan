@@ -264,6 +264,7 @@ Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas
 Sites: ikon situs yang dijeda terlihat mati di ketiga tema
 kontrol mati tidak memakai kursor tangan
 Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
+Profiles: nginx yang terpasang tidak dilaporkan tidak didukung
 Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim
 Profiles: Switch now mengirim start_profile sekali
 Profiles: Delete mati untuk profil bawaan, dengan alasannya

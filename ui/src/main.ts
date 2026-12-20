@@ -5785,8 +5785,14 @@ function openProfiles(): void {
       // (node, python, postgres dari versi sebelumnya). Barisnya harus
       // mengatakannya, dan Start-nya tidak boleh menawarkan sesuatu yang pasti
       // gagal.
-      const dikenal = new Set((snapshot?.services ?? []).map((service) => service.id));
-      const takDidukung = profile.services.filter((id) => !dikenal.has(id));
+      // Yang menentukan "tidak didukung" adalah kemampuan Larasan menjalankan
+      // layanan itu, bukan apakah komponennya sedang terpasang dan bukan apakah
+      // layanannya sedang punya baris. Dulu daftar ini diambil dari
+      // snapshot.services, yang hanya memuat layanan yang punya program, jadi
+      // nginx yang terpasang pun dilaporkan "not supported" asal ia bukan web
+      // server yang sedang dipakai.
+      const DIDUKUNG = new Set(["apache", "nginx", "php", "mysql", "postgres"]);
+      const takDidukung = profile.services.filter((id) => !DIDUKUNG.has(id));
       if (takDidukung.length > 0) {
         bits.push(`not supported: ${takDidukung.join(", ")}`);
       }
