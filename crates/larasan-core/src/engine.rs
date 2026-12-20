@@ -304,6 +304,11 @@ pub const EKSTENSI_BAWAAN: [&str; 11] = [
 /// mendapatkannya kembali setiap aplikasi dibuka.
 const PENANDA_EKSTENSI: &str = "; larasan: default extensions enabled";
 
+/// Batas ukuran satu berkas log situs sebelum diputar, dan jumlah berkas lama
+/// yang disimpan.
+pub const BATAS_LOG_SITUS: u64 = 10 * 1024 * 1024;
+pub const SIMPAN_LOG_SITUS: usize = 3;
+
 pub struct Larasan {
     layout: Layout,
     state: State,
@@ -476,6 +481,9 @@ fn waktu_mulai_proses(pid: u32) -> Option<u64> {
     }
 }
 
+/// Waktu sekarang dalam detik epoch. Hanya dipakai perhitungan waktu mulai
+/// proses di jalur unix, jadi cfg-nya sama dengan pemakainya: fungsi yang mati
+/// di build Windows membuat clippy -D warnings gagal di sana.
 #[cfg(unix)]
 fn now_epoch() -> u64 {
     std::time::SystemTime::now()
@@ -1977,6 +1985,15 @@ impl Larasan {
             if crate::postgres::sudah_ada(&stderr) {
                 continue;
             }
+            // Sandi yang ditolak server adalah keadaan RUSAK, bukan "belum
+            // siap": klaster ada, server jalan, dan setiap sambungan gagal.
+            // Panel tidak boleh menampilkannya sebagai sehat.
+            if crate::postgres::galat_autentikasi(&stderr) {
+                return Err(crate::postgres::galat_sandi_ditolak(
+                    &crate::postgres::datadir(&self.layout),
+                    stderr.trim(),
+                ));
+            }
             return Err(Error::config(format!(
                 "PostgreSQL refused the sample database: {}",
                 stderr.trim()
@@ -2181,6 +2198,32 @@ impl Larasan {
             }
         }
         notes
+    }
+
+    /// Memutar log situs yang sudah melewati batas ukuran.
+    ///
+    /// Dipanggil sebelum layanan dinyalakan: di Windows berkas log yang sedang
+    /// dipegang Apache/Nginx tidak bisa diganti nama, dan mesin yang menyala
+    /// berhari-hari akan mengisi disk sampai situsnya berhenti tanpa sebab yang
+    /// jelas. Log yang sedang ditulis tidak pernah dihapus - ia diputar.
+    fn putar_log_situs(&mut self) -> Vec<String> {
+        let mut catatan = Vec::new();
+        let nama_situs: Vec<String> = self.state.sites.keys().cloned().collect();
+        for nama in nama_situs {
+            for jenis in ["access", "error"] {
+                let path = self.layout.logs().join(format!("{nama}-{jenis}.log"));
+                match crate::logs::putar(&path, BATAS_LOG_SITUS, SIMPAN_LOG_SITUS) {
+                    Ok(true) => catatan.push(format!(
+                        "{nama}: the {jenis} log reached {BATAS_LOG_SITUS} bytes and was rotated; {SIMPAN_LOG_SITUS} older file(s) are kept"
+                    )),
+                    Ok(false) => {}
+                    Err(err) => catatan.push(format!(
+                        "{nama}: the {jenis} log could not be rotated: {err}"
+                    )),
+                }
+            }
+        }
+        catatan
     }
 
     /// Catatan startup untuk PostgreSQL: sisa jendela trust, aturan pemilik
@@ -2689,6 +2732,7 @@ impl Larasan {
         // layanan menyala. Dulu pemindahan hanya terjadi saat panel satu situs
         // dibuka, jadi situs yang tidak pernah dibuka terus menyimpan berkas
         // catatan di folder yang disajikan web server.
+        notes.extend(self.putar_log_situs());
         notes.extend(self.catatan_postgres_start());
         let dipindah = self.pindahkan_catatan_lama_semua_situs();
         if dipindah > 0 {
@@ -5486,6 +5530,15 @@ impl Larasan {
                     &root,
                     database,
                 ))
+            }
+            "postgres" => {
+                let root = self
+                    .active_dir(crate::postgres::ID)
+                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
+                let port = crate::port_aktif::baca_postgres(&self.layout)
+                    .utama()
+                    .unwrap_or(crate::postgres::DEFAULT_PORT);
+                Ok(backup::postgres_dump(&self.layout, port, &root, database))
             }
             other => Err(Error::config(format!("unknown database engine: {other}"))),
         }
@@ -8448,6 +8501,40 @@ mod tests {
         (server, pid_berkas)
     }
 
+    /// Server PostgreSQL tiruan yang BENAR-BENAR membuka port.
+    ///
+    /// Diperlukan begitu postgresql.conf memuat port: manager menunggu port itu
+    /// siap sebelum melaporkan layanan menyala, dan server yang tidak
+    /// mendengarkan membuat uji menunggu satu menit lalu gagal. Penolongnya
+    /// dipakai ulang oleh uji PostgreSQL lain yang butuh layanan benar-benar
+    /// siap.
+    #[cfg(unix)]
+    fn server_postgres_tiruan_port(
+        engine: &mut Larasan,
+        isi_psql: &str,
+        port: u16,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        let server = versi
+            .join("bin")
+            .join(crate::platform::exe_name("postgres"));
+        let pid_berkas = engine.layout().root().join("server-port.pid");
+        let skrip = format!(
+            "#!/bin/sh\necho $$ > \"{pid}\"\nexec python3 -c \"import socket,time\ns=socket.socket()\ns.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\ns.bind(('127.0.0.1',{port}))\ns.listen(5)\ntime.sleep(120)\"\n",
+            pid = pid_berkas.display(),
+            port = port
+        );
+        std::fs::write(&server, skrip).expect("server");
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        std::fs::write(&psql, isi_psql).expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        engine.rebuild_specs();
+        (server, pid_berkas)
+    }
+
     /// Proses server yang ditulis server tiruan masih hidup?
     #[cfg(unix)]
     fn server_masih_hidup(pid_berkas: &std::path::Path) -> bool {
@@ -8630,6 +8717,171 @@ mod tests {
             "tidak ada penggantian, jadi tidak boleh ada catatan: {:?}",
             engine.state.load_notes
         );
+    }
+
+    /// Butir 7: klaster benar, pg_hba benar, berkas sandi ada tetapi isinya
+    /// ditolak server. Keadaannya harus dilaporkan RUSAK dengan sebab dan jalan
+    /// keluarnya, bukan sebagai "refused the sample database".
+    #[cfg(unix)]
+    #[test]
+    fn sandi_ditolak_di_jalur_sambungan_dilaporkan_rusak() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        klaster_postgres_lama(&mut engine);
+        // pg_hba sudah benar dan berkas sandi ada: tidak ada yang perlu
+        // disetel saat start, jadi satu-satunya jalan yang menyentuh server
+        // adalah sambungan biasa.
+        std::fs::write(
+            crate::postgres::hba_path(&crate::postgres::datadir(engine.layout())),
+            crate::postgres::isi_pg_hba(),
+        )
+        .expect("hba");
+        let sandi_path = crate::postgres::superuser_password_path(engine.layout());
+        std::fs::create_dir_all(sandi_path.parent().expect("folder")).expect("folder");
+        std::fs::write(&sandi_path, "sandi-lama").expect("sandi");
+        // Port bebas dipilih sendiri: port tetap bisa dipakai proses lain di
+        // mesin uji, dan uji yang gagal karena port sibuk bukan uji tentang
+        // sandi.
+        let port = (5600u16..5700)
+            .find(|port| crate::ports::is_free(*port))
+            .expect("port bebas untuk uji");
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, format!("port = {port}\n")).expect("conf");
+        // psql menolak autentikasi, seperti server dengan sandi berbeda.
+        let (_server, _pid) = server_postgres_tiruan_port(
+            &mut engine,
+            "#!/bin/sh\necho 'psql: error: FATAL:  password authentication failed for user \"postgres\"' >&2\nexit 2\n",
+            port,
+        );
+        engine
+            .manager
+            .start(crate::postgres::ID)
+            .expect("server harus menyala dan mendengarkan port");
+
+        let pesan = engine
+            .buat_database_postgres()
+            .expect_err("harus dilaporkan sebagai rusak")
+            .to_string();
+        assert!(
+            pesan.contains("rejects the superuser password"),
+            "pesan harus menyebut sandi ditolak: {pesan}"
+        );
+        assert!(
+            pesan.contains("Repair"),
+            "pesan harus menyebut jalan keluarnya: {pesan}"
+        );
+        assert!(
+            !pesan.contains("refused the sample database"),
+            "kalimat lama tidak boleh dipakai untuk keadaan ini: {pesan}"
+        );
+    }
+
+    /// Backup PostgreSQL memakai pg_dump dari komponen yang terpasang, dengan
+    /// bentuk yang sama seperti backup MySQL: penjaga kerja tunggal, berkas
+    /// sementara, dan port dari konfigurasi.
+    #[test]
+    fn dump_postgres_memakai_pg_dump_dan_port_konfigurasi() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "#port = 5432\nport = 5437\n").expect("conf");
+        engine.rebuild_specs();
+
+        let command = engine
+            .dump_command("postgres", "larasan")
+            .expect("perintah");
+        assert!(
+            command
+                .program
+                .ends_with(crate::platform::exe_name("pg_dump")),
+            "programnya pg_dump: {}",
+            command.program.display()
+        );
+        assert!(
+            command.args.iter().any(|arg| arg == "5437"),
+            "port harus dari postgresql.conf: {:?}",
+            command.args
+        );
+        assert!(
+            command.dest.to_string_lossy().contains("postgres-larasan"),
+            "berkas backup menyebut mesinnya: {}",
+            command.dest.display()
+        );
+
+        // Penjaga kerja tunggal berlaku juga untuk PostgreSQL.
+        engine.mulai_sibuk("restore").expect("penanda");
+        assert!(
+            engine.backup_now("postgres", "larasan").is_err(),
+            "backup tidak boleh jalan saat restore berjalan"
+        );
+        engine.selesai_sibuk();
+    }
+
+    /// Log situs yang besar diputar, dan pemutarannya disebut di catatan
+    /// startup. Uji ini merah kalau pemutarannya hilang.
+    #[test]
+    fn log_situs_besar_diputar_dan_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine
+            .state_mut()
+            .sites
+            .insert("blog".to_string(), crate::state::SiteState::default());
+        std::fs::create_dir_all(engine.layout().logs()).expect("folder logs");
+        let log = engine.layout().logs().join("blog-access.log");
+        std::fs::write(&log, vec![b'x'; (BATAS_LOG_SITUS + 1) as usize]).expect("log besar");
+
+        let catatan = engine.putar_log_situs();
+        assert!(
+            catatan.iter().any(|baris| baris.contains("blog")
+                && baris.contains("access log")
+                && baris.contains("rotated")),
+            "pemutaran harus dilaporkan: {catatan:?}"
+        );
+        assert!(
+            !log.exists(),
+            "berkas aktif harus dipindahkan ke .1, bukan dibiarkan"
+        );
+        assert_eq!(
+            std::fs::metadata(engine.layout().logs().join("blog-access.log.1"))
+                .expect("salinan")
+                .len(),
+            BATAS_LOG_SITUS + 1,
+            "isi log lama harus utuh"
+        );
+    }
+
+    /// Log kecil tidak disentuh, dan situs tanpa log tidak menghasilkan catatan.
+    #[test]
+    fn log_kecil_tidak_diputar() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine
+            .state_mut()
+            .sites
+            .insert("blog".to_string(), crate::state::SiteState::default());
+        std::fs::create_dir_all(engine.layout().logs()).expect("folder logs");
+        let log = engine.layout().logs().join("blog-access.log");
+        std::fs::write(&log, b"kecil").expect("log kecil");
+
+        assert!(
+            engine.putar_log_situs().is_empty(),
+            "tidak ada yang diputar"
+        );
+        assert!(log.exists());
     }
 
     /// Catatan penggantian pg_hba TIDAK disusun oleh catatan startup: ia

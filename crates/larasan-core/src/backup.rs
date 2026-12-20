@@ -20,6 +20,10 @@ use crate::state::Settings;
 /// dihapus dari Larasan, jadi nama mesin lain ditolak, bukan diabaikan.
 pub const ENGINE: &str = "mysql";
 
+/// Nama mesin untuk berkas backup PostgreSQL. Dipakai di nama berkas, jadi
+/// dump PostgreSQL dan MySQL tidak pernah saling menimpa.
+pub const ENGINE_POSTGRES: &str = "postgres";
+
 /// Menolak nama mesin yang bukan MariaDB. Berkas manifest dan argumen UI masih
 /// membawa nama mesin, jadi nilainya diperiksa, bukan dipercaya.
 pub fn validate_engine(engine: &str) -> Result<()> {
@@ -173,6 +177,47 @@ pub fn mysql_dump(
     }
 }
 
+/// Perintah dump untuk PostgreSQL, bentuknya sama dengan `mysql_dump`.
+///
+/// Sandi tidak pernah masuk argumen perintah: `PGPASSWORD` dari berkas rahasia
+/// Larasan yang dipakai, sama seperti pemanggilan psql lain di aplikasi ini.
+/// `--no-password` mencegah pg_dump berhenti menanyakan sandi di terminal yang
+/// tidak ada.
+pub fn postgres_dump(
+    layout: &Layout,
+    port: u16,
+    postgres_root: &Path,
+    database: &str,
+) -> BackupCommand {
+    let program = postgres_root
+        .join("bin")
+        .join(platform::exe_name("pg_dump"));
+    let dest = backup_file(layout, database, ENGINE_POSTGRES);
+    let partial = partial_path(&dest);
+    BackupCommand {
+        program,
+        args: vec![
+            "--host".to_string(),
+            "127.0.0.1".to_string(),
+            "--port".to_string(),
+            port.to_string(),
+            "--username".to_string(),
+            "postgres".to_string(),
+            "--no-password".to_string(),
+            "--format=plain".to_string(),
+            format!("--file={}", partial.to_string_lossy()),
+            // Pemisah opsi: nama database yang dimulai tanda hubung tidak boleh
+            // dibaca pg_dump sebagai opsi.
+            "--".to_string(),
+            database.to_string(),
+        ],
+        env: crate::postgres::psql_env(layout),
+        dest,
+        database: database.to_string(),
+        log_path: layout.logs().join("backup.log"),
+    }
+}
+
 /// Kalimat galat yang bisa dimengerti, dengan keluaran asli mysqldump tetap
 /// disimpan di `logs/backup.log`.
 ///
@@ -303,12 +348,17 @@ pub fn verify_dump(path: &Path) -> Result<()> {
     let tail = read_tail(path, 8192)?;
     let text = String::from_utf8_lossy(&tail);
     let trimmed = text.trim_end();
+    // Penanda selesai berbeda antar alat: mysqldump menutup dengan
+    // "Dump completed" atau titik koma terakhir, pg_dump menutup dengan
+    // komentar "-- PostgreSQL database dump complete". Yang dicari tetap
+    // penanda selesai; dump yang terpotong tidak punya satu pun.
     let selesai = trimmed.ends_with(';')
         || trimmed
             .lines()
             .last()
             .map(|line| line.contains("Dump completed"))
-            .unwrap_or(false);
+            .unwrap_or(false)
+        || trimmed.contains("PostgreSQL database dump complete");
     if !selesai {
         return Err(Error::process(format!(
             "backup file {} stops in the middle of a statement, so it is treated as a failure",
@@ -1177,6 +1227,90 @@ mod tests {
         std::fs::write(&path, b"CREATE TABLE x();\n").expect("tulis");
         record_backup(&path, database).expect("manifest");
         path
+    }
+
+    /// Perintah pg_dump: sandi tidak di argumen, berkas tujuan sementara,
+    /// dan pemisah opsi sebelum nama database.
+    #[test]
+    fn pg_dump_tidak_membawa_sandi_di_argumen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("folder");
+        std::fs::create_dir_all(layout.secrets()).expect("secrets");
+        std::fs::write(
+            crate::postgres::superuser_password_path(&layout),
+            "rahasia-sekali",
+        )
+        .expect("sandi");
+        let root = dir.path().join("pg");
+        let command = postgres_dump(&layout, 5433, &root, "larasan");
+
+        assert!(
+            command.program.ends_with(platform::exe_name("pg_dump")),
+            "programnya pg_dump: {}",
+            command.program.display()
+        );
+        assert!(
+            !command
+                .args
+                .iter()
+                .any(|arg| arg.contains("rahasia-sekali")),
+            "sandi tidak boleh ada di argumen: {:?}",
+            command.args
+        );
+        assert_eq!(
+            command
+                .env
+                .iter()
+                .find(|(nama, _)| nama == "PGPASSWORD")
+                .map(|(_, nilai)| nilai.as_str()),
+            Some("rahasia-sekali"),
+            "sandi harus lewat PGPASSWORD"
+        );
+        assert!(command.args.iter().any(|arg| arg == "--no-password"));
+        assert_eq!(
+            command.args.last().map(String::as_str),
+            Some("larasan"),
+            "nama database di akhir, sesudah pemisah opsi"
+        );
+        assert_eq!(
+            command.args.iter().rev().nth(1).map(String::as_str),
+            Some("--")
+        );
+        assert!(
+            command.dest.to_string_lossy().contains("postgres-larasan"),
+            "berkas backup harus menyebut mesinnya: {}",
+            command.dest.display()
+        );
+        assert!(
+            command.args.iter().any(|arg| arg.contains(".part")),
+            "dump ditulis ke berkas sementara lebih dulu: {:?}",
+            command.args
+        );
+    }
+
+    /// Dump PostgreSQL yang selesai diterima, yang terpotong ditolak.
+    #[test]
+    fn dump_postgres_terpotong_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let utuh = dir.path().join("utuh.sql");
+        std::fs::write(
+            &utuh,
+            "--\n-- PostgreSQL database dump\n--\nCREATE TABLE t (id int);\n--\n-- PostgreSQL database dump complete\n--\n",
+        )
+        .expect("dump utuh");
+        assert!(verify_dump(&utuh).is_ok(), "dump selesai harus diterima");
+
+        let potong = dir.path().join("potong.sql");
+        std::fs::write(
+            &potong,
+            "--\n-- PostgreSQL database dump\n--\nCREATE TABLE t (id int\n",
+        )
+        .expect("dump terpotong");
+        assert!(
+            verify_dump(&potong).is_err(),
+            "dump yang berhenti di tengah pernyataan harus ditolak"
+        );
     }
 
     #[test]
