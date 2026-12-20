@@ -64,6 +64,19 @@ jobs:
             exit 1
           fi
 
+      # Gerbang versi yang sama dengan SQLsan dan Pentest-san. ci.yml juga
+      # menjalankannya, tetapi rilis tidak boleh bergantung pada run lain:
+      # syarat di atas hanya menuntut commit yang ditag adalah leluhur dari CI
+      # hijau terbaru, bukan commit yang diuji run itu. Tanpa langkah ini,
+      # rilis bisa terbit dengan ui/src/version.ts, package-lock, atau
+      # Cargo.lock yang tertinggal selama tag cocok dengan tauri.conf.json.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Versi konsisten di semua tempat
+        run: node scripts/check-versions.mjs
+
       # tauri build tidak memakai -D warnings, jadi warning tingkat lint
       # (mis. dead_code) bisa lolos ke rilis. Clippy -D warnings di sini yang
       # menahannya sebelum apa pun dibangun atau diunggah.
@@ -433,7 +446,9 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: Larasan ${{ needs.build.outputs.version }}
-          generate_release_notes: true
+          # Badan rilis diisi sendiri dalam bahasa pemakai sesudah rilis terbit.
+          # generate_release_notes menghasilkan "What's Changed" berisi nomor PR
+          # dan judul commit, yang tidak boleh muncul di catatan rilis.
           fail_on_unmatched_files: true
           draft: true
           files: |
