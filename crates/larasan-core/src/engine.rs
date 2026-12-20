@@ -476,6 +476,7 @@ fn waktu_mulai_proses(pid: u32) -> Option<u64> {
     }
 }
 
+#[cfg(unix)]
 fn now_epoch() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
