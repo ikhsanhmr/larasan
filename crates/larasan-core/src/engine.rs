@@ -1584,7 +1584,9 @@ impl Larasan {
     }
 
     pub fn services(&mut self) -> Vec<ServiceStatus> {
-        self.manager.statuses()
+        let mut statuses = self.manager.statuses();
+        self.isi_terpasang(&mut statuses);
+        statuses
     }
 
     pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
@@ -5490,7 +5492,97 @@ impl Larasan {
     pub fn service_statuses(&mut self) -> Vec<crate::process::ServiceStatus> {
         let mut statuses = self.manager.statuses();
         self.isi_port_aktif(&mut statuses);
+        self.isi_terpasang(&mut statuses);
         statuses
+    }
+
+    /// Apakah layanan ini punya program yang bisa dinyalakan.
+    ///
+    /// Dihitung dari disk, bukan dari teks `detail`: teks itu bebas berubah
+    /// ("ngrok is not installed (path is missing)") dan tidak boleh dipakai
+    /// sebagai penanda keadaan. Layanan yang tidak dikenal (Procfile) dianggap
+    /// terpasang karena tidak ada folder komponen yang bisa diperiksa.
+    fn layanan_terpasang(&self, id: &str) -> bool {
+        let (komponen, program) = match id {
+            "apache" => ("apache", "bin/httpd.exe"),
+            "nginx" => ("nginx", "nginx.exe"),
+            "mysql" => ("mariadb", "bin/mysqld.exe"),
+            "ngrok" => ("ngrok", "ngrok.exe"),
+            id if id == crate::postgres::ID => {
+                let Some(base) = self.active_dir(crate::postgres::ID) else {
+                    return false;
+                };
+                return crate::postgres::exe_server(&base).is_file();
+            }
+            id if id == "php" || id.starts_with("php-") => ("php", "php-cgi.exe"),
+            _ => return true,
+        };
+        self.component_exe(komponen, program).is_some()
+    }
+
+    /// Nama tampilan layanan yang selalu punya baris walau programnya tidak ada.
+    fn nama_layanan(id: &str) -> &'static str {
+        match id {
+            "apache" => "Apache",
+            "nginx" => "Nginx",
+            "ngrok" => "ngrok",
+            _ => "Service",
+        }
+    }
+
+    /// Mengisi keadaan terpasang, lalu menambahkan baris untuk layanan yang
+    /// harus tetap terlihat walau programnya belum ada: web server yang sedang
+    /// dipilih dan ngrok.
+    ///
+    /// Tanpa baris, layanan yang belum terpasang tidak terlihat sama sekali dan
+    /// pengguna tidak punya jalan untuk tahu apa yang kurang. Baris itu membawa
+    /// `installed: false` beserta kalimat apa yang harus dipasang, dan UI
+    /// menampilkan tombol pemasangan - bukan sakelar yang pasti gagal.
+    fn isi_terpasang(&self, services: &mut Vec<crate::process::ServiceStatus>) {
+        for status in services.iter_mut() {
+            status.installed = self.layanan_terpasang(&status.id);
+        }
+        let web = if self.state.settings.web_server == "nginx" {
+            "nginx"
+        } else {
+            "apache"
+        };
+        for id in [web, "ngrok"] {
+            if services.iter().any(|status| status.id == id) {
+                continue;
+            }
+            let display = Self::nama_layanan(id).to_string();
+            let terpasang = self.layanan_terpasang(id);
+            // Dua sebab berbeda, dua kalimat berbeda: programnya tidak ada,
+            // atau programnya ada tetapi belum ada yang bisa dinyalakannya
+            // (ngrok tanpa token tidak pernah dibuatkan spec).
+            let detail = if terpasang {
+                if id == "ngrok" {
+                    "ngrok has no token yet, so the tunnel cannot start. Save one with Set token."
+                        .to_string()
+                } else {
+                    format!("{display} is installed, but no service could be prepared for it")
+                }
+            } else {
+                let ekor = if id == "ngrok" {
+                    ", so the tunnel cannot start yet"
+                } else {
+                    ", so the web server cannot start yet"
+                };
+                self.catatan_komponen_mati(id, &display, ekor)
+            };
+            services.push(crate::process::ServiceStatus {
+                id: id.to_string(),
+                display: display.clone(),
+                running: false,
+                pid: None,
+                ports: Vec::new(),
+                uptime_secs: None,
+                detail,
+                installed: terpasang,
+                port_aktif: None,
+            });
+        }
     }
 
     /// Mengisi port yang benar-benar dipakai tiap service.
@@ -6035,6 +6127,70 @@ mod tests {
         state.settings.hosts_path = Some(dir.join("hosts-uji"));
         state.save(&layout.state_file()).expect("simpan state");
         Larasan::open(layout).expect("buka engine")
+    }
+
+    /// Layanan yang programnya belum ada tetap punya baris, dengan
+    /// `installed: false`. Tanpa baris, pengguna tidak punya jalan untuk tahu
+    /// apa yang kurang: dulu nginx dan ngrok hilang sama sekali dari daftar.
+    #[test]
+    fn layanan_tidak_terpasang_tetap_punya_baris() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        let statuses = engine.service_statuses();
+        let ngrok = statuses
+            .iter()
+            .find(|status| status.id == "ngrok")
+            .expect("ngrok harus punya baris walau belum terpasang");
+        assert!(
+            !ngrok.installed,
+            "folder kosong berarti ngrok belum terpasang"
+        );
+        assert!(
+            ngrok.detail.contains("not installed"),
+            "keterangannya menyebut apa yang kurang: {}",
+            ngrok.detail
+        );
+
+        let web = engine.settings().web_server.clone();
+        let baris_web = statuses
+            .iter()
+            .find(|status| status.id == web)
+            .expect("web server yang dipilih harus punya baris");
+        assert!(!baris_web.installed);
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|status| status.id == "ngrok")
+                .count(),
+            1,
+            "baris tidak boleh dobel"
+        );
+    }
+
+    /// Komponen yang programnya ada di disk dilaporkan terpasang, dan barisnya
+    /// tidak diganti baris "not installed".
+    #[test]
+    fn layanan_terpasang_dilaporkan_terpasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let folder = engine.layout.component_version_dir("ngrok", "3.0.0");
+        std::fs::create_dir_all(&folder).expect("folder versi");
+        std::fs::write(folder.join("ngrok.exe"), b"stub").expect("program");
+
+        let statuses = engine.service_statuses();
+        let ngrok = statuses
+            .iter()
+            .find(|status| status.id == "ngrok")
+            .expect("baris ngrok");
+        assert!(
+            ngrok.installed,
+            "program ada berarti terpasang: {} (folder {}, ada {}, versi {:?})",
+            ngrok.detail,
+            folder.display(),
+            folder.join("ngrok.exe").exists(),
+            crate::version::installed_versions(&engine.layout, "ngrok")
+        );
     }
 
     /// Pemulihan dengan pengaturan bawaan tidak memindahkan berkas yang

@@ -728,9 +728,12 @@ const openPath = async (doc, labels) => {
   const ngrokKosongDoc = ngrokKosongFrame.contentWindow.document;
   const barisNgrokKosong = [...ngrokKosongDoc.querySelectorAll("#service-list .svc")]
     .find((baris) => baris.textContent.includes("ngrok"));
-  ok("ngrok: tanpa token tidak ada baris ngrok, jadi Set token tidak bisa dicapai",
-    !barisNgrokKosong,
-    barisNgrokKosong ? barisNgrokKosong.textContent.slice(0, 40) : "tidak ada baris");
+  const tokenKosong = barisNgrokKosong
+    ? [...barisNgrokKosong.querySelectorAll("button")].find((b) => b.textContent === "Set token...")
+    : null;
+  ok("ngrok: tanpa token barisnya tetap ada dengan tombol Set token",
+    !!barisNgrokKosong && !!tokenKosong,
+    barisNgrokKosong ? barisNgrokKosong.textContent.slice(0, 60) : "tidak ada baris");
   ngrokKosongFrame.remove();
 
   const ngrokFrame = await frame("ngroktoken=1&ngrokup=1");
@@ -2619,15 +2622,21 @@ const openPath = async (doc, labels) => {
     await wait(700);
     const f3Rows = [...f3Doc.querySelectorAll("#service-list .svc")];
     const f3Nama = f3Rows.map((row) => row.querySelector(".svc-name")?.textContent ?? "").join(" | ");
-    ok("layanan: keadaan bawaan berisi empat baris tanpa layanan yang tidak terpasang",
-      f3Rows.length === 4 && f3Nama.includes("Apache") && f3Nama.includes("PHP") &&
-        f3Nama.includes("MariaDB") && f3Nama.includes("PostgreSQL") && !f3Nama.includes("Nginx"),
+    ok("layanan: keadaan bawaan memuat empat layanan terpasang dan baris ngrok yang belum terpasang",
+      f3Rows.length === 5 && f3Nama.includes("Apache") && f3Nama.includes("PHP") &&
+        f3Nama.includes("MariaDB") && f3Nama.includes("PostgreSQL") &&
+        f3Nama.includes("ngrok") && !f3Nama.includes("Nginx"),
       f3Rows.length + " baris: " + f3Nama);
     const f3Sakelar = f3Doc.querySelectorAll("#service-list .toggle").length;
-    const f3Kata = (f3Doc.getElementById("service-list")?.textContent ?? "").includes("not installed");
-    ok("layanan: setiap baris yang ada punya sakelar dan tidak ada teks not installed",
-      f3Sakelar === f3Rows.length && !f3Kata,
-      "sakelar " + f3Sakelar + " dari " + f3Rows.length + " baris, teks not installed: " + f3Kata);
+    const f3Diam = f3Doc.querySelectorAll("#service-list .toggle-none").length;
+    const barisNgrokBawaan = f3Rows.find((row) => row.textContent.includes("ngrok"));
+    const keteranganNgrok = barisNgrokBawaan ? barisNgrokBawaan.nextElementSibling : null;
+    ok("layanan: yang tidak terpasang memakai penanda diam, bukan sakelar, dan keterangannya tidak diulang",
+      f3Sakelar === 4 && f3Diam === 1 &&
+        !!barisNgrokBawaan && barisNgrokBawaan.dataset.state === "not installed" &&
+        (!keteranganNgrok || keteranganNgrok.className !== "svc-detail"),
+      "sakelar " + f3Sakelar + ", penanda diam " + f3Diam + ", keadaan " +
+        (barisNgrokBawaan ? barisNgrokBawaan.dataset.state : "?"));
     f3Frame.remove();
 
     // Web server yang dipilih tetapi belum terpasang: backend tidak membuat
@@ -2637,9 +2646,19 @@ const openPath = async (doc, labels) => {
     await wait(700);
     const nginxRows = [...nginxDoc.querySelectorAll("#service-list .svc")];
     const nginxNama = nginxRows.map((row) => row.querySelector(".svc-name")?.textContent ?? "").join(" | ");
-    ok("layanan: web server terpilih yang tidak terpasang tidak punya baris sama sekali",
-      !nginxNama.includes("Nginx") && nginxRows.length === 3,
-      nginxRows.length + " baris: " + nginxNama);
+    const barisNginx = nginxRows.find((row) => row.textContent.includes("Nginx"));
+    const pasangNginx = barisNginx
+      ? [...barisNginx.querySelectorAll("button")].find((b) => b.textContent.startsWith("Install "))
+      : null;
+    const sakelarNginx = barisNginx ? barisNginx.querySelector(".toggle") : null;
+    const diamNginx = barisNginx ? barisNginx.querySelector(".toggle-none") : null;
+    ok("layanan: web server terpilih yang tidak terpasang punya baris dengan tombol pasang",
+      !!barisNginx && barisNginx.dataset.state === "not installed" &&
+        !!pasangNginx && pasangNginx.textContent === "Install Nginx..." &&
+        !sakelarNginx && !!diamNginx,
+      nginxRows.length + " baris: " + nginxNama + " / tombol " +
+        (pasangNginx ? pasangNginx.textContent : "tidak ada") +
+        " / sakelar " + String(!!sakelarNginx) + " / penanda " + String(!!diamNginx));
     nginxFrame.remove();
   }
 

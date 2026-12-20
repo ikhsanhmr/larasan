@@ -63,7 +63,7 @@ Database: konfirmasi menyebut data saat ini akan ditimpa
 Database: nama database yang salah menahan restore
 Database: restore_database menerima engine, database, berkas, dan konfirmasi
 Database: hasil restore menyebut cadangan pengaman
-ngrok: tanpa token tidak ada baris ngrok, jadi Set token tidak bisa dicapai
+ngrok: tanpa token barisnya tetap ada dengan tombol Set token
 ngrok: dengan token tersimpan barisnya muncul dan keadaan token terbaca
 ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
 ngrok: penanda token berubah jadi token set sesudah disimpan
@@ -234,9 +234,9 @@ layar galat: kepala tabel situs tidak tampil
 layar galat: Search, Sync, dan New site tidak bisa dipakai
 layar galat: kotak Search yang nonaktif terlihat berbeda dari yang aktif
 pembaruan: versi sekarang di spanduk adalah versi aplikasi, versi barunya di atasnya
-layanan: keadaan bawaan berisi empat baris tanpa layanan yang tidak terpasang
-layanan: setiap baris yang ada punya sakelar dan tidak ada teks not installed
-layanan: web server terpilih yang tidak terpasang tidak punya baris sama sekali
+layanan: keadaan bawaan memuat empat layanan terpasang dan baris ngrok yang belum terpasang
+layanan: yang tidak terpasang memakai penanda diam, bukan sakelar, dan keterangannya tidak diulang
+layanan: web server terpilih yang tidak terpasang punya baris dengan tombol pasang
 catatan: isi yang berbeda dari teks tersimpan ditandai Unsaved changes
 catatan: draf bertahan dan tetap bertanda sesudah panel dibangun ulang
 catatan: ketikan bertahan sesudah Close lalu situs dibuka lagi

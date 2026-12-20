@@ -109,7 +109,7 @@
       if (web === "apache") {
         baris.push({
           id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443],
-          uptime_secs: 930, detail: "running",
+          uptime_secs: 930, detail: "running", installed: true,
           port_aktif: PARAMS.get("portaktif") === "unknown"
             ? { ports: [], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: "httpd.conf could not be read: access is denied" }
             : PARAMS.get("portaktif") === "beda"
@@ -119,36 +119,47 @@
       } else if (nginxTerpasang) {
         baris.push({
           id: "nginx", display: "Nginx", running: true, pid: 4418, ports: [80, 443],
-          uptime_secs: 930, detail: "running",
+          uptime_secs: 930, detail: "running", installed: true,
           port_aktif: { ports: [80, 443], berkas: ["C:\\larasan\\etc\\nginx\\nginx.conf"], galat: null }
+        });
+      } else {
+        // Web server terpilih yang programnya belum ada tetap punya baris,
+        // dengan kalimat apa yang kurang - bukan baris yang hilang.
+        baris.push({
+          id: "nginx", display: "Nginx", running: false, pid: null, ports: [],
+          uptime_secs: null, installed: false,
+          detail: "Nginx is not installed, so the web server cannot start yet"
         });
       }
       baris.push({
         id: "php", display: "PHP", running: true, pid: 4480, ports: [9000],
-        uptime_secs: 930, detail: "running",
+        uptime_secs: 930, detail: "running", installed: true,
         port_aktif: { ports: [9000], berkas: ["C:\\larasan\\bin\\php\\8.3.14\\php-cgi.exe -b (the command Larasan starts it with)"], galat: null }
       });
       baris.push({
         id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306],
-        uptime_secs: null, detail: "stopped",
+        uptime_secs: null, detail: "stopped", installed: true,
         port_aktif: { ports: [3306], berkas: ["C:\\larasan\\etc\\mysql\\my.ini"], galat: null }
       });
       baris.push({
         id: "postgres", display: "PostgreSQL", running: false, pid: null, ports: [5433],
-        uptime_secs: null, detail: "stopped",
+        uptime_secs: null, detail: "stopped", installed: true,
         port_aktif: PARAMS.get("pgport") === "unknown"
           ? { ports: [], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: "postgresql.conf could not be read: access is denied" }
           : { ports: [5433], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: null }
       });
       // ngrok: spec hanya ada kalau tokennya tersimpan (engine memeriksa
       // ngrok::has_token sebelum menambah spec). Tanpa token tidak ada baris.
-      if (PARAMS.get("ngroktoken") === "1") {
-        baris.push({
-          id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null,
-          ports: [], uptime_secs: null,
-          detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "stopped"
-        });
-      }
+      // ngrok selalu punya baris: baris itulah satu-satunya jalan menyimpan
+      // token, jadi tanpa baris fiturnya tidak bisa dipakai sama sekali.
+      baris.push({
+        id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null,
+        ports: [], uptime_secs: null,
+        installed: PARAMS.get("ngrokada") === "1",
+        detail: PARAMS.get("ngrokada") === "1"
+          ? (PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "stopped")
+          : "ngrok is not installed, so the tunnel cannot start yet"
+      });
       return baris;
     })(),
     sites: [

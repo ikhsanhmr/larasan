@@ -197,6 +197,25 @@ test("kolom pencarian nonaktif terlihat berbeda di setiap tema", () => {
   assert.deepEqual(failures, [], failures.join("\n"));
 });
 
+// Layanan yang programnya belum ada tidak mendapat sakelar, melainkan penanda
+// diam selebar kolom sakelar. Penandanya harus terbaca sebagai teks, bukan
+// sebagai kontrol, dan kolom kanan tidak boleh bergeser.
+test("penanda diam layanan yang tidak terpasang selebar kolom sakelar", () => {
+  const diam = ruleBody(".toggle-none");
+  assert.equal(diam.width, "34px", "lebar penanda harus sama dengan lebar sakelar");
+  assert.match(diam.color ?? "", /var\(--muted\)/, "penanda memakai --muted");
+  assert.equal(diam.cursor, "default");
+  const failures: string[] = [];
+  for (const [theme, vars] of Object.entries(themeVars())) {
+    const resolved = resolveVars(vars);
+    const ratio = contrast(resolved["--muted"], resolved["--bg"]);
+    if (ratio + 1e-9 < 4.5) {
+      failures.push(`${theme}: --muted di --bg = ${ratio.toFixed(2)} < 4.5`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
 test("warna komponen hanya lewat variabel tema", () => {
   const colourProperties = new Set([
     "color",

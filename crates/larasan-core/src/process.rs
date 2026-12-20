@@ -188,6 +188,12 @@ pub struct ServiceStatus {
     pub ports: Vec<u16>,
     pub uptime_secs: Option<u64>,
     pub detail: String,
+    /// Apakah layanan ini punya program yang bisa dinyalakan. Diisi engine dari
+    /// disk; manager tidak tahu layout, jadi bawaannya `true` - "tidak
+    /// terpasang" tidak boleh diklaim tanpa bukti. Teks `detail` TIDAK boleh
+    /// dipakai sebagai penanda: teksnya bebas berubah.
+    #[serde(default = "terpasang_bawaan")]
+    pub installed: bool,
     /// Port yang benar-benar tertulis di konfigurasi service ini, dibaca dari
     /// berkasnya (httpd.conf, nginx.conf, my.ini, postgresql.conf, argumen
     /// `-b`). `None` untuk service yang memang tidak punya berkas konfigurasi.
@@ -199,6 +205,13 @@ pub struct ServiceStatus {
     /// memakai bentuk yang sama supaya UI tidak punya dua cara membaca.
     #[serde(default)]
     pub port_aktif: Option<crate::port_aktif::PortTerbaca>,
+}
+
+/// Bawaan `installed` saat data lama dibaca: anggap terpasang, supaya tidak
+/// ada layanan yang tiba-tiba disebut "not installed" hanya karena medannya
+/// belum ada di berkas.
+fn terpasang_bawaan() -> bool {
+    true
 }
 
 struct Running {
@@ -710,6 +723,8 @@ impl ServiceManager {
             ports: spec.map(|s| s.ports).unwrap_or_default(),
             uptime_secs: uptime,
             detail,
+            // Manager tidak tahu layout: engine yang mengisi keadaan terpasang.
+            installed: true,
             // Diisi engine dari berkas konfigurasi: manager tidak tahu layout.
             port_aktif: None,
         }

@@ -546,6 +546,17 @@ html, body {
 .site-icon[disabled] { opacity: 0.45; cursor: default; }
 .site-icon[disabled]:hover { color: var(--muted); }
 
+/* Layanan yang programnya belum ada tidak mendapat sakelar: sakelar yang tidak
+   bisa ditekan tetap terbaca sebagai sakelar, dan warnanya tidak bisa dibuat
+   konsisten di dua tema (terang 3,90:1, gelap 1,64:1). Penanda diam selebar
+   kolom sakelar menjaga kolom kanan tetap lurus. Hurufnya memakai --muted:
+   7,18:1 di tema terang dan 6,55:1 di tema gelap, jadi terbaca sebagai teks,
+   bukan sebagai kontrol. */
+.toggle-none {
+  flex: none; width: 34px; text-align: center; color: var(--muted); cursor: default;
+}
+.svc-install { flex: none; white-space: nowrap; }
+
 /* Satu kelas yang sama: kontrol mati tidak boleh menampilkan kursor tangan.
    Aturan ini menyapu tombol yang tidak punya aturan disabled sendiri. */
 button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default; }

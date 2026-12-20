@@ -33,6 +33,11 @@ type ServiceStatus = {
   detail: string;
   /** Port yang tertulis di konfigurasi service, kalau backend mengirimnya. */
   port_aktif?: PortTerbaca | null;
+  /**
+   * Apakah layanan ini punya program yang bisa dinyalakan. Backend menghitung
+   * dari disk. Tanpa medan ini (data lama) layanan dianggap terpasang.
+   */
+  installed?: boolean;
 };
 
 type PortInfo = { port: number; free: boolean; state: string };
@@ -726,10 +731,19 @@ function renderServices(services: ServiceStatus[]): void {
       serviceFailures.delete(service.id);
     }
     const failure = serviceFailures.get(service.id);
-    const state = service.running ? "running" : failure ? "failed" : "stopped";
+    const terpasang = service.installed !== false;
+    // "stopped" berarti terpasang dan tinggal dinyalakan. Layanan yang
+    // programnya tidak ada bukan itu, jadi keadaannya sendiri: not installed.
+    const state = !terpasang
+      ? "not installed"
+      : service.running
+        ? "running"
+        : failure
+          ? "failed"
+          : "stopped";
 
     const row = document.createElement("div");
-    row.className = `svc svc-${state}`;
+    row.className = `svc svc-${state.replace(/ /g, "-")}`;
     row.dataset.state = state;
 
     // Warna hanya penguat: keadaan yang sama juga terbaca dari teks di
@@ -794,7 +808,7 @@ function renderServices(services: ServiceStatus[]): void {
 
     // Alamat web server tetap ada di baris layanan: satu klik untuk memastikan
     // servernya menjawab, tanpa harus memilih salah satu situs.
-    const address = webAddress(service);
+    const address = terpasang ? webAddress(service) : null;
     if (!address) {
       const blank = document.createElement("span");
       // Web server yang portnya tidak terbaca tidak diberi tautan karangan:
@@ -828,6 +842,11 @@ function renderServices(services: ServiceStatus[]): void {
     // terisi service ini dan 200 baris terakhir.
     const log = document.createElement("button");
     log.className = "link-btn svc-log";
+    if (!terpasang) {
+      // Tidak ada log untuk program yang tidak ada; yang dibutuhkan jalan
+      // memasangnya, bukan tautan ke berkas yang belum pernah dibuat.
+      log.classList.add("hidden");
+    }
     log.textContent = "View log";
     log.title = `Read the last 200 lines of the ${service.display} log`;
     log.addEventListener("click", () => openLog(service.id));
@@ -837,6 +856,8 @@ function renderServices(services: ServiceStatus[]): void {
     // dan URL publik yang hanya ada selama tunnel menyala. Jalan masuknya
     // ditempel di baris layanan itu sendiri, bukan panel baru.
     if (service.id === "ngrok") {
+      // Selalu ada, terpasang atau tidak: baris ini satu-satunya jalan menyimpan
+      // token, dan tanpa token ngrok tidak pernah bisa dipakai.
       const token = document.createElement("button");
       token.className = "link-btn svc-log";
       token.textContent = "Set token...";
@@ -924,6 +945,26 @@ function renderServices(services: ServiceStatus[]): void {
     spacer.className = "spacer";
     row.appendChild(spacer);
 
+    if (!terpasang) {
+      // Bukan sakelar yang dimatikan: sakelar yang tidak bisa ditekan tetap
+      // terbaca sebagai sakelar, dan pengguna akan mencoba menekannya. Penanda
+      // diam selebar kolom sakelar menjaga kolomnya tetap lurus, dan tombol di
+      // sebelahnya membawa pengguna ke tempat pemasangannya.
+      const diam = document.createElement("span");
+      diam.className = "toggle-none";
+      diam.setAttribute("aria-hidden", "true");
+      diam.textContent = "\u2013";
+      row.appendChild(diam);
+      const pasang = document.createElement("button");
+      pasang.className = "link-btn svc-install";
+      pasang.textContent = `Install ${service.display}...`;
+      pasang.title = `Open Components to install ${service.display}`;
+      pasang.addEventListener("click", () => openComponents());
+      row.appendChild(pasang);
+      list.appendChild(row);
+      return;
+    }
+
     const toggle = document.createElement("button");
     toggle.className = service.running ? "toggle on" : "toggle";
     toggle.setAttribute("role", "switch");
@@ -993,7 +1034,7 @@ function renderServices(services: ServiceStatus[]): void {
     // menjelaskan kenapa sebuah layanan belum siap. Field ini dulu tidak
     // pernah dibaca sama sekali, jadi satu-satunya penjelasan yang ada hilang.
     const detailText = typeof service.detail === "string" ? service.detail.trim() : "";
-    if (detailText) {
+    if (detailText && terpasang) {
       // Judul baris selalu membawa keterangan penuh, termasuk saat teksnya
       // hanya mengulang keadaan yang sudah tertulis di baris itu.
       row.title = detailText;
@@ -2472,7 +2513,10 @@ function siteUrlFor(name: string, tld: string, https: boolean): string {
 
 function updateSummary(): void {
   const sites = snapshot?.sites ?? [];
-  const services = snapshot?.services ?? [];
+  // Yang dihitung hanya layanan yang benar-benar terpasang: baris "not
+  // installed" ada supaya pengguna bisa memasangnya, bukan untuk ikut dihitung
+  // sebagai layanan yang seharusnya menyala.
+  const services = (snapshot?.services ?? []).filter((service) => service.installed !== false);
   const running = services.filter((service) => service.running).length;
   const parts = [
     `${sites.length} ${sites.length === 1 ? "site" : "sites"}`,
