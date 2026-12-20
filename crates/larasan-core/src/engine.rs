@@ -304,6 +304,11 @@ pub const EKSTENSI_BAWAAN: [&str; 11] = [
 /// mendapatkannya kembali setiap aplikasi dibuka.
 const PENANDA_EKSTENSI: &str = "; larasan: default extensions enabled";
 
+/// Batas ukuran satu berkas log situs sebelum diputar, dan jumlah berkas lama
+/// yang disimpan.
+pub const BATAS_LOG_SITUS: u64 = 10 * 1024 * 1024;
+pub const SIMPAN_LOG_SITUS: usize = 3;
+
 pub struct Larasan {
     layout: Layout,
     state: State,
@@ -2182,6 +2187,32 @@ impl Larasan {
         notes
     }
 
+    /// Memutar log situs yang sudah melewati batas ukuran.
+    ///
+    /// Dipanggil sebelum layanan dinyalakan: di Windows berkas log yang sedang
+    /// dipegang Apache/Nginx tidak bisa diganti nama, dan mesin yang menyala
+    /// berhari-hari akan mengisi disk sampai situsnya berhenti tanpa sebab yang
+    /// jelas. Log yang sedang ditulis tidak pernah dihapus - ia diputar.
+    fn putar_log_situs(&mut self) -> Vec<String> {
+        let mut catatan = Vec::new();
+        let nama_situs: Vec<String> = self.state.sites.keys().cloned().collect();
+        for nama in nama_situs {
+            for jenis in ["access", "error"] {
+                let path = self.layout.logs().join(format!("{nama}-{jenis}.log"));
+                match crate::logs::putar(&path, BATAS_LOG_SITUS, SIMPAN_LOG_SITUS) {
+                    Ok(true) => catatan.push(format!(
+                        "{nama}: the {jenis} log reached {BATAS_LOG_SITUS} bytes and was rotated; {SIMPAN_LOG_SITUS} older file(s) are kept"
+                    )),
+                    Ok(false) => {}
+                    Err(err) => catatan.push(format!(
+                        "{nama}: the {jenis} log could not be rotated: {err}"
+                    )),
+                }
+            }
+        }
+        catatan
+    }
+
     /// Catatan startup untuk PostgreSQL: sisa jendela trust, aturan pemilik
     /// yang akan diganti, dan server yatim yang memakai data folder ini.
     fn catatan_postgres_start(&self) -> Vec<String> {
@@ -2688,6 +2719,7 @@ impl Larasan {
         // layanan menyala. Dulu pemindahan hanya terjadi saat panel satu situs
         // dibuka, jadi situs yang tidak pernah dibuka terus menyimpan berkas
         // catatan di folder yang disajikan web server.
+        notes.extend(self.putar_log_situs());
         notes.extend(self.catatan_postgres_start());
         let dipindah = self.pindahkan_catatan_lama_semua_situs();
         if dipindah > 0 {
@@ -8629,6 +8661,60 @@ mod tests {
             "tidak ada penggantian, jadi tidak boleh ada catatan: {:?}",
             engine.state.load_notes
         );
+    }
+
+    /// Log situs yang besar diputar, dan pemutarannya disebut di catatan
+    /// startup. Uji ini merah kalau pemutarannya hilang.
+    #[test]
+    fn log_situs_besar_diputar_dan_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine
+            .state_mut()
+            .sites
+            .insert("blog".to_string(), crate::state::SiteState::default());
+        std::fs::create_dir_all(engine.layout().logs()).expect("folder logs");
+        let log = engine.layout().logs().join("blog-access.log");
+        std::fs::write(&log, vec![b'x'; (BATAS_LOG_SITUS + 1) as usize]).expect("log besar");
+
+        let catatan = engine.putar_log_situs();
+        assert!(
+            catatan.iter().any(|baris| baris.contains("blog")
+                && baris.contains("access log")
+                && baris.contains("rotated")),
+            "pemutaran harus dilaporkan: {catatan:?}"
+        );
+        assert!(
+            !log.exists(),
+            "berkas aktif harus dipindahkan ke .1, bukan dibiarkan"
+        );
+        assert_eq!(
+            std::fs::metadata(engine.layout().logs().join("blog-access.log.1"))
+                .expect("salinan")
+                .len(),
+            BATAS_LOG_SITUS + 1,
+            "isi log lama harus utuh"
+        );
+    }
+
+    /// Log kecil tidak disentuh, dan situs tanpa log tidak menghasilkan catatan.
+    #[test]
+    fn log_kecil_tidak_diputar() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine
+            .state_mut()
+            .sites
+            .insert("blog".to_string(), crate::state::SiteState::default());
+        std::fs::create_dir_all(engine.layout().logs()).expect("folder logs");
+        let log = engine.layout().logs().join("blog-access.log");
+        std::fs::write(&log, b"kecil").expect("log kecil");
+
+        assert!(
+            engine.putar_log_situs().is_empty(),
+            "tidak ada yang diputar"
+        );
+        assert!(log.exists());
     }
 
     /// Catatan penggantian pg_hba TIDAK disusun oleh catatan startup: ia

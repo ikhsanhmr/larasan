@@ -115,6 +115,47 @@ fn count_newlines(bytes: &[u8]) -> usize {
     bytes.iter().filter(|byte| **byte == b'\n').count()
 }
 
+/// Memutar satu berkas log kalau ukurannya sudah melewati batas.
+///
+/// Berkas yang sedang ditulis TIDAK PERNAH dihapus: ia diganti nama menjadi
+/// `.1`, berkas lama digeser ke `.2`, `.3`, dan seterusnya, dan yang paling tua
+/// dibuang. Pemutaran dilakukan saat layanan berhenti (sebelum Start all),
+/// karena di Windows berkas yang sedang dipegang proses tidak bisa diganti
+/// nama.
+///
+/// Mengembalikan `true` kalau berkasnya benar-benar diputar.
+pub fn putar(path: &Path, batas: u64, simpan: usize) -> Result<bool> {
+    let ukuran = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(Error::io(path, err)),
+    };
+    if ukuran < batas {
+        return Ok(false);
+    }
+    // Tanpa simpanan, satu-satunya cara "memutar" adalah menghapus log yang
+    // sedang ditulis. Itu tidak boleh: lebih baik log tumbuh daripada hilang.
+    if simpan == 0 {
+        return Err(Error::config(
+            "a log cannot be rotated without keeping at least one older file".to_string(),
+        ));
+    }
+    let bernomor = |index: usize| {
+        let mut nama = path.as_os_str().to_os_string();
+        nama.push(format!(".{index}"));
+        std::path::PathBuf::from(nama)
+    };
+    let _ = std::fs::remove_file(bernomor(simpan));
+    for index in (1..simpan).rev() {
+        let dari = bernomor(index);
+        if dari.exists() {
+            std::fs::rename(&dari, bernomor(index + 1)).map_err(|err| Error::io(&dari, err))?;
+        }
+    }
+    std::fs::rename(path, bernomor(1)).map_err(|err| Error::io(path, err))?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +253,63 @@ mod tests {
         std::fs::write(&teks, "café sudah siap\nnpm install selesai\n").expect("tulis");
         let lines = tail(&teks, 10).expect("log teks harus terbaca");
         assert_eq!(lines[0], "café sudah siap");
+    }
+
+    fn tulis(path: &Path, ukuran: usize) {
+        std::fs::write(path, vec![b'x'; ukuran]).expect("tulis log");
+    }
+
+    /// Log di bawah batas tidak disentuh; di atas batas diputar, bukan
+    /// dihapus, dan berkas lama bergeser.
+    #[test]
+    fn log_diputar_dan_berkas_lama_digeser() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("blog-access.log");
+        tulis(&log, 10);
+        assert!(!putar(&log, 100, 3).expect("di bawah batas"));
+        assert!(log.exists(), "log kecil tidak boleh disentuh");
+        assert!(!dir.path().join("blog-access.log.1").exists());
+
+        tulis(&log, 200);
+        assert!(putar(&log, 100, 3).expect("diputar"));
+        assert!(
+            !log.exists(),
+            "berkas aktif dipindahkan, bukan dihapus lalu ditulis ulang"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("blog-access.log.1"))
+                .expect("salinan")
+                .len(),
+            200,
+            "isi lama harus utuh di .1"
+        );
+
+        // Pemutaran kedua menggeser .1 ke .2, dan jumlah berkas dibatasi.
+        tulis(&log, 200);
+        assert!(putar(&log, 100, 2).expect("diputar lagi"));
+        assert!(dir.path().join("blog-access.log.2").exists());
+        assert!(
+            !dir.path().join("blog-access.log.3").exists(),
+            "jumlah berkas lama dibatasi"
+        );
+    }
+
+    /// Berkas yang tidak ada bukan galat: situs baru belum punya log.
+    #[test]
+    fn log_yang_belum_ada_bukan_galat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("belum-ada.log");
+        assert!(!putar(&log, 100, 3).expect("tidak ada berkas"));
+    }
+
+    /// Tanpa simpanan, pemutaran ditolak: log yang sedang ditulis tidak boleh
+    /// dihapus.
+    #[test]
+    fn pemutaran_tanpa_simpanan_ditolak() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("blog-error.log");
+        tulis(&log, 200);
+        assert!(putar(&log, 100, 0).is_err());
+        assert!(log.exists(), "log tidak boleh hilang");
     }
 }
