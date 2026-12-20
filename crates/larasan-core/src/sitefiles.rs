@@ -182,6 +182,36 @@ fn pindahkan_catatan_lama(layout: &Layout, nama: &str, root: &Path) -> Option<St
     Some(isi)
 }
 
+/// Memindahkan catatan lama dari folder SEMUA situs ke folder data.
+///
+/// Dulu pemindahan hanya terjadi saat catatan satu situs dibaca, jadi situs
+/// yang panelnya tidak pernah dibuka masih menyimpan `.larasan-notes.txt` di
+/// foldernya - dan folder situs disajikan web server. Start all memanggil ini
+/// supaya lapis kedua (vhost) bukan satu-satunya penahan.
+///
+/// Mengembalikan jumlah catatan yang benar-benar berpindah (berkas baru ada
+/// dan isinya terbaca). Situs yang foldernya tidak ada atau namanya tidak sah
+/// dilewati tanpa galat: satu situs bermasalah tidak boleh menahan yang lain.
+pub fn pindahkan_catatan_lama_semua(layout: &Layout, nama_situs: &[String]) -> usize {
+    let mut dipindah = 0;
+    for nama in nama_situs {
+        let Ok(root) = root_situs(&layout.www(), nama) else {
+            continue;
+        };
+        if !root.is_dir() || path_catatan(layout, nama).is_file() {
+            continue;
+        }
+        pindahkan_catatan_lama(layout, nama, &root);
+        // Dihitung dari hasilnya, bukan dari nilai kembalian: pemindahan yang
+        // gagal menyalin tetap mengembalikan isi lama untuk dibaca, dan
+        // menghitungnya sebagai berhasil akan menutupi kebocoran yang tersisa.
+        if path_catatan(layout, nama).is_file() {
+            dipindah += 1;
+        }
+    }
+    dipindah
+}
+
 pub fn baca_catatan(layout: &Layout, nama: &str, root: &Path) -> Result<String> {
     let path = path_catatan(layout, nama);
     if !path.exists() {

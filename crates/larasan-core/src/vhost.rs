@@ -281,8 +281,18 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
     // database, .git berisi seluruh riwayat, dan catatan situs dulu ada di
     // sini. Ini lapis kedua - lapis pertama adalah tidak menyimpan berkas
     // sensitif di folder situs sama sekali.
+    // .well-known DIKECUALIKAN, sama seperti di nginx: folder itu dipakai
+    // penerbitan sertifikat (ACME http-01), dan menolaknya membuat sertifikat
+    // situs Apache tidak bisa diperbarui.
+    // Dua blok, bukan satu pola dengan lookahead: bagian yang cocok belakangan
+    // menimpa yang sebelumnya, dan pola ini tidak bergantung pada mesin regex
+    // apa pun. Pola yang ditolak httpd berarti situs Apache tidak menyala sama
+    // sekali di mesin pemilik.
     out.push_str("        <FilesMatch \"^\\\\.\">\n");
     out.push_str("            Require all denied\n");
+    out.push_str("        </FilesMatch>\n");
+    out.push_str("        <FilesMatch \"^\\\\.well-known\">\n");
+    out.push_str("            Require all granted\n");
     out.push_str("        </FilesMatch>\n");
     out.push_str("    </Directory>\n");
     out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
@@ -334,9 +344,13 @@ pub fn apache_vhost(site: &Site, settings: &Settings, layout: &Layout) -> String
         out.push_str("        AllowOverride All\n");
         out.push_str("        Require all granted\n");
         // Lapis kedua yang sama dengan blok HTTP: berkas berawalan titik tidak
-        // pernah disajikan, termasuk di HTTPS.
+        // pernah disajikan, termasuk di HTTPS, dan .well-known tetap
+        // dikecualikan supaya penerbitan sertifikat tidak ikut tertutup.
         out.push_str("        <FilesMatch \"^\\\\.\">\n");
         out.push_str("            Require all denied\n");
+        out.push_str("        </FilesMatch>\n");
+        out.push_str("        <FilesMatch \"^\\\\.well-known\">\n");
+        out.push_str("            Require all granted\n");
         out.push_str("        </FilesMatch>\n");
         out.push_str("    </Directory>\n");
         out.push_str("    Header always set X-Content-Type-Options \"nosniff\"\n");
@@ -1196,15 +1210,60 @@ mod tests {
             ("apache", apache_vhost(&site, &settings, &layout)),
             ("nginx", nginx_server(&site, &settings, &layout)),
         ] {
+            // Setiap blok (HTTP dan HTTPS) harus menolak. Hitungannya diperiksa
+            // supaya blok kedua tidak lolos hanya karena blok pertama benar.
+            let tolak =
+                teks.matches("Require all denied").count() + teks.matches("deny all").count();
+            assert_eq!(
+                tolak, 2,
+                "vhost {nama} harus menolak berkas bertitik di blok HTTP dan HTTPS:\n{teks}"
+            );
+            // Apache memakai dua blok (tolak, lalu buka .well-known lagi),
+            // nginx memakai satu pola dengan lookahead. Keduanya sah.
             assert!(
-                teks.contains("^\\\\.\"") || teks.contains("/\\.(?!well-known)"),
+                teks.contains("<FilesMatch \"^\\\\.\">") || teks.contains("/\\.(?!well-known)"),
                 "vhost {nama} harus menolak berkas berawalan titik:\n{teks}"
             );
-            assert!(
-                teks.contains("Require all denied") || teks.contains("deny all"),
-                "vhost {nama} harus menolak, bukan hanya menyebut polanya"
+            // .well-known dikecualikan di KEDUA web server: folder itu dipakai
+            // penerbitan sertifikat, dan aturan yang menolaknya membuat
+            // sertifikat situs Apache tidak bisa diperbarui.
+            assert_eq!(
+                teks.matches("well-known").count(),
+                2,
+                "vhost {nama} harus mengecualikan .well-known di blok HTTP dan HTTPS:\n{teks}"
             );
         }
+    }
+
+    /// Regresi: Apache sempat menolak SEMUA berkas berawalan titik, termasuk
+    /// .well-known, padahal komentar di sini menyebut pengecualiannya ada.
+    /// Uji ini merah kalau pengecualian itu hilang lagi.
+    #[test]
+    fn apache_mengecualikan_well_known() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_for(dir.path());
+        let settings = Settings::default();
+        let mut site = site_uji("blog");
+        site.tls = true;
+        pasang_sertifikat(&layout, "blog");
+        let teks = apache_vhost(&site, &settings, &layout);
+        // Dua blok per blok vhost (HTTP dan HTTPS): tolak semua berkas
+        // bertitik, lalu buka lagi .well-known. Tidak ada lookahead: pola itu
+        // tidak boleh bergantung pada mesin regex httpd.
+        assert_eq!(
+            teks.matches("<FilesMatch \"^\\\\.\">").count(),
+            2,
+            "Apache harus menolak berkas bertitik di blok HTTP dan HTTPS:\n{teks}"
+        );
+        assert_eq!(
+            teks.matches("<FilesMatch \"^\\\\.well-known\">").count(),
+            2,
+            "Apache harus membuka .well-known lagi di blok HTTP dan HTTPS:\n{teks}"
+        );
+        assert!(
+            !teks.contains("(?!"),
+            "pola Apache tidak boleh memakai lookahead:\n{teks}"
+        );
     }
 
     /// Tidak ada blok yang boleh memasang HSTS.

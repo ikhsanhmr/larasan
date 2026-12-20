@@ -1963,6 +1963,15 @@ impl Larasan {
         notes
     }
 
+    /// Memindahkan catatan lama dari folder setiap situs ke folder data.
+    ///
+    /// Dipanggil Start all, jadi berlaku untuk situs yang panelnya belum
+    /// pernah dibuka. Mengembalikan jumlah catatan yang benar-benar pindah.
+    pub fn pindahkan_catatan_lama_semua_situs(&self) -> usize {
+        let nama: Vec<String> = self.state().sites.keys().cloned().collect();
+        crate::sitefiles::pindahkan_catatan_lama_semua(&self.layout, &nama)
+    }
+
     /// Menyiapkan data directory database sekali saja.
     ///
     /// Idempoten: kalau data directory sudah berisi tabel sistem, tidak
@@ -2109,7 +2118,14 @@ impl Larasan {
         if tadinya_menyala {
             let _ = self.manager.stop(crate::postgres::ID);
         }
-        self.manager.start(crate::postgres::ID)?;
+        // Butir 1: kalau server gagal dinyalakan, `?` dulu keluar dengan
+        // pg_hba.conf masih berisi aturan trust di disk. Aturan Larasan
+        // dikembalikan lebih dulu, baru galatnya dilaporkan.
+        if let Err(err) = self.manager.start(crate::postgres::ID) {
+            let _ = self.manager.stop(crate::postgres::ID);
+            let _ = crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes());
+            return Err(err);
+        }
 
         // 2. Sandi: pakai yang sudah tersimpan, atau buat baru.
         let (sandi, sandi_baru) = match crate::secret::read(&sandi_path) {
@@ -2134,6 +2150,13 @@ impl Larasan {
             // Jalur sementara tetap ditutup sebelum galat dilaporkan: kalau
             // tidak, trust tertinggal justru saat perbaikannya gagal.
             let _ = crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes());
+            // Butir 2: server yang baru dinyalakan sudah MEMBACA pg_hba
+            // sementara (trust) saat menyala. Menutup berkasnya saja tidak
+            // menutup sambungannya: prosesnya tetap menerima sambungan tanpa
+            // sandi sampai dihentikan, dan tidak ada jalur lain yang
+            // menghentikannya karena start_all hanya mencatat gagal lalu
+            // lanjut. Jadi server dihentikan di sini.
+            let _ = self.manager.stop(crate::postgres::ID);
             // Sandi yang baru dibuat dan tidak sempat dipakai HARUS dibuang:
             // menyimpannya berarti aplikasi memegang sandi yang tidak dikenal
             // server, dan pengguna terkunci dari database-nya sendiri.
@@ -2249,6 +2272,16 @@ impl Larasan {
 
     pub fn start_all(&mut self, fetcher: &dyn crate::download::Fetcher) -> ActionReport {
         let mut notes = self.periksa_tls_situs();
+        // Catatan lama di folder situs dipindahkan untuk SEMUA situs sebelum
+        // layanan menyala. Dulu pemindahan hanya terjadi saat panel satu situs
+        // dibuka, jadi situs yang tidak pernah dibuka terus menyimpan berkas
+        // catatan di folder yang disajikan web server.
+        let dipindah = self.pindahkan_catatan_lama_semua_situs();
+        if dipindah > 0 {
+            notes.push(format!(
+                "{dipindah} site note(s) moved out of the site folder"
+            ));
+        }
         notes.extend(self.rebuild_specs());
         let mut report = ActionReport {
             notes,
@@ -7829,6 +7862,190 @@ mod tests {
 
     /// Layanan PostgreSQL muncul di blok Services dengan port dari
     /// postgresql.conf, bukan angka di pengaturan.
+    /// Menyiapkan klaster PostgreSQL tiruan: penanda klaster siap, pg_hba
+    /// lama (trust), dan tanpa berkas kata sandi. Ini keadaan klaster yang
+    /// dibuat versi sebelum perbaikan F2.
+    fn klaster_postgres_lama(engine: &mut Larasan) -> std::path::PathBuf {
+        let data = crate::postgres::datadir(engine.layout());
+        std::fs::create_dir_all(&data).expect("datadir");
+        std::fs::write(data.join("PG_VERSION"), "17\n").expect("penanda");
+        std::fs::write(
+            crate::postgres::hba_path(&data),
+            "host all all 127.0.0.1/32 trust\n",
+        )
+        .expect("hba lama");
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        data
+    }
+
+    /// Butir 1: kalau server gagal dinyalakan, pg_hba.conf TIDAK boleh
+    /// ditinggal berisi aturan trust di disk. Uji ini merah kalau pemulihan
+    /// itu hilang.
+    #[test]
+    fn start_gagal_mengembalikan_pg_hba_ke_aturan_larasan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        // psql ada (pemeriksaan awal lolos), tetapi program server tidak ada
+        // sehingga start pasti gagal.
+        std::fs::write(
+            versi.join("bin").join(crate::platform::exe_name("psql")),
+            "stub",
+        )
+        .expect("psql");
+        engine.rebuild_specs();
+
+        let hasil = engine.pastikan_postgres_berkata_sandi();
+        assert!(hasil.is_err(), "start yang gagal harus dilaporkan");
+        let hba = std::fs::read_to_string(crate::postgres::hba_path(&data)).expect("hba");
+        assert!(
+            !hba.contains("trust"),
+            "pg_hba.conf tidak boleh ditinggal berisi trust:\n{hba}"
+        );
+        assert!(
+            crate::postgres::hba_sesuai(&hba),
+            "pg_hba.conf harus kembali ke aturan Larasan:\n{hba}"
+        );
+    }
+
+    /// Butir 2: kalau ALTER ROLE gagal, server yang baru dinyalakan sudah
+    /// membaca pg_hba sementara (trust) saat menyala. Menutup berkasnya saja
+    /// tidak menutup sambungannya, jadi server itu HARUS berhenti. Uji ini
+    /// memakai proses sungguhan dan membuktikan prosesnya hilang, bukan hanya
+    /// bahwa galatnya dikembalikan.
+    #[cfg(unix)]
+    #[test]
+    fn alter_role_gagal_menghentikan_server_yang_baru_dinyalakan() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let data = klaster_postgres_lama(&mut engine);
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        // Server tiruan yang benar-benar berjalan, dan menulis pid-nya supaya
+        // uji bisa membuktikan prosesnya berhenti.
+        let server = versi
+            .join("bin")
+            .join(crate::platform::exe_name("postgres"));
+        // Jalur pid absolut: proses dijalankan dengan folder kerja lain, jadi
+        // "$0.pid" bisa mendarat di tempat yang tidak dibaca uji ini.
+        let pid_berkas = dir.path().join("server.pid");
+        std::fs::write(
+            &server,
+            format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 60\n",
+                pid_berkas.display()
+            ),
+        )
+        .expect("server");
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        // psql tiruan yang menolak: ALTER ROLE dianggap gagal.
+        let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        std::fs::write(
+            &psql,
+            "#!/bin/sh\necho 'FATAL: password authentication failed' >&2\nexit 1\n",
+        )
+        .expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        engine.rebuild_specs();
+
+        let hasil = engine.pastikan_postgres_berkata_sandi();
+        assert!(
+            hasil.is_err(),
+            "ALTER ROLE yang gagal harus dilaporkan sebagai galat"
+        );
+
+        // Server benar-benar menyala sebelum galat dilaporkan.
+        let pid_teks = std::fs::read_to_string(&pid_berkas).unwrap_or_default();
+        let pid: u32 = pid_teks
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("server tiruan harus menulis pid, isinya {pid_teks:?}"));
+        assert!(
+            !engine
+                .manager
+                .status(crate::postgres::ID)
+                .map(|status| status.running)
+                .unwrap_or(false),
+            "manager harus melaporkan server sudah berhenti"
+        );
+        // Bukti proses, bukan hanya status: `kill -0` berhasil berarti proses
+        // masih hidup dan masih menerima sambungan tanpa sandi.
+        let hidup = std::process::Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        assert!(
+            !hidup,
+            "proses server (pid {pid}) harus benar-benar berhenti, bukan hanya dilupakan"
+        );
+
+        let hba = std::fs::read_to_string(crate::postgres::hba_path(&data)).expect("hba");
+        assert!(
+            crate::postgres::hba_sesuai(&hba),
+            "pg_hba.conf harus kembali ke aturan Larasan:\n{hba}"
+        );
+        assert!(
+            !crate::postgres::superuser_password_path(engine.layout()).is_file(),
+            "sandi baru yang tidak sempat dipakai harus dibuang"
+        );
+    }
+
+    /// Catatan lama dipindahkan untuk SEMUA situs saat Start all, bukan hanya
+    /// untuk situs yang panelnya dibuka. Uji ini merah kalau migrasi kembali
+    /// hanya berjalan saat catatan dibaca.
+    #[test]
+    fn catatan_lama_semua_situs_dipindahkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for nama in ["blog", "toko"] {
+            let root = engine.layout().www().join(nama);
+            std::fs::create_dir_all(&root).expect("folder situs");
+            std::fs::write(
+                root.join(crate::sitefiles::NAMA_CATATAN_LAMA),
+                format!("catatan {nama}"),
+            )
+            .expect("catatan lama");
+            engine
+                .state_mut()
+                .sites
+                .insert(nama.to_string(), crate::state::SiteState::default());
+        }
+        // Situs tanpa catatan lama tidak boleh membuat fungsi ini galat.
+        engine
+            .state_mut()
+            .sites
+            .insert("kosong".to_string(), crate::state::SiteState::default());
+
+        let dipindah = engine.pindahkan_catatan_lama_semua_situs();
+        assert_eq!(dipindah, 2, "dua situs punya catatan lama");
+        for nama in ["blog", "toko"] {
+            let root = engine.layout().www().join(nama);
+            assert!(
+                !root.join(crate::sitefiles::NAMA_CATATAN_LAMA).exists(),
+                "berkas catatan lama tidak boleh tertinggal di folder situs {nama}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(crate::sitefiles::path_catatan(engine.layout(), nama))
+                    .expect("catatan baru"),
+                format!("catatan {nama}")
+            );
+        }
+    }
+
     #[test]
     fn layanan_postgres_memakai_port_dari_postgresql_conf() {
         let dir = crate::testutil::tempdir_aman();
