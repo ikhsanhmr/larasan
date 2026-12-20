@@ -5518,6 +5518,15 @@ impl Larasan {
                     database,
                 ))
             }
+            "postgres" => {
+                let root = self
+                    .active_dir(crate::postgres::ID)
+                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
+                let port = crate::port_aktif::baca_postgres(&self.layout)
+                    .utama()
+                    .unwrap_or(crate::postgres::DEFAULT_PORT);
+                Ok(backup::postgres_dump(&self.layout, port, &root, database))
+            }
             other => Err(Error::config(format!("unknown database engine: {other}"))),
         }
     }
@@ -8661,6 +8670,59 @@ mod tests {
             "tidak ada penggantian, jadi tidak boleh ada catatan: {:?}",
             engine.state.load_notes
         );
+    }
+
+    /// Backup PostgreSQL memakai pg_dump dari komponen yang terpasang, dengan
+    /// bentuk yang sama seperti backup MySQL: penjaga kerja tunggal, berkas
+    /// sementara, dan port dari konfigurasi.
+    #[test]
+    fn dump_postgres_memakai_pg_dump_dan_port_konfigurasi() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "#port = 5432\nport = 5437\n").expect("conf");
+        engine.rebuild_specs();
+
+        let command = engine
+            .dump_command("postgres", "larasan")
+            .expect("perintah");
+        assert!(
+            command
+                .program
+                .ends_with(crate::platform::exe_name("pg_dump")),
+            "programnya pg_dump: {}",
+            command.program.display()
+        );
+        assert!(
+            command.args.iter().any(|arg| arg == "5437"),
+            "port harus dari postgresql.conf: {:?}",
+            command.args
+        );
+        assert!(
+            command.dest.to_string_lossy().contains("postgres-larasan"),
+            "berkas backup menyebut mesinnya: {}",
+            command.dest.display()
+        );
+
+        // Penjaga kerja tunggal berlaku juga untuk PostgreSQL.
+        engine.mulai_sibuk("restore").expect("penanda");
+        assert!(
+            engine.backup_now("postgres", "larasan").is_err(),
+            "backup tidak boleh jalan saat restore berjalan"
+        );
+        engine.selesai_sibuk();
     }
 
     /// Log situs yang besar diputar, dan pemutarannya disebut di catatan
