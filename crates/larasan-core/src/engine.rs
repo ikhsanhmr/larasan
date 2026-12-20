@@ -481,6 +481,10 @@ fn waktu_mulai_proses(pid: u32) -> Option<u64> {
     }
 }
 
+/// Waktu sekarang dalam detik epoch. Hanya dipakai perhitungan waktu mulai
+/// proses di jalur unix, jadi cfg-nya sama dengan pemakainya: fungsi yang mati
+/// di build Windows membuat clippy -D warnings gagal di sana.
+#[cfg(unix)]
 fn now_epoch() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1980,6 +1984,15 @@ impl Larasan {
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
             if crate::postgres::sudah_ada(&stderr) {
                 continue;
+            }
+            // Sandi yang ditolak server adalah keadaan RUSAK, bukan "belum
+            // siap": klaster ada, server jalan, dan setiap sambungan gagal.
+            // Panel tidak boleh menampilkannya sebagai sehat.
+            if crate::postgres::galat_autentikasi(&stderr) {
+                return Err(crate::postgres::galat_sandi_ditolak(
+                    &crate::postgres::datadir(&self.layout),
+                    stderr.trim(),
+                ));
             }
             return Err(Error::config(format!(
                 "PostgreSQL refused the sample database: {}",

@@ -503,6 +503,29 @@ pub fn hba_sementara_tertinggal(isi: &str) -> bool {
     isi.contains("sementara oleh Larasan")
 }
 
+/// Apakah keluaran psql berarti server menolak autentikasi.
+///
+/// Keadaan ini bukan "database belum siap" biasa: klaster ada, server jalan,
+/// dan sandi yang Larasan simpan tidak diterima. Panel yang menampilkan
+/// keadaan sehat membuat pengguna baru tahu saat ada yang mencoba memakainya.
+pub fn galat_autentikasi(keluaran: &str) -> bool {
+    let kecil = keluaran.to_ascii_lowercase();
+    kecil.contains("password authentication failed")
+        || kecil.contains("no password supplied")
+        || kecil.contains("authentication failed")
+}
+
+/// Galat untuk keadaan "sandi tersimpan ditolak server".
+///
+/// Kalimatnya menyebut sebabnya dan apa yang bisa dilakukan, bukan meneruskan
+/// keluaran vendor apa adanya.
+pub fn galat_sandi_ditolak(datadir: &Path, sebab: &str) -> Error {
+    Error::config(format!(
+        "PostgreSQL in {} is running but it rejects the superuser password Larasan has stored, so the database cannot be used yet: {sebab}. The usual cause is a secrets folder restored from an older backup, or a superuser password changed by hand. Press Repair on PostgreSQL in Components, or start Larasan again so it sets a new password.",
+        datadir.display()
+    ))
+}
+
 /// Apakah klaster yang sudah ada masih perlu diberi kata sandi.
 ///
 /// Dua keadaan yang harus diperbaiki: belum ada berkas kata sandi superuser
@@ -914,6 +937,36 @@ mod tests {
             waktu_mulai_berkas: asli.waktu_mulai_berkas,
             exe_diharapkan: asli.exe_diharapkan,
         }
+    }
+
+    /// Butir 7: penolakan autentikasi dikenali, dan kalimatnya menyebut sebab
+    /// serta jalan keluarnya. Uji ini merah kalau pengenalnya dilepas.
+    #[test]
+    fn penolakan_autentikasi_dikenali_dan_dijelaskan() {
+        for teks in [
+            "psql: error: FATAL:  password authentication failed for user \"postgres\"",
+            "FATAL: no password supplied",
+            "authentication failed for user postgres",
+        ] {
+            assert!(galat_autentikasi(teks), "harus dikenali: {teks}");
+        }
+        // Galat lain bukan penolakan autentikasi.
+        assert!(!galat_autentikasi("database \"larasan\" already exists"));
+        assert!(!galat_autentikasi("could not connect to server"));
+        assert!(!galat_autentikasi(""));
+
+        let pesan =
+            galat_sandi_ditolak(Path::new("/data/pgdata"), "password authentication failed")
+                .to_string();
+        assert!(
+            pesan.contains("rejects the superuser password"),
+            "pesan harus menyebut sandi ditolak: {pesan}"
+        );
+        assert!(pesan.contains("Repair"), "jalan keluarnya disebut: {pesan}");
+        assert!(
+            pesan.contains("secrets folder"),
+            "sebab yang paling mungkin disebut: {pesan}"
+        );
     }
 
     #[test]
