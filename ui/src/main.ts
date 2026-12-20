@@ -33,6 +33,11 @@ type ServiceStatus = {
   detail: string;
   /** Port yang tertulis di konfigurasi service, kalau backend mengirimnya. */
   port_aktif?: PortTerbaca | null;
+  /**
+   * Apakah layanan ini punya program yang bisa dinyalakan. Backend menghitung
+   * dari disk. Tanpa medan ini (data lama) layanan dianggap terpasang.
+   */
+  installed?: boolean;
 };
 
 type PortInfo = { port: number; free: boolean; state: string };
@@ -726,10 +731,19 @@ function renderServices(services: ServiceStatus[]): void {
       serviceFailures.delete(service.id);
     }
     const failure = serviceFailures.get(service.id);
-    const state = service.running ? "running" : failure ? "failed" : "stopped";
+    const terpasang = service.installed !== false;
+    // "stopped" berarti terpasang dan tinggal dinyalakan. Layanan yang
+    // programnya tidak ada bukan itu, jadi keadaannya sendiri: not installed.
+    const state = !terpasang
+      ? "not installed"
+      : service.running
+        ? "running"
+        : failure
+          ? "failed"
+          : "stopped";
 
     const row = document.createElement("div");
-    row.className = `svc svc-${state}`;
+    row.className = `svc svc-${state.replace(/ /g, "-")}`;
     row.dataset.state = state;
 
     // Warna hanya penguat: keadaan yang sama juga terbaca dari teks di
@@ -794,7 +808,7 @@ function renderServices(services: ServiceStatus[]): void {
 
     // Alamat web server tetap ada di baris layanan: satu klik untuk memastikan
     // servernya menjawab, tanpa harus memilih salah satu situs.
-    const address = webAddress(service);
+    const address = terpasang ? webAddress(service) : null;
     if (!address) {
       const blank = document.createElement("span");
       // Web server yang portnya tidak terbaca tidak diberi tautan karangan:
@@ -824,19 +838,39 @@ function renderServices(services: ServiceStatus[]): void {
       row.appendChild(open);
     }
 
+    // Satu kolom tindakan untuk semua baris, urut dari yang paling masuk akal
+    // dilakukan: memasang dulu kalau belum terpasang, lalu membaca log, lalu
+    // menyimpan token. Dulu ketiganya tersebar di tiga kolom berbeda, dan mata
+    // pengguna tidak tahu mana yang harus dibaca lebih dulu.
+    const actions = document.createElement("span");
+    actions.className = "svc-actions";
+    if (!terpasang) {
+      const pasang = document.createElement("button");
+      pasang.className = "link-btn svc-action";
+      pasang.textContent = `Install ${service.display}...`;
+      pasang.title = `Open Components to install ${service.display}`;
+      pasang.addEventListener("click", () => openComponents());
+      actions.appendChild(pasang);
+    }
     // Jalan pintas ke log: jendela yang sama dengan menu Tools > Log, sudah
-    // terisi service ini dan 200 baris terakhir.
-    const log = document.createElement("button");
-    log.className = "link-btn svc-log";
-    log.textContent = "View log";
-    log.title = `Read the last 200 lines of the ${service.display} log`;
-    log.addEventListener("click", () => openLog(service.id));
-    row.appendChild(log);
+    // terisi service ini dan 200 baris terakhir. Tidak ada log untuk program
+    // yang tidak ada, jadi tautannya tidak ditawarkan.
+    if (terpasang) {
+      const log = document.createElement("button");
+      log.className = "link-btn svc-action svc-log";
+      log.textContent = "View log";
+      log.title = `Read the last 200 lines of the ${service.display} log`;
+      log.addEventListener("click", () => openLog(service.id));
+      actions.appendChild(log);
+    }
+    row.appendChild(actions);
 
     // ngrok punya dua hal yang tidak dimiliki layanan lain: token rahasia
     // dan URL publik yang hanya ada selama tunnel menyala. Jalan masuknya
     // ditempel di baris layanan itu sendiri, bukan panel baru.
     if (service.id === "ngrok") {
+      // Selalu ada, terpasang atau tidak: baris ini satu-satunya jalan menyimpan
+      // token, dan tanpa token ngrok tidak pernah bisa dipakai.
       const token = document.createElement("button");
       token.className = "link-btn svc-log";
       token.textContent = "Set token...";
@@ -878,8 +912,8 @@ function renderServices(services: ServiceStatus[]): void {
           await refresh();
         })();
       });
-      row.appendChild(token);
-      row.appendChild(tokenState);
+      actions.appendChild(token);
+      actions.appendChild(tokenState);
       // Keadaan token dibaca dari backend, bukan dari teks yang pernah
       // diketik: setelah aplikasi dibuka ulang pun penandanya tetap benar.
       void call<boolean>("ngrok_has_token")
@@ -923,6 +957,20 @@ function renderServices(services: ServiceStatus[]): void {
     const spacer = document.createElement("span");
     spacer.className = "spacer";
     row.appendChild(spacer);
+
+    if (!terpasang) {
+      // Bukan sakelar yang dimatikan: sakelar yang tidak bisa ditekan tetap
+      // terbaca sebagai sakelar, dan pengguna akan mencoba menekannya. Penanda
+      // diam selebar kolom sakelar menjaga kolomnya tetap lurus, dan tombol di
+      // sebelahnya membawa pengguna ke tempat pemasangannya.
+      const diam = document.createElement("span");
+      diam.className = "toggle-none";
+      diam.setAttribute("aria-hidden", "true");
+      diam.textContent = "\u2013";
+      row.appendChild(diam);
+      list.appendChild(row);
+      return;
+    }
 
     const toggle = document.createElement("button");
     toggle.className = service.running ? "toggle on" : "toggle";
@@ -993,7 +1041,7 @@ function renderServices(services: ServiceStatus[]): void {
     // menjelaskan kenapa sebuah layanan belum siap. Field ini dulu tidak
     // pernah dibaca sama sekali, jadi satu-satunya penjelasan yang ada hilang.
     const detailText = typeof service.detail === "string" ? service.detail.trim() : "";
-    if (detailText) {
+    if (detailText && terpasang) {
       // Judul baris selalu membawa keterangan penuh, termasuk saat teksnya
       // hanya mengulang keadaan yang sudah tertulis di baris itu.
       row.title = detailText;
@@ -1166,7 +1214,9 @@ let panelSegarkanBerikut: (() => void) | null = null;
 /// Catatan situs yang sedang dibuka. Panel situs dibangun ulang saat jendela
 /// kembali fokus, dan tanpa simpanan ini berkas catatan dibaca ulang dan
 /// ketikan yang belum disimpan ikut terhapus.
-let catatanSitus: { name: string; text: string; sudahDibaca: boolean } | null = null;
+let catatanSitus:
+  | { name: string; text: string; sudahDibaca: boolean; tersimpan: string | null }
+  | null = null;
 
 function segarkanPanelTerbuka(): void {
   if (!el("panel").classList.contains("hidden")) {
@@ -2470,7 +2520,10 @@ function siteUrlFor(name: string, tld: string, https: boolean): string {
 
 function updateSummary(): void {
   const sites = snapshot?.sites ?? [];
-  const services = snapshot?.services ?? [];
+  // Yang dihitung hanya layanan yang benar-benar terpasang: baris "not
+  // installed" ada supaya pengguna bisa memasangnya, bukan untuk ikut dihitung
+  // sebagai layanan yang seharusnya menyala.
+  const services = (snapshot?.services ?? []).filter((service) => service.installed !== false);
   const running = services.filter((service) => service.running).length;
   const parts = [
     `${sites.length} ${sites.length === 1 ? "site" : "sites"}`,
@@ -3158,9 +3211,15 @@ function openSiteDetail(name: string): void {
 
     const head = document.createElement("div");
     head.className = "site-detail-head";
-    const crumb = document.createElement("p");
+    // Remah ini terbaca seperti jalan kembali, jadi ia harus benar-benar jadi
+    // jalan kembali: satu klik sama dengan menekan Close.
+    const crumb = document.createElement("button");
+    crumb.type = "button";
     crumb.className = "site-crumb";
     crumb.textContent = "Sites";
+    crumb.title = "Back to all sites";
+    crumb.setAttribute("aria-label", "Back to all sites");
+    crumb.addEventListener("click", () => closePanel());
     const title = document.createElement("h2");
     title.className = "site-detail-name";
     title.textContent = site.name;
@@ -3612,7 +3671,15 @@ function openSiteDetail(name: string): void {
     httpsLabel.textContent = "HTTPS";
     const httpsValue = document.createElement("p");
     httpsValue.className = "site-card-value";
-    if (site.tls) {
+    // Keadaan bermasalah tidak boleh dimulai dengan kata "On" sendirian:
+    // pembaca menangkap "On" lebih dulu daripada masalahnya. Kalimat masalahnya
+    // yang memimpin, tanpa lencana "On" di sebelahnya.
+    const tlsMasalah = tlsProblem(site);
+    if (site.tls && tlsMasalah) {
+      httpsValue.classList.add("site-card-problem");
+      httpsValue.textContent = tlsMasalah;
+      httpsValue.setAttribute("role", "alert");
+    } else if (site.tls) {
       const badge = document.createElement("span");
       badge.className = "badge";
       badge.innerHTML = ICONS.lock;
@@ -3623,8 +3690,11 @@ function openSiteDetail(name: string): void {
     }
     const httpsHint = document.createElement("p");
     httpsHint.className = "site-card-hint";
+    // Kalau backend melaporkan masalah sertifikat, kartu ini TIDAK boleh
+    // menulis "trusted": kalimat itu salah dan pengguna mempercayainya. Kalimat
+    // masalahnya sudah memimpin di baris nilai, jadi keterangan di sini kosong.
     httpsHint.textContent = site.tls
-      ? "The local certificate is trusted by Windows."
+      ? (tlsMasalah ? "" : "The local certificate is trusted by Windows.")
       : "Turn it on to get a local certificate for this site.";
     httpsBox.append(httpsLabel, httpsValue, httpsHint);
     if (!site.tls) {
@@ -3729,10 +3799,38 @@ function openSiteDetail(name: string): void {
 
     // Catatan yang belum pernah ditulis berarti kosong, bukan galat. Berkasnya
     // hanya dibaca sekali per panel; penyegaran memakai simpanan di atas.
+    // Status di sebelah tombol menyebut keadaan yang sesungguhnya: "Saved
+    // HH:MM" sesudah simpan berhasil, dan "Unsaved changes" selama isi kotak
+    // berbeda dari teks yang terakhir tersimpan.
+    let stempelTersimpan = "";
+    const tampilkanStatus = (): void => {
+      const tersimpan = catatanSitus?.tersimpan ?? "";
+      const kotor = notesInput.value !== tersimpan;
+      notesStatus.textContent = kotor ? "Unsaved changes" : stempelTersimpan;
+    };
+    notesInput.addEventListener("input", () => {
+      // Draf disimpan sambil mengetik. Panel ini dibangun ulang saat jendela
+      // kembali fokus dan saat status layanan diperbarui, bukan hanya saat
+      // Close: tanpa draf, ketikan di tengah kalimat hilang tanpa peringatan.
+      if (catatanSitus && catatanSitus.name === site.name) {
+        catatanSitus.text = notesInput.value;
+        catatanSitus.sudahDibaca = true;
+      } else {
+        catatanSitus = {
+          name: site.name,
+          text: notesInput.value,
+          sudahDibaca: true,
+          tersimpan: null,
+        };
+      }
+      tampilkanStatus();
+    });
+
     const simpanan = catatanSitus && catatanSitus.name === site.name ? catatanSitus : null;
     if (simpanan && simpanan.sudahDibaca) {
       notesInput.value = simpanan.text;
       notesStatus.textContent = "";
+      tampilkanStatus();
       saveNotes.disabled = false;
     } else {
       void (async () => {
@@ -3740,7 +3838,12 @@ function openSiteDetail(name: string): void {
           const text = await invoke<string>("read_site_notes", { name: site.name });
           notesInput.value = typeof text === "string" ? text : "";
           notesStatus.textContent = "";
-          catatanSitus = { name: site.name, text: notesInput.value, sudahDibaca: true };
+          catatanSitus = {
+            name: site.name,
+            text: notesInput.value,
+            sudahDibaca: true,
+            tersimpan: notesInput.value,
+          };
         } catch (error) {
           notesStatus.textContent = `Larasan could not read the notes: ${String(error)}`;
         } finally {
@@ -3757,7 +3860,14 @@ function openSiteDetail(name: string): void {
           await call("write_site_notes", { name: site.name, text: notesInput.value });
           const now = new Date();
           const stamp = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-          notesStatus.textContent = `Saved ${stamp}`;
+          stempelTersimpan = `Saved ${stamp}`;
+          catatanSitus = {
+            name: site.name,
+            text: notesInput.value,
+            sudahDibaca: true,
+            tersimpan: notesInput.value,
+          };
+          notesStatus.textContent = stempelTersimpan;
         } catch {
           // call() menampilkan pesan backend apa adanya, termasuk penolakan
           // karena catatan lebih dari 1 MB.
@@ -5737,8 +5847,14 @@ function openProfiles(): void {
       // (node, python, postgres dari versi sebelumnya). Barisnya harus
       // mengatakannya, dan Start-nya tidak boleh menawarkan sesuatu yang pasti
       // gagal.
-      const dikenal = new Set((snapshot?.services ?? []).map((service) => service.id));
-      const takDidukung = profile.services.filter((id) => !dikenal.has(id));
+      // Yang menentukan "tidak didukung" adalah kemampuan Larasan menjalankan
+      // layanan itu, bukan apakah komponennya sedang terpasang dan bukan apakah
+      // layanannya sedang punya baris. Dulu daftar ini diambil dari
+      // snapshot.services, yang hanya memuat layanan yang punya program, jadi
+      // nginx yang terpasang pun dilaporkan "not supported" asal ia bukan web
+      // server yang sedang dipakai.
+      const DIDUKUNG = new Set(["apache", "nginx", "php", "mysql", "postgres"]);
+      const takDidukung = profile.services.filter((id) => !DIDUKUNG.has(id));
       if (takDidukung.length > 0) {
         bits.push(`not supported: ${takDidukung.join(", ")}`);
       }
@@ -6093,6 +6209,39 @@ const ACTION_BUTTONS = [
   "btn-update",
 ];
 
+/// Tombol dan kolom yang hanya berguna kalau data sudah terbaca.
+///
+/// Saat kartu galat tampil, ketiganya pasti gagal: pencarian menyaring daftar
+/// yang tidak ada, Sync menyegarkan data yang gagal dibaca, dan New site butuh
+/// data folder yang sedang tidak terbaca. Tombol yang pasti gagal lebih buruk
+/// daripada tombol yang tidak ada.
+const DATA_ACTIONS = ["btn-sync", "btn-new-site"];
+const DATA_SEARCH = "site-search";
+const ALASAN_TANPA_DATA = "Larasan has no data loaded yet";
+
+function setDataActionsEnabled(enabled: boolean): void {
+  for (const id of DATA_ACTIONS) {
+    const node = document.getElementById(id);
+    if (node instanceof HTMLButtonElement) {
+      node.disabled = !enabled;
+      if (enabled) {
+        node.removeAttribute("title");
+      } else {
+        node.title = ALASAN_TANPA_DATA;
+      }
+    }
+  }
+  const cari = document.getElementById(DATA_SEARCH);
+  if (cari instanceof HTMLInputElement) {
+    cari.disabled = !enabled;
+    if (enabled) {
+      cari.removeAttribute("title");
+    } else {
+      cari.title = ALASAN_TANPA_DATA;
+    }
+  }
+}
+
 function setActionsEnabled(enabled: boolean): void {
   for (const id of ACTION_BUTTONS) {
     const node = document.getElementById(id);
@@ -6142,6 +6291,13 @@ function renderFatalError(
   box.innerHTML = "";
   box.classList.remove("hidden");
 
+  // Seluruh isi dashboard yang butuh data disembunyikan lewat kelas ini: kepala
+  // Services dengan Stop all, kepala tabel situs, dan tombol yang pasti gagal
+  // selama data belum terbaca.
+  el("dashboard").classList.add("dashboard--fatal");
+  const ringkasan = el("page-summary");
+  ringkasan.textContent = "";
+  setDataActionsEnabled(false);
   const title = document.createElement("h2");
   title.textContent = "Larasan could not read its data folder";
   const text = document.createElement("p");
@@ -6278,6 +6434,8 @@ function renderSnapshot(next: Snapshot): void {
   jalurFatal = "buka";
   karantinaFatal = null;
   el("dashboard-error").classList.add("hidden");
+  el("dashboard").classList.remove("dashboard--fatal");
+  setDataActionsEnabled(true);
   setActionsEnabled(true);
   applyTheme(next.settings.theme);
 

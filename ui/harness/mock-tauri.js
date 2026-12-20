@@ -87,49 +87,108 @@
     elevated: false,
     hosts_path: "C:\\Windows\\System32\\drivers\\etc\\hosts",
     notes: [],
+    // Medan Snapshot yang sebelumnya tidak pernah dikirim mock, padahal backend
+    // mengirimnya: tanpa ini, keadaan hosts hanya-baca, peringatan OneDrive,
+    // peringatan lokasi, dan migrasi folder data yang gagal tidak pernah bisa
+    // dirender.
+    www_path: "C:\\laragon\\www",
+    hosts_hanya_baca: PARAMS.get("hostsreadonly") === "1",
+    peringatan_onedrive: PARAMS.get("onedrive") === "1"
+      ? "Your projects are stored in C:\\Users\\Muhammad Ikhsan\\Documents\\laragon, inside OneDrive. Everything there is uploaded to the cloud, including .env files with database passwords. Larasan does not move anything by itself: keep Documents, or choose another folder for projects."
+      : null,
+    peringatan_lokasi: null,
+    migrasi_gagal: PARAMS.get("migrasigagal") === "1"
+      ? "Access is denied. (os error 5) while moving C:\\Users\\Muhammad Ikhsan\\Documents\\laragon\\data to D:\\Larasan\\data: the destination folder is open in another program"
+      : null,
+    folder_data_lama: PARAMS.get("migrasigagal") === "1" ? "C:\\Users\\Muhammad Ikhsan\\Documents\\laragon\\data" : null,
+    folder_data_baru: PARAMS.get("migrasigagal") === "1" ? "D:\\Larasan\\data" : null,
     settings: {
       tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
-      php_fastcgi_port: 9000, web_server: "apache",
+      php_fastcgi_port: 9000, web_server: PARAMS.get("web") === "nginx" ? "nginx" : "apache",
       hosts_path: null, backup_keep: 7, backup_interval_hours: 6, autostart_on_launch: false,
       system_php_dir: null, theme: "light", auto_download_updates: true
     },
     // port_aktif: port yang dibaca backend dari konfigurasi yang dipakai,
     // bukan angka pengaturan. Port yang tidak terbaca dikirim sebagai daftar
     // kosong beserta berkas yang dicoba.
-    services: [
-      {
-        id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443],
-        uptime_secs: 930, detail: "running",
-        port_aktif: PARAMS.get("portaktif") === "unknown"
-          ? { ports: [], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: "httpd.conf could not be read: access is denied" }
-          : PARAMS.get("portaktif") === "beda"
-            ? { ports: [8081, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
-            : { ports: [80, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
-      },
-      { id: "nginx", display: "Nginx", running: false, pid: null, ports: [8080], uptime_secs: null, detail: "not installed" },
-      {
+    // Daftar layanan mengikuti kontrak backend, bukan keadaan karangan.
+    // rebuild_specs hanya membuat spec untuk layanan yang programnya ada,
+    // hanya web server yang sedang dipilih yang punya baris, dan ngrok hanya
+    // punya spec kalau tokennya sudah tersimpan. Layanan yang tidak memenuhi
+    // syarat itu TIDAK punya baris sama sekali - itulah keadaan yang harus
+    // diukur, bukan baris "not installed" yang tidak pernah dikirim backend.
+    services: (() => {
+      const web = PARAMS.get("web") === "nginx" ? "nginx" : "apache";
+      const nginxTerpasang = PARAMS.get("nginxada") === "1";
+      const baris = [];
+      if (web === "apache") {
+        baris.push({
+          id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443],
+          uptime_secs: 930, detail: "running", installed: true,
+          port_aktif: PARAMS.get("portaktif") === "unknown"
+            ? { ports: [], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: "httpd.conf could not be read: access is denied" }
+            : PARAMS.get("portaktif") === "beda"
+              ? { ports: [8081, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
+              : { ports: [80, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
+        });
+      } else if (nginxTerpasang) {
+        baris.push({
+          id: "nginx", display: "Nginx", running: true, pid: 4418, ports: [80, 443],
+          uptime_secs: 930, detail: "running", installed: true,
+          port_aktif: { ports: [80, 443], berkas: ["C:\\larasan\\etc\\nginx\\nginx.conf"], galat: null }
+        });
+      } else {
+        // Web server terpilih yang programnya belum ada tetap punya baris,
+        // dengan kalimat apa yang kurang - bukan baris yang hilang.
+        baris.push({
+          id: "nginx", display: "Nginx", running: false, pid: null, ports: [],
+          uptime_secs: null, installed: false,
+          detail: "Nginx is not installed, so the web server cannot start yet"
+        });
+      }
+      baris.push({
         id: "php", display: "PHP", running: true, pid: 4480, ports: [9000],
-        uptime_secs: 930, detail: "running",
+        uptime_secs: 930, detail: "running", installed: true,
         port_aktif: { ports: [9000], berkas: ["C:\\larasan\\bin\\php\\8.3.14\\php-cgi.exe -b (the command Larasan starts it with)"], galat: null }
-      },
-      {
+      });
+      baris.push({
         id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306],
-        uptime_secs: null, detail: "stopped",
+        uptime_secs: null, detail: "stopped", installed: true,
         port_aktif: { ports: [3306], berkas: ["C:\\larasan\\etc\\mysql\\my.ini"], galat: null }
-      },
-      {
+      });
+      baris.push({
         id: "postgres", display: "PostgreSQL", running: false, pid: null, ports: [5433],
-        uptime_secs: null, detail: "stopped",
+        uptime_secs: null, detail: "stopped", installed: true,
         port_aktif: PARAMS.get("pgport") === "unknown"
           ? { ports: [], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: "postgresql.conf could not be read: access is denied" }
           : { ports: [5433], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: null }
-      },
-      { id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null, ports: [], uptime_secs: null, detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "not installed" }
-    ],
+      });
+      // ngrok: spec hanya ada kalau tokennya tersimpan (engine memeriksa
+      // ngrok::has_token sebelum menambah spec). Tanpa token tidak ada baris.
+      // ngrok selalu punya baris: baris itulah satu-satunya jalan menyimpan
+      // token, jadi tanpa baris fiturnya tidak bisa dipakai sama sekali.
+      baris.push({
+        id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null,
+        ports: [], uptime_secs: null,
+        installed: PARAMS.get("ngrokada") === "1",
+        detail: PARAMS.get("ngrokada") === "1"
+          ? (PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "stopped")
+          : "ngrok is not installed, so the tunnel cannot start yet"
+      });
+      return baris;
+    })(),
     sites: [
       {
         name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app",
-        paused: false, tls: false, php: true,
+        paused: false, tls: PARAMS.get("tlsmasalah") === "1", php: true,
+        // Medan SiteView yang juga tidak pernah dikirim mock.
+        php_version: "8.3.14",
+        tls_masalah: PARAMS.get("tlsmasalah") === "1"
+          ? "The certificate for laravel-app.test is missing, so HTTPS does not work for this site. Turn HTTPS off, or press Enable HTTPS again."
+          : null,
+        document_root: PARAMS.get("docroot") === "1" ? "public" : null,
+        document_root_path: PARAMS.get("docroot") === "1" ? "C:\\laragon\\www\\laravel-app\\public" : null,
+        butuh_htaccess: PARAMS.get("docroot") === "1",
         port: PARAMS.get("portaktif") === "unknown"
           ? { ports: [], berkas: ["C:\\larasan\\etc\\vhosts\\apache-laravel-app.conf"], galat: "apache-laravel-app.conf could not be read: the file does not exist" }
           : PARAMS.get("portaktif") === "beda"
@@ -154,7 +213,11 @@
     ],
     components: [
       { id: "apache", display: "Apache", installed: ["2.4.62"], active: "2.4.62" },
-      { id: "nginx", display: "Nginx", installed: [], active: null },
+      {
+        id: "nginx", display: "Nginx",
+        installed: PARAMS.get("nginxada") === "1" ? ["1.27.3"] : [],
+        active: PARAMS.get("nginxada") === "1" ? "1.27.3" : null
+      },
       {
         id: "php",
         display: "PHP",
@@ -447,7 +510,22 @@
         error: null
       };
       if (cmd === "setup_progress") return { running: false, component: "", stage: "", downloaded: 0, total: null, finished: [], error: null };
-      if (cmd === "check_update") return { available: true, current_version: "0.1.3", version: "0.1.4", notes: "Fixed the port handling on non standard ports." };
+      if (cmd === "check_update") {
+        // Nomor versi tidak dikarang: versi sekarang diambil dari aplikasi
+        // sendiri, dan versi "baru" adalah satu tambahan patch di atasnya.
+        const versiKini = window.__APP_VERSION__;
+        if (!versiKini) {
+          throw new Error("mock Tauri: versi aplikasi tidak tersedia untuk check_update");
+        }
+        const bagian = versiKini.split(".").map((angka) => Number(angka));
+        const versiBaru = bagian[0] + "." + bagian[1] + "." + (bagian[2] + 1);
+        return {
+          available: true,
+          current_version: versiKini,
+          version: versiBaru,
+          notes: "Fixed the port handling on non standard ports."
+        };
+      }
       if (cmd === "update_status") {
         if (PARAMS.get("updateready") === "1") {
           return { stage: "ready", version: "0.1.4", notes: null, downloaded: 3145728, total: 3145728, error: null, ready: true, hold: null };
@@ -742,7 +820,12 @@
         if (PARAMS.get("openpathfail") === "1") throw "could not open C:\\larasan\\logs: access is denied";
         return null;
       }
-      return null;
+      // Perintah yang tidak dikenal TIDAK boleh diam. Mock yang mengembalikan
+      // null untuk perintah tak dikenal membuat alur yang belum pernah diuji
+      // tampak berhasil - persis bagaimana enam baris layanan yang tidak pernah
+      // ada sempat lolos ke pengukuran. Kegagalan keras memunculkan lubangnya
+      // pada render pertama.
+      throw new Error("mock Tauri: perintah tidak dikenal: " + cmd);
     }
   };
 })();

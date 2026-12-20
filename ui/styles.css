@@ -40,6 +40,9 @@
   --menu-sep: #e5e5e5;
 
   --input-bg: #ffffff;
+  /* Latar kolom isian yang dinonaktifkan. Dibedakan dari --input-bg
+     supaya keadaan mati terbaca dari warna, bukan hanya dari atribut. */
+  --input-off-bg: #e5e5e5;
   --control-border: #d0d0d0;
 
   --btn-bg: #fdfdfd;
@@ -66,6 +69,10 @@
      daftar situs dan panel yang dibuka di atasnya sejajar. */
   --page-max: 1800px;
   --focus: #1a73e8;
+  /* Cincin fokus di atas latar --primary-bg (teal): biru hanya 1,21:1 di
+     tema terang dan 2,49:1 di gelap, putih 5,47:1. Token terpisah supaya
+     --focus yang dipakai di tempat lain tidak ikut berubah. */
+  --focus-on-primary: #ffffff;
 
   --banner-info-bg: #eef4fb;
   --banner-info-border: #c9dcf0;
@@ -128,6 +135,7 @@ html[data-theme="dark"] {
   --menu-sep: #3c4149;
 
   --input-bg: #2b2f35;
+  --input-off-bg: #1c1f24;
   --control-border: #3c4149;
 
   --btn-bg: #2b2f35;
@@ -151,6 +159,7 @@ html[data-theme="dark"] {
   --flag: #8aeee7;
   --help-accent: #ff8fa3;
   --focus: #6fb3ff;
+  --focus-on-primary: #ffffff;
 
   --banner-info-bg: #1f2b38;
   --banner-info-border: #35506a;
@@ -204,6 +213,7 @@ html[data-theme="blue"] {
   --menu-sep: #d3e2f2;
 
   --input-bg: #ffffff;
+  --input-off-bg: #d3e1f0;
   --control-border: #b9d3ef;
 
   --btn-bg: #f6fafd;
@@ -227,6 +237,7 @@ html[data-theme="blue"] {
   --flag: #0f766e;
   --help-accent: #c81e4a;
   --focus: #1a5fb4;
+  --focus-on-primary: #ffffff;
 
   --banner-info-bg: #dceaf9;
   --banner-info-border: #b9d3ef;
@@ -419,6 +430,18 @@ html, body {
   border: 1px solid var(--control-border); border-radius: 4px;
   background: var(--input-bg); color: var(--fg);
 }
+/* Kolom pencarian yang tidak bisa dipakai harus terlihat tidak bisa dipakai.
+   Atribut disabled saja tidak cukup: tanpa gaya, kotaknya tampak sama persis
+   dengan kotak yang aktif, dan pengguna akan mengetik di kotak yang tidak
+   melakukan apa pun. */
+.site-search input:disabled {
+  background: var(--input-off-bg);
+  color: var(--muted);
+  border-color: var(--btn-border);
+  cursor: default;
+}
+.site-search input:disabled::placeholder { color: var(--muted); opacity: 1; }
+
 /* Kepala bagian: satu label kecil dan satu aksi, bukan kotak. */
 .section-head {
   display: flex;
@@ -455,7 +478,7 @@ html, body {
 }
 .site-head {
   padding: 0 4px 6px;
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
@@ -528,6 +551,24 @@ html, body {
    adalah mengkliknya. */
 .site-icon[disabled] { opacity: 0.45; cursor: default; }
 .site-icon[disabled]:hover { color: var(--muted); }
+
+/* Layanan yang programnya belum ada tidak mendapat sakelar: sakelar yang tidak
+   bisa ditekan tetap terbaca sebagai sakelar, dan warnanya tidak bisa dibuat
+   konsisten di dua tema (terang 3,90:1, gelap 1,64:1). Penanda diam selebar
+   kolom sakelar menjaga kolom kanan tetap lurus. Hurufnya memakai --muted:
+   7,18:1 di tema terang dan 6,55:1 di tema gelap, jadi terbaca sebagai teks,
+   bukan sebagai kontrol. */
+.toggle-none {
+  flex: none; width: 34px; text-align: center; color: var(--muted); cursor: default;
+}
+/* Masalah yang dilaporkan backend pada kartu situs: warnanya memakai token
+   peringatan yang sudah ada, bukan warna baru. */
+.site-card-problem { color: var(--warn-fg); }
+
+/* Satu kolom tindakan per baris: lebarnya tetap supaya sejajar dari baris ke
+   baris, dan isinya tidak pernah patah dua baris. */
+.svc-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
+.svc-action { flex: none; }
 
 /* Satu kelas yang sama: kontrol mati tidak boleh menampilkan kursor tangan.
    Aturan ini menyapu tombol yang tidak punya aturan disabled sendiri. */
@@ -672,7 +713,10 @@ body.tanpa-situs .sites-block { display: none; }
 /* ---------- keadaan galat dashboard ---------- */
 .dash-error {
   grid-column: 1 / -1;
-  max-width: 560px;
+  /* 720 px: sekitar 95 karakter per baris pada 12,5 px, jadi kalimat jalur A
+     muat dua baris. Selebar kolom (1180 px) memberi 150 karakter per baris,
+     terlalu panjang untuk dibaca. */
+  max-width: 720px;
   margin: 8px 0 0;
   padding: 14px 16px;
   background: var(--panel-bg);
@@ -682,6 +726,15 @@ body.tanpa-situs .sites-block { display: none; }
   border-radius: 6px;
   box-shadow: var(--shadow);
 }
+/* Saat kartu galat tampil, isi dashboard yang butuh data disembunyikan
+   seluruhnya, bukan dikosongkan: kepala "Services" dengan Stop all dan kepala
+   tabel SITE/ADDRESS/... tanpa baris membuat layar terbaca "tidak ada situs",
+   padahal situsnya tidak terbaca. */
+.dashboard--fatal .services-block,
+.dashboard--fatal .sites-block {
+  display: none;
+}
+
 .dash-error h2 { margin: 0 0 6px; font-size: 14px; }
 .dash-error p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
 .dash-error .dash-error-actions { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -1065,13 +1118,16 @@ select:focus-visible,
 .startup-matrix { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
 .startup-matrix th {
   padding: 0 10px 6px 0; text-align: left;
-  font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+  font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
 }
 .startup-matrix td { padding: 7px 10px 7px 0; border-top: 1px solid var(--border); color: var(--muted); vertical-align: top; }
 .startup-matrix td:first-child { color: var(--fg); font-weight: 600; }
 .startup-matrix td.current { background: var(--accent-soft); color: var(--accent-strong); }
 
 /* ---------- halaman detail situs ---------- */
+/* Cincin fokus di kepala panel situs: latarnya --primary-bg, jadi cincin
+   memakai putih (5,47:1). --focus tidak diubah karena dipakai di latar biasa. */
+.site-detail-head :focus-visible { outline: 2px solid var(--focus-on-primary); outline-offset: 2px; }
 .site-detail-head {
   display: flex;
   flex-wrap: wrap;
@@ -1082,7 +1138,19 @@ select:focus-visible,
   background: var(--primary-bg);
   color: var(--primary-fg);
 }
-.site-crumb { flex: 1 0 100%; margin: 0; font-size: 11px; color: var(--primary-fg); opacity: 0.85; }
+/* Remah "Sites" adalah tombol kembali ke daftar situs. Ia tetap satu baris
+   penuh di atas nama situs supaya kepala panel tidak bergeser, dan hiasan
+   tombolnya dibuang supaya bentuknya tetap remah. Opacity 1 memberi putih
+   penuh: 5,47:1 di atas --primary-bg, lolos ambang 4,5:1 pada 11 px. */
+.site-crumb {
+  flex: 1 0 100%; margin: 0; padding: 0; border: 0; background: none;
+  font: inherit; font-size: 11px; text-align: left; cursor: pointer;
+  color: var(--primary-fg); opacity: 1; position: relative;
+}
+/* Sasaran klik 23 px tanpa mengubah tinggi baris: pola yang sama dengan
+   .toggle::before. */
+.site-crumb::before { content: ""; position: absolute; inset: -5px -4px; }
+.site-crumb:hover { text-decoration: underline; }
 .site-detail-main { flex: 1 1 240px; display: grid; gap: 3px; }
 .site-detail-name { margin: 0; font-size: 20px; font-weight: 600; color: var(--primary-fg); }
 .link-btn.site-detail-address {
@@ -1102,7 +1170,7 @@ select:focus-visible,
 .site-detail-actions .panel-btn[disabled] { background: transparent; border-color: var(--primary-fg); color: var(--primary-fg); opacity: 0.65; }
 .site-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .site-card { display: grid; gap: 3px; align-content: start; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; }
-.site-card-label { margin: 0; font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.site-card-label { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .site-card-value { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .site-card-hint { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 .site-card .panel-btn { justify-self: start; margin-top: 6px; }

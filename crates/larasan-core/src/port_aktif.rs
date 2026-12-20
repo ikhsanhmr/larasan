@@ -296,6 +296,46 @@ where
     }
 }
 
+/// Port PostgreSQL, dibaca dari `postgresql.conf` di data directory.
+///
+/// Sama seperti pembaca lain di modul ini: yang dilaporkan adalah angka di
+/// berkas yang benar-benar dipakai server, dan berkas yang tidak terbaca
+/// menghasilkan port kosong beserta sebabnya - bukan angka pengaturan.
+pub fn baca_postgres(layout: &Layout) -> PortTerbaca {
+    let path = crate::postgres::conf_path(layout);
+    baca_port(&path, "postgresql.conf", |teks| {
+        port_postgres(teks).into_iter().collect()
+    })
+}
+
+/// Port aktif di `postgresql.conf`: baris `port = N`, komentar diabaikan.
+pub fn port_postgres(teks: &str) -> Option<u16> {
+    for baris in teks.lines() {
+        let isi = match baris.find('#') {
+            Some(potong) => &baris[..potong],
+            None => baris,
+        };
+        let isi = isi.trim();
+        if isi.is_empty() {
+            continue;
+        }
+        let (kunci, nilai) = match isi.split_once('=') {
+            Some(pasangan) => pasangan,
+            None => continue,
+        };
+        if !kunci.trim().eq_ignore_ascii_case("port") {
+            continue;
+        }
+        // Nilai bisa diikuti satuan atau tanda kutip: "5432", '5432', 5432.
+        let bersih = nilai.trim().trim_matches('\'').trim_matches('"').trim();
+        let angka: String = bersih.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(port) = angka.parse::<u16>() {
+            return Some(port);
+        }
+    }
+    None
+}
+
 /// Port web server dari konfigurasi yang dipakai: httpd.conf atau nginx.conf.
 pub fn baca_http(layout: &Layout, web_server: &str) -> PortTerbaca {
     if web_server == "nginx" {
@@ -392,7 +432,21 @@ mod tests {
     fn port_fastcgi_dibaca_dari_kedua_web_server() {
         let apache = "    <FilesMatch \"\\.php$\">\n        SetHandler \"proxy:fcgi://127.0.0.1:9001\"\n    </FilesMatch>\n";
         assert_eq!(port_fastcgi_apache(apache), Some(9001));
-        let nginx = "location ~ \\.php$ {\n    fastcgi_pass 127.0.0.1:9002;\n}\n";
+        // Contoh mengikuti pola yang benar-benar ditulis generator sekarang
+        // (lihat vhost::nginx_server): location php dengan fastcgi_index,
+        // include, try_files, split_path_info, PATH_INFO, dan SCRIPT_FILENAME.
+        // Yang diuji tetap sama: port FastCGI dibaca dari baris fastcgi_pass.
+        let nginx = concat!(
+            "    location ~ \\.php$ {\n",
+            "        fastcgi_pass 127.0.0.1:9002;\n",
+            "        fastcgi_index index.php;\n",
+            "        include fastcgi_params;\n",
+            "        try_files $fastcgi_script_name =404;\n",
+            "        fastcgi_split_path_info ^(.+\\.php)(/.+)$;\n",
+            "        fastcgi_param PATH_INFO $fastcgi_path_info;\n",
+            "        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n",
+            "    }\n",
+        );
         assert_eq!(port_fastcgi_nginx(nginx), Some(9002));
         // Socket unix bukan port TCP, jadi tidak ada angka yang bisa dilaporkan.
         assert_eq!(

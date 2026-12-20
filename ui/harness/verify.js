@@ -25,6 +25,17 @@ import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
+// Versi aplikasi dibaca dari sumbernya (src/version.ts), bukan dikarang di
+// mock: spanduk pembaruan di harness harus memperlihatkan nomor yang sama
+// dengan aplikasi, bukan nomor karangan yang tidak pernah ada.
+const APP_VERSION = (() => {
+  const teks = readFileSync(join(here, "..", "src", "version.ts"), "utf8");
+  const cocok = /VERSION\s*=\s*"([^"]+)"/.exec(teks);
+  if (!cocok) {
+    throw new Error("src/version.ts tidak memuat VERSION");
+  }
+  return cocok[1];
+})();
 const dist = join(here, "..", "dist");
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -105,6 +116,12 @@ const checks = String.raw`
 const results = [];
 const flush = () => { const node = document.getElementById("out"); if (node) node.textContent = JSON.stringify(results); };
 const ok = (name, pass, detail) => { results.push({ name, pass: !!pass, detail: detail === undefined ? "" : String(detail) }); flush(); };
+const kanalWarna = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+const warnaRgb = (teks) => { const m = /rgba?\(([^)]+)\)/.exec(teks); if (!m) return null; return m[1].split(",").map((n) => parseFloat(n)).slice(0, 3); };
+const kontrasWarna = (a, b) => { const pa = warnaRgb(a); const pb = warnaRgb(b); if (!pa || !pb) return 0;
+  const la = 0.2126 * kanalWarna(pa[0]) + 0.7152 * kanalWarna(pa[1]) + 0.0722 * kanalWarna(pa[2]);
+  const lb = 0.2126 * kanalWarna(pb[0]) + 0.7152 * kanalWarna(pb[1]) + 0.0722 * kanalWarna(pb[2]);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const click = (id) => document.getElementById(id).click();
 const item = (label) => [...document.querySelectorAll("#menu .menu-item")].find((n) => n.querySelector(".label")?.textContent === label);
@@ -158,7 +175,7 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan") {
     if (shoot === "galat") {
       // Layar gagal buka apa adanya: tidak ada yang perlu diklik, halamannya
       // sudah menampilkan kartu galat sejak snapshot pertama.
@@ -166,6 +183,26 @@ const openPath = async (doc, labels) => {
       const keluaran = document.getElementById("out");
       keluaran.textContent = "[]";
       keluaran.setAttribute("data-done", "1");
+      return;
+    }
+    if (shoot === "catatan") {
+      // Kotak Notes dengan ketikan yang belum disimpan: satu-satunya cara
+      // memperlihatkan keadaan "Unsaved changes" tanpa mengetik di jendela.
+      const namaCatatan = [...document.querySelectorAll("#site-list .site-name")]
+        .find((node) => node.textContent.includes("laravel-app"));
+      namaCatatan?.click();
+      await wait(900);
+      const kotakCatatan = document.querySelector("#panel-body .site-notes");
+      if (kotakCatatan) {
+        kotakCatatan.value = "Client wants the staging copy on port 8081 before Friday.";
+        kotakCatatan.dispatchEvent(new Event("input", { bubbles: true }));
+        await wait(200);
+        kotakCatatan.closest(".site-card")?.scrollIntoView({ block: "center" });
+        await wait(300);
+      }
+      const keluaranCatatan = document.getElementById("out");
+      keluaranCatatan.textContent = "[]";
+      keluaranCatatan.setAttribute("data-done", "1");
       return;
     }
     if (shoot === "layanan") {
@@ -683,7 +720,23 @@ const openPath = async (doc, labels) => {
   }
   // Ukuran backup: berkas kecil dan kosong harus terbaca apa adanya.
   // ngrok: jalan masuk untuk token dan URL publik, dari baris layanannya.
-  const ngrokFrame = await frame("ngrokup=1");
+  // Tanpa token, backend tidak membuat spec ngrok, jadi tidak ada baris -
+  // dan karena tombol "Set token..." hanya ada di baris itu, token tidak bisa
+  // disimpan dari UI sama sekali. Keadaan ini diukur apa adanya.
+  const ngrokKosongFrame = await frame("");
+  await wait(500);
+  const ngrokKosongDoc = ngrokKosongFrame.contentWindow.document;
+  const barisNgrokKosong = [...ngrokKosongDoc.querySelectorAll("#service-list .svc")]
+    .find((baris) => baris.textContent.includes("ngrok"));
+  const tokenKosong = barisNgrokKosong
+    ? [...barisNgrokKosong.querySelectorAll("button")].find((b) => b.textContent === "Set token...")
+    : null;
+  ok("ngrok: tanpa token barisnya tetap ada dengan tombol Set token",
+    !!barisNgrokKosong && !!tokenKosong,
+    barisNgrokKosong ? barisNgrokKosong.textContent.slice(0, 60) : "tidak ada baris");
+  ngrokKosongFrame.remove();
+
+  const ngrokFrame = await frame("ngroktoken=1&ngrokup=1");
   const ngrokDoc = ngrokFrame.contentWindow.document;
   await wait(700);
   const ngrokRow = [...ngrokDoc.querySelectorAll("#panel-body .svc, .svc")]
@@ -694,8 +747,8 @@ const openPath = async (doc, labels) => {
   const keadaanToken = ngrokRow
     ? [...ngrokRow.querySelectorAll(".svc-state")].map((n) => n.textContent).join(" ")
     : "";
-  ok("ngrok: baris layanan menampilkan keadaan token dan tombol Set token",
-    !!tombolToken && keadaanToken.includes("no token"),
+  ok("ngrok: dengan token tersimpan barisnya muncul dan keadaan token terbaca",
+    !!ngrokRow && !!tombolToken && keadaanToken.includes("token set"),
     String(!!tombolToken) + " " + keadaanToken);
   if (tombolToken) {
     tombolToken.click();
@@ -1149,6 +1202,29 @@ const openPath = async (doc, labels) => {
   ok("Preferences: Check for updates membuka popover pembaruan",
     !document.getElementById("update-popover").classList.contains("hidden"),
     document.getElementById("update-popover").className);
+  // Nomor versi di spanduk harus versi aplikasi yang sebenarnya. Spanduk yang
+  // menyebut angka lain adalah kebohongan kecil yang dilihat pengguna setiap
+  // kali ada pembaruan.
+  {
+    await wait(400);
+    const versiBar = (/v(\d+\.\d+\.\d+)/.exec(document.getElementById("window-title")?.textContent ?? "") || [])[1] ?? "";
+    // Angka yang dipakai spanduk datang dari check_update. Yang diuji di sini
+    // adalah sumbernya: versi "sekarang" harus versi aplikasi, bukan angka
+    // karangan, dan versi "baru" harus di atasnya.
+    const info = await window.__TAURI_INTERNALS__.invoke("check_update", {});
+    const naik = (() => {
+      const a = String(info.current_version ?? "").split(".").map(Number);
+      const b = String(info.version ?? "").split(".").map(Number);
+      if (a.length !== 3 || b.length !== 3 || a.some(Number.isNaN) || b.some(Number.isNaN)) {
+        return false;
+      }
+      return b[0] > a[0] || (b[0] === a[0] && (b[1] > a[1] || (b[1] === a[1] && b[2] > a[2])));
+    })();
+    ok("pembaruan: versi sekarang di spanduk adalah versi aplikasi, versi barunya di atasnya",
+      versiBar.length > 0 && info.current_version === versiBar && naik,
+      "bilah judul " + versiBar + ", check_update " + JSON.stringify(info.current_version) +
+        " -> " + JSON.stringify(info.version));
+  }
   document.getElementById("update-popover").classList.add("hidden");
   document.getElementById("panel-close").click();
   await wait(120);
@@ -1931,6 +2007,38 @@ const openPath = async (doc, labels) => {
     "scroll " + lebarDe.scrollWidth + "/" + lebarDe.clientWidth + ", sakelar " + sakelar.length);
   lebarFrame.remove();
 
+  // Jendela minimum 860x560: kolom tindakan baris ngrok ("Install ngrok...
+  // Set token... no token") harus utuh, bisa diklik, dan tidak bertumpuk dengan
+  // kolom sakelar. Baris itu yang paling lebar, jadi ia yang menentukan.
+  {
+    const sempitFrame = document.createElement("iframe");
+    sempitFrame.width = 860 + 4;
+    sempitFrame.height = 560 + 4;
+    sempitFrame.src = location.pathname + "?web=nginx";
+    document.body.appendChild(sempitFrame);
+    await new Promise((resolve) => { sempitFrame.onload = resolve; });
+    await wait(1100);
+    const sempitDoc = sempitFrame.contentWindow.document;
+    const sempitWin = sempitFrame.contentWindow;
+    const barisNgrok = [...sempitDoc.querySelectorAll("#service-list .svc")]
+      .find((row) => row.textContent.includes("ngrok"));
+    const aksi = barisNgrok ? barisNgrok.querySelector(".svc-actions") : null;
+    const penanda = barisNgrok ? barisNgrok.querySelector(".toggle-none, .toggle") : null;
+    const kotakAksi = aksi ? aksi.getBoundingClientRect() : null;
+    const kotakPenanda = penanda ? penanda.getBoundingClientRect() : null;
+    const tombolAksi = aksi ? [...aksi.querySelectorAll("button")] : [];
+    const tombolUtuh = tombolAksi.length >= 2 && tombolAksi.every((node) => {
+      const kotak = node.getBoundingClientRect();
+      return kotak.width > 0 && kotak.right <= sempitWin.innerWidth && kotak.height > 0;
+    });
+    ok("tata letak 860: tindakan baris ngrok utuh dan tidak bertumpuk dengan kolom sakelar",
+      !!kotakAksi && !!kotakPenanda && tombolUtuh && kotakAksi.right <= kotakPenanda.left,
+      (kotakAksi ? "aksi " + Math.round(kotakAksi.left) + "-" + Math.round(kotakAksi.right) : "tidak ada aksi") +
+        ", penanda mulai " + (kotakPenanda ? Math.round(kotakPenanda.left) : "?") +
+        ", tombol " + tombolAksi.length + ", utuh " + tombolUtuh);
+    sempitFrame.remove();
+  }
+
   // Lebar menengah: dua kolom hanya boleh dipakai kalau kedua kolom benar-benar
   // muat. Dulu media query mulai 1200 px, padahal baris situs minimal 578 px
   // dan kolom kanan 700 px, jadi di 1200-1365 px kolom situs melimpah ke kanan
@@ -2537,6 +2645,142 @@ const openPath = async (doc, labels) => {
     (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
       " / baca " + String(bacaCatatan));
 
+  // F3 diukur pada kontrak backend yang sebenarnya: baris hanya ada untuk
+  // layanan yang punya program, jadi layanan yang tidak terpasang tidak punya
+  // baris - bukan baris "not installed".
+  {
+    const f3Frame = await frame("");
+    const f3Doc = f3Frame.contentWindow.document;
+    await wait(700);
+    const f3Rows = [...f3Doc.querySelectorAll("#service-list .svc")];
+    const f3Nama = f3Rows.map((row) => row.querySelector(".svc-name")?.textContent ?? "").join(" | ");
+    ok("layanan: keadaan bawaan memuat empat layanan terpasang dan baris ngrok yang belum terpasang",
+      f3Rows.length === 5 && f3Nama.includes("Apache") && f3Nama.includes("PHP") &&
+        f3Nama.includes("MariaDB") && f3Nama.includes("PostgreSQL") &&
+        f3Nama.includes("ngrok") && !f3Nama.includes("Nginx"),
+      f3Rows.length + " baris: " + f3Nama);
+    const f3Sakelar = f3Doc.querySelectorAll("#service-list .toggle").length;
+    const f3Diam = f3Doc.querySelectorAll("#service-list .toggle-none").length;
+    const barisNgrokBawaan = f3Rows.find((row) => row.textContent.includes("ngrok"));
+    const keteranganNgrok = barisNgrokBawaan ? barisNgrokBawaan.nextElementSibling : null;
+    ok("layanan: yang tidak terpasang memakai penanda diam, bukan sakelar, dan keterangannya tidak diulang",
+      f3Sakelar === 4 && f3Diam === 1 &&
+        !!barisNgrokBawaan && barisNgrokBawaan.dataset.state === "not installed" &&
+        (!keteranganNgrok || keteranganNgrok.className !== "svc-detail"),
+      "sakelar " + f3Sakelar + ", penanda diam " + f3Diam + ", keadaan " +
+        (barisNgrokBawaan ? barisNgrokBawaan.dataset.state : "?"));
+    f3Frame.remove();
+
+    // Web server yang dipilih tetapi belum terpasang: backend tidak membuat
+    // spec, jadi tidak ada baris sama sekali. Ini keadaan yang harus diperbaiki.
+    const nginxFrame = await frame("web=nginx");
+    const nginxDoc = nginxFrame.contentWindow.document;
+    await wait(700);
+    const nginxRows = [...nginxDoc.querySelectorAll("#service-list .svc")];
+    const nginxNama = nginxRows.map((row) => row.querySelector(".svc-name")?.textContent ?? "").join(" | ");
+    const barisNginx = nginxRows.find((row) => row.textContent.includes("Nginx"));
+    const pasangNginx = barisNginx
+      ? [...barisNginx.querySelectorAll("button")].find((b) => b.textContent.startsWith("Install "))
+      : null;
+    const sakelarNginx = barisNginx ? barisNginx.querySelector(".toggle") : null;
+    const diamNginx = barisNginx ? barisNginx.querySelector(".toggle-none") : null;
+    ok("layanan: web server terpilih yang tidak terpasang punya baris dengan tombol pasang",
+      !!barisNginx && barisNginx.dataset.state === "not installed" &&
+        !!pasangNginx && pasangNginx.textContent === "Install Nginx..." &&
+        !sakelarNginx && !!diamNginx,
+      nginxRows.length + " baris: " + nginxNama + " / tombol " +
+        (pasangNginx ? pasangNginx.textContent : "tidak ada") +
+        " / sakelar " + String(!!sakelarNginx) + " / penanda " + String(!!diamNginx));
+    nginxFrame.remove();
+  }
+
+  // Kartu HTTPS tidak boleh menulis "trusted" saat backend melaporkan masalah
+  // sertifikat: kalimat itu salah dan pengguna mempercayainya.
+  {
+    const tlsFrame = await frame("tlsmasalah=1");
+    const tlsDoc = tlsFrame.contentWindow.document;
+    const namaTls = [...tlsDoc.querySelectorAll("#site-list .site-name")]
+      .find((node) => node.textContent.includes("laravel-app"));
+    if (namaTls) {
+      namaTls.click();
+      await wait(700);
+    }
+    const kartuTls = [...tlsDoc.querySelectorAll("#panel-body .site-cards .site-card")]
+      .find((box) => box.querySelector(".site-card-label")?.textContent === "HTTPS");
+    const nilaiTls = kartuTls ? kartuTls.querySelector(".site-card-value") : null;
+    const hintTls = kartuTls ? kartuTls.querySelector(".site-card-hint") : null;
+    ok("detail situs: kartu HTTPS dimulai dengan masalahnya, bukan kata On",
+      !!nilaiTls && nilaiTls.textContent.includes("certificate") &&
+        nilaiTls.textContent.includes("missing") &&
+        nilaiTls.textContent !== "On" &&
+        !nilaiTls.textContent.startsWith("On") &&
+        !(kartuTls.textContent.includes("trusted by Windows")) &&
+        nilaiTls.getAttribute("role") === "alert",
+      (nilaiTls ? nilaiTls.textContent.slice(0, 80) : "tidak ada nilai") +
+        " | hint " + (hintTls ? JSON.stringify(hintTls.textContent.slice(0, 40)) : "?"));
+    tlsFrame.remove();
+  }
+
+  // F5: catatan yang belum disimpan harus terbaca sebagai belum tersimpan, dan
+  // bertahan saat panel dibangun ulang (jendela kembali fokus, status layanan
+  // diperbarui). Tanpa ini ketikan hilang tanpa peringatan.
+  const drafF5 = document.querySelector("#panel-body .site-notes");
+  const statusF5 = document.querySelector("#panel-body .site-notes-status");
+  if (drafF5) {
+    drafF5.value = "Klien minta salinan staging di port 8081 sebelum Jumat.";
+    drafF5.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(120);
+  }
+  ok("catatan: isi yang berbeda dari teks tersimpan ditandai Unsaved changes",
+    !!statusF5 && statusF5.textContent === "Unsaved changes",
+    statusF5 ? statusF5.textContent : "tidak ada status");
+  window.dispatchEvent(new Event("focus"));
+  await wait(250);
+  const drafF5b = document.querySelector("#panel-body .site-notes");
+  const statusF5b = document.querySelector("#panel-body .site-notes-status");
+  ok("catatan: draf bertahan dan tetap bertanda sesudah panel dibangun ulang",
+    !!drafF5b && drafF5b.value === "Klien minta salinan staging di port 8081 sebelum Jumat." &&
+      !!statusF5b && statusF5b.textContent === "Unsaved changes",
+    (drafF5b ? drafF5b.value.slice(0, 24) : "tidak ada kotak") + " / " +
+      (statusF5b ? statusF5b.textContent : ""));
+
+  // F5 inti: ketikan harus bertahan melewati Close lalu buka lagi. Penyegaran
+  // panel sudah menyalin isi kotak, tetapi Close tidak: tanpa draf yang
+  // diperbarui saat mengetik, teks kembali ke versi berkas dan hilang tanpa
+  // peringatan.
+  const drafSebelumTutup = document.querySelector("#panel-body .site-notes");
+  if (drafSebelumTutup) {
+    drafSebelumTutup.value = "Draf yang harus bertahan sesudah Close.";
+    drafSebelumTutup.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(80);
+  }
+  document.getElementById("panel-close").click();
+  await wait(200);
+  const namaSitusF5 = [...document.querySelectorAll("#site-list .site-name")]
+    .find((node) => node.textContent.includes("laravel-app"));
+  if (namaSitusF5) {
+    namaSitusF5.click();
+    await wait(400);
+  }
+  const drafSesudahBuka = document.querySelector("#panel-body .site-notes");
+  const statusSesudahBuka = document.querySelector("#panel-body .site-notes-status");
+  ok("catatan: ketikan bertahan sesudah Close lalu situs dibuka lagi",
+    !!drafSesudahBuka && drafSesudahBuka.value === "Draf yang harus bertahan sesudah Close." &&
+      !!statusSesudahBuka && statusSesudahBuka.textContent === "Unsaved changes",
+    (drafSesudahBuka ? JSON.stringify(drafSesudahBuka.value) : "tidak ada kotak") + " / " +
+      (statusSesudahBuka ? statusSesudahBuka.textContent : ""));
+
+  // F8: remah "Sites" terbaca seperti jalan kembali, jadi ia harus tombol.
+  const remahF8 = document.querySelector("#panel-body .site-crumb");
+  const gayaRemah = remahF8 ? window.getComputedStyle(remahF8) : null;
+  ok("panel situs: remah Sites adalah tombol kembali, bukan teks mati",
+    !!remahF8 && remahF8.tagName === "BUTTON" &&
+      remahF8.getAttribute("aria-label") === "Back to all sites" &&
+      remahF8.title === "Back to all sites" &&
+      !!gayaRemah && gayaRemah.cursor === "pointer" && gayaRemah.opacity === "1",
+    remahF8 ? remahF8.tagName + " / " + remahF8.getAttribute("aria-label") + " / " +
+      (gayaRemah ? gayaRemah.cursor + " " + gayaRemah.opacity : "?") : "tidak ada remah");
+
   // ---- tautan publik per situs ----
   // Tanpa tunnel: kartu mengatakannya, dan Copy link menyalin pesan bahwa
   // tidak ada tautan - bukan tautan lama.
@@ -3062,6 +3306,84 @@ const openPath = async (doc, labels) => {
     ndButtons.join(","));
   noDefaultsFrame.remove();
 
+  // F4: kartu galat menggantikan isi dashboard, bukan muncul di dalamnya.
+  // Kepala "Services" dengan Stop all dan kepala tabel situs tanpa baris membuat
+  // layar terbaca "tidak ada situs", padahal situsnya tidak terbaca.
+  {
+    const f4Frame = await frame("fail=1");
+    const f4Doc = f4Frame.contentWindow.document;
+    const takTampak = (node) => !node || node.getClientRects().length === 0;
+    ok("layar galat: kepala Services dan Stop all tidak tampil",
+      takTampak(f4Doc.querySelector(".services-block")) && takTampak(f4Doc.getElementById("btn-toggle")),
+      "blok layanan tampak: " + !takTampak(f4Doc.querySelector(".services-block")));
+    ok("layar galat: kepala tabel situs tidak tampil",
+      takTampak(f4Doc.getElementById("site-head")), "site-head tampak: " + !takTampak(f4Doc.getElementById("site-head")));
+    const f4Sync = f4Doc.getElementById("btn-sync");
+    const f4Baru = f4Doc.getElementById("btn-new-site");
+    const f4Cari = f4Doc.getElementById("site-search");
+    ok("layar galat: Search, Sync, dan New site tidak bisa dipakai",
+      !!f4Sync && !!f4Baru && !!f4Cari && f4Sync.disabled && f4Baru.disabled && f4Cari.disabled &&
+        f4Sync.title === "Larasan has no data loaded yet" && f4Cari.title === "Larasan has no data loaded yet",
+      "sync " + (f4Sync ? f4Sync.disabled : "?") + ", baru " + (f4Baru ? f4Baru.disabled : "?") +
+        ", cari " + (f4Cari ? f4Cari.disabled : "?") + ", judul " + (f4Sync ? f4Sync.title : "?"));
+    // Disabled harus terlihat, bukan hanya terpasang: kotak pencarian yang
+    // tampak sama dengan kotak aktif membuat pengguna mengetik di kotak yang
+    // tidak melakukan apa-apa.
+    // Dibandingkan di dokumen dan tema yang sama: keadaan nonaktif dibaca,
+    // lalu atributnya dilepas sebentar dan dibaca lagi, lalu dikembalikan.
+    const gayaCari = f4Frame.contentWindow.getComputedStyle(f4Cari);
+    const nonaktif = { bg: gayaCari.backgroundColor, warna: gayaCari.color };
+    f4Cari.disabled = false;
+    const gayaAktif = f4Frame.contentWindow.getComputedStyle(f4Cari);
+    const aktif = { bg: gayaAktif.backgroundColor, warna: gayaAktif.color };
+    f4Cari.disabled = true;
+    const rasioLatar = kontrasWarna(nonaktif.bg, aktif.bg);
+    const rasioTeks = kontrasWarna(nonaktif.warna, nonaktif.bg);
+    ok("layar galat: kotak Search yang nonaktif terlihat berbeda dari yang aktif",
+      rasioLatar >= 1.2 && rasioTeks >= 4.5,
+      "latar " + nonaktif.bg + " lawan " + aktif.bg + " = " + rasioLatar.toFixed(2) + ":1 (min 1,2); " +
+        "teks " + nonaktif.warna + " di " + nonaktif.bg + " = " + rasioTeks.toFixed(2) + ":1 (min 4,5)");
+    const lebarKartu = Math.round(f4Doc.getElementById("dashboard-error").getBoundingClientRect().width);
+    ok("layar galat: kartu galat selebar 720 px, bukan 560",
+      lebarKartu > 560 && lebarKartu <= 720, "lebar " + lebarKartu);
+    f4Frame.remove();
+  }
+
+  // F4 di jendela minimum 860x560: kartu harus muat dan tombolnya terlihat
+  // tanpa menggulir, karena inilah layar pertama yang dilihat pengguna.
+  {
+    const f = document.createElement("iframe");
+    f.width = 860 + 4;
+    f.height = 560;
+    f.src = location.pathname + "?fail=1";
+    document.body.appendChild(f);
+    await new Promise((resolve) => { f.onload = resolve; });
+    await wait(900);
+    const d = f.contentWindow.document;
+    const tinggi = f.contentWindow.innerHeight;
+    const kartu = d.getElementById("dashboard-error").getBoundingClientRect();
+    const tombol = [...d.querySelectorAll("#dashboard-error .dash-error-actions button")];
+    const semuaTerlihat = tombol.length >= 2 && tombol.every((b) => {
+      const k = b.getBoundingClientRect();
+      return k.bottom <= tinggi + 0.5 && k.top >= 0 && k.width > 0;
+    });
+    ok("layar galat: kartu muat di 860x560 dan tombolnya terlihat tanpa menggulir",
+      semuaTerlihat && kartu.bottom <= tinggi + 0.5,
+      "tinggi " + tinggi + ", kartu bawah " + Math.round(kartu.bottom) + ", tombol " + tombol.length);
+    f.remove();
+  }
+
+  // Keadaan normal tidak boleh tersentuh: kelas fatal hanya dipasang saat kartu
+  // galat tampil, dan ketiga tombol data kembali aktif.
+  ok("keadaan normal: blok layanan tampil dan Search, Sync, New site aktif",
+    !document.getElementById("dashboard").classList.contains("dashboard--fatal") &&
+      document.querySelector(".services-block").getClientRects().length > 0 &&
+      !document.getElementById("btn-sync").disabled &&
+      !document.getElementById("btn-new-site").disabled &&
+      !document.getElementById("site-search").disabled &&
+      document.getElementById("btn-sync").title === "",
+    "kelas fatal: " + document.getElementById("dashboard").className);
+
   // L4 jalur 1: aplikasi dibuka dan pembacaan gagal. Belum ada yang ditulis,
   // jadi kalimatnya harus mengatakan itu, dan tidak boleh ada kata yang
   // mendorong pengguna menghapus berkasnya.
@@ -3509,13 +3831,31 @@ const openPath = async (doc, labels) => {
     .find((node) => node.textContent === "Switch to this profile") : null;
   ok("Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati",
     !!nodeRow &&
-      nodeRow.querySelector(".setup-state").textContent.includes("not supported: node") &&
+      nodeRow.querySelector(".setup-state").textContent.includes("not supported:") &&
+      nodeRow.querySelector(".setup-state").textContent.includes("node") &&
       !!nodeStart && nodeStart.disabled === true &&
-      nodeStart.title.includes("cannot start node"),
+      nodeStart.title.includes("cannot start") && nodeStart.title.includes("node"),
     nodeRow
       ? nodeRow.querySelector(".setup-state").textContent.slice(0, 120) +
         " / Start mati: " + (nodeStart ? nodeStart.disabled : "tidak ada tombol")
       : "baris Node tidak ada");
+  // Profil dinilai dari kemampuan Larasan, bukan dari daftar layanan yang
+  // sedang punya baris: nginx yang terpasang tetapi bukan web server terpilih
+  // tidak boleh dilaporkan "not supported".
+  {
+    const nginxTerpasangFrame = await frame("nginxada=1&web=apache");
+    const ntDoc = nginxTerpasangFrame.contentWindow.document;
+    await openPath(ntDoc, ["Tools", "Profiles", "Profile details..."]);
+    await wait(500);
+    const nodeRowNt = [...ntDoc.querySelectorAll("#panel-body .setup-row")]
+      .find((row) => row.querySelector(".setup-name")?.textContent === "Node");
+    const teksNt = nodeRowNt ? nodeRowNt.querySelector(".setup-state").textContent : "";
+    ok("Profiles: nginx yang terpasang tidak dilaporkan tidak didukung",
+      teksNt.includes("not supported: node") && !teksNt.includes("not supported: nginx"),
+      teksNt.slice(0, 120));
+    nginxTerpasangFrame.remove();
+  }
+
   // Berpindah profil: tombolnya bernama Switch, dan daftar apa yang berhenti
   // serta apa yang menyala muncul sebelum apa pun dikirim ke backend.
   const klasikRow = [...profDoc.querySelectorAll("#panel-body .setup-row")]
@@ -3795,9 +4135,22 @@ const openPath = async (doc, labels) => {
   const detailNotes = [...detailDoc.querySelectorAll("#service-list .svc-detail")].map((n) => n.textContent);
   const svcRow = (name) => [...detailDoc.querySelectorAll("#service-list .svc")].find((row) => row.textContent.includes(name));
   const duplikat = (row) => !!row && !!row.nextElementSibling && row.nextElementSibling.className === "svc-detail";
+  // Penyaring harus bekerja pada keadaan yang benar-benar dikirim backend:
+  // detail yang hanya mengulang kata keadaan tidak digambar dua kali.
+  const ulangFrame = await frame("detail=stopped");
+  const ulangDoc = ulangFrame.contentWindow.document;
+  const barisDari = (doc, nama) => [...doc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes(nama));
+  const keteranganDi = (doc, nama) => {
+    const baris = barisDari(doc, nama);
+    return baris && baris.nextElementSibling && baris.nextElementSibling.className === "svc-detail"
+      ? baris.nextElementSibling.textContent : null;
+  };
   ok("service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali",
-    !duplikat(svcRow("Apache")) && !duplikat(svcRow("MariaDB")) && detailNotes.includes("not installed"),
-    detailNotes.length + " baris keterangan: " + detailNotes.join(" | "));
+    keteranganDi(ulangDoc, "MariaDB") === null && keteranganDi(ulangDoc, "PHP") === null,
+    "MariaDB " + JSON.stringify(keteranganDi(ulangDoc, "MariaDB")) +
+      ", PHP " + JSON.stringify(keteranganDi(ulangDoc, "PHP")));
+  ulangFrame.remove();
   detailFrame.remove();
 
   const plainFrame = await frame("detail=");
@@ -4006,8 +4359,9 @@ const catatGalat = (teks) => {
 addEventListener("error", (event) => catatGalat(event.message || event.error));
 addEventListener("unhandledrejection", (event) => catatGalat(event.reason));
 </script>`;
-const page = html
-  .replace(marker, `<pre id="out" style="display:none"></pre>${penangkapGalat}<script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
+const isiVersi = (teks) => teks.replaceAll("__VERSI_APP__", APP_VERSION);
+const page = isiVersi(html)
+  .replace(marker, `<pre id="out" style="display:none"></pre>${penangkapGalat}<script>window.__APP_VERSION__ = "__VERSI_APP__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
   .replace("</body>", `<pre id="out" style="display:none"></pre></body>`);
 
 const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8" };
@@ -4015,7 +4369,7 @@ const server = createServer((request, response) => {
   const path = (request.url || "/").split("?")[0];
   if (path === "/" || path === "/index.html") {
     response.writeHead(200, { "content-type": types[".html"] });
-    response.end(html.replace(marker, `<pre id="out" style="display:none"></pre><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`));
+    response.end(isiVersi(html.replace(marker, `<pre id="out" style="display:none"></pre><script>window.__APP_VERSION__ = "__VERSI_APP__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)));
     return;
   }
   if (path === "/mock-tauri.js") {

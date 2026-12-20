@@ -154,54 +154,6 @@ pub fn conf_path(layout: &Layout) -> PathBuf {
     datadir(layout).join("postgresql.conf")
 }
 
-/// Port dari isi `postgresql.conf`.
-///
-/// Hanya baris yang tidak dikomentari yang dihitung: baris `#port = 5432`
-/// adalah contoh bawaan PostgreSQL, bukan keadaan server.
-pub fn port_dari_conf(teks: &str) -> Option<u16> {
-    for baris in teks.lines() {
-        let isi = match baris.find('#') {
-            Some(potong) => &baris[..potong],
-            None => baris,
-        };
-        let isi = isi.trim();
-        if isi.is_empty() {
-            continue;
-        }
-        let (kunci, nilai) = match isi.split_once('=') {
-            Some(pasangan) => pasangan,
-            None => continue,
-        };
-        if !kunci.trim().eq_ignore_ascii_case("port") {
-            continue;
-        }
-        // Nilai bisa diikuti satuan atau tanda kutip: "5432", '5432', 5432.
-        let bersih = nilai.trim().trim_matches('\'').trim_matches('"').trim();
-        let angka: String = bersih.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(port) = angka.parse::<u16>() {
-            return Some(port);
-        }
-    }
-    None
-}
-
-/// Port efektif PostgreSQL, dibaca dari `postgresql.conf` di data directory.
-pub fn baca_port(layout: &Layout) -> crate::port_aktif::PortTerbaca {
-    let path = conf_path(layout);
-    let tampil = path.to_string_lossy().to_string();
-    match std::fs::read_to_string(&path) {
-        Ok(teks) => match port_dari_conf(&teks) {
-            Some(port) => crate::port_aktif::PortTerbaca::dari_berkas(vec![port], tampil),
-            None => crate::port_aktif::PortTerbaca::dari_berkas(Vec::new(), tampil).dengan_galat(
-                "postgresql.conf has no active port line, so the port it uses is unknown"
-                    .to_string(),
-            ),
-        },
-        Err(err) => crate::port_aktif::PortTerbaca::dari_berkas(Vec::new(), tampil)
-            .dengan_galat(format!("postgresql.conf could not be read: {err}")),
-    }
-}
-
 /// Apakah data directory sudah pernah disiapkan.
 ///
 /// `PG_VERSION` ditulis `initdb` dan tidak ada di folder kosong; memakai
@@ -210,19 +162,63 @@ pub fn sudah_disiapkan(datadir: &Path) -> bool {
     datadir.join("PG_VERSION").is_file()
 }
 
+/// Berkas kata sandi superuser PostgreSQL.
+///
+/// Pola yang sama dengan MariaDB (`dbinit::mysql_root_password_path`): kata
+/// sandi acak, disimpan di folder secrets dengan ACL pemilik saja, dan dipakai
+/// aplikasi untuk menyambung. Tanpa kata sandi, siapa pun yang bisa menghubungi
+/// 127.0.0.1 menjadi superuser - dan karena Larasan berjalan sebagai
+/// Administrator, superuser PostgreSQL juga bisa menjalankan perintah sistem.
+pub fn superuser_password_path(layout: &Layout) -> PathBuf {
+    layout.secrets().join("postgres-superuser-password.txt")
+}
+
+/// `pg_hba.conf` di dalam data directory.
+pub fn hba_path(datadir: &Path) -> PathBuf {
+    datadir.join("pg_hba.conf")
+}
+
+/// Isi `pg_hba.conf` yang ditulis Larasan.
+///
+/// Hanya loopback, dan hanya dengan `scram-sha-256`. Di Windows tidak ada
+/// soket lokal, jadi tidak ada baris `local`; dua baris `host` untuk IPv4 dan
+/// IPv6 sudah cukup untuk aplikasi. `trust` di salah satu baris membuat akun
+/// lokal lain masuk sebagai superuser tanpa sandi.
+pub fn isi_pg_hba() -> String {
+    let mut out = String::new();
+    out.push_str("# ditulis Larasan: hanya loopback, dan hanya dengan kata sandi\n");
+    out.push_str("# TYPE  DATABASE  USER  ADDRESS       METHOD\n");
+    out.push_str("host    all       all   127.0.0.1/32  scram-sha-256\n");
+    out.push_str("host    all       all   ::1/128       scram-sha-256\n");
+    out
+}
+
+/// Apakah `pg_hba.conf` sudah memakai aturan Larasan.
+pub fn hba_sesuai(isi: &str) -> bool {
+    let rapi = |teks: &str| -> Vec<String> {
+        teks.lines()
+            .map(|baris| baris.split('#').next().unwrap_or("").trim().to_string())
+            .filter(|baris| !baris.is_empty())
+            .collect()
+    };
+    rapi(isi) == rapi(&isi_pg_hba())
+}
+
 /// Argumen `initdb` untuk data directory baru.
 ///
-/// Tanpa kata sandi: PostgreSQL hanya mendengarkan 127.0.0.1 (lihat
-/// `baris_konfigurasi`), dan `--auth=trust` di loopback adalah cara yang sama
-/// dengan MariaDB tanpa kata sandi root di mesin lokal. `--no-locale` dipakai
-/// supaya hasilnya sama di mesin dengan locale apa pun.
-pub fn argumen_initdb(datadir: &Path) -> Vec<String> {
+/// Kata sandi superuser dibaca dari berkas (`--pwfile`), bukan dari argumen:
+/// argumen proses bisa dibaca proses lain di mesin yang sama. `--auth` disetel
+/// ke `scram-sha-256` supaya klaster baru tidak pernah lahir dengan trust.
+/// `--no-locale` dipakai supaya hasilnya sama di mesin dengan locale apa pun.
+pub fn argumen_initdb(datadir: &Path, pwfile: &Path) -> Vec<String> {
     vec![
         "-D".to_string(),
         datadir.to_string_lossy().to_string(),
         "-U".to_string(),
         "postgres".to_string(),
-        "--auth=trust".to_string(),
+        "--auth=scram-sha-256".to_string(),
+        "--pwfile".to_string(),
+        pwfile.to_string_lossy().to_string(),
         "--encoding=UTF8".to_string(),
         "--no-locale".to_string(),
     ]
@@ -293,6 +289,63 @@ pub fn galat_siapkan(datadir: &Path, sebab: impl std::fmt::Display) -> Error {
         "PostgreSQL could not prepare its data folder {}: {sebab}. Larasan tries again on the next Start all; if it keeps failing, open the folder and check that it is writable.",
         datadir.display()
     ))
+}
+
+/// Membuang kata sandi yang baru dibuat tetapi tidak sempat dipakai server.
+///
+/// Kalau penyetelan gagal di tengah, sandi di berkas tidak dikenal server.
+/// Menyimpannya berarti aplikasi memegang sandi yang salah dan pengguna
+/// terkunci dari database-nya sendiri. Sandi lama (kalau ada) tidak disentuh.
+pub fn bersihkan_sandi_gagal(sandi_path: &Path, sandi_baru: bool) {
+    if sandi_baru {
+        let _ = std::fs::remove_file(sandi_path);
+    }
+}
+
+/// Galat penyetelan kata sandi superuser pada klaster yang sudah ada.
+///
+/// Kalimatnya menyebut apa yang terjadi, apa yang sudah dikembalikan, dan apa
+/// yang bisa dilakukan pemilik. Klaster TIDAK ditinggalkan dengan sandi yang
+/// tidak diketahui siapa pun: sandi yang baru dibuat dibuang lagi oleh
+/// pemanggil, dan `pg_hba.conf` sudah ditutup kembali.
+pub fn galat_setel_sandi(datadir: &Path, sebab: &str) -> Error {
+    Error::config(format!(
+        "PostgreSQL in {} is still installed but its superuser password could not be set: {sebab}. Larasan closed the temporary access again, so the database is not left open, and it will try once more on the next Start all. If it keeps failing, open Components, press Repair on PostgreSQL, and start it again.",
+        datadir.display()
+    ))
+}
+
+/// Apakah klaster yang sudah ada masih perlu diberi kata sandi.
+///
+/// Dua keadaan yang harus diperbaiki: belum ada berkas kata sandi superuser
+/// (klaster dari versi yang memakai `--auth=trust`), atau `pg_hba.conf` belum
+/// memakai aturan Larasan. Keduanya berarti akun lokal lain bisa masuk tanpa
+/// sandi.
+pub fn perlu_setel_sandi(sandi_ada: bool, isi_hba: &str) -> bool {
+    !sandi_ada || !hba_sesuai(isi_hba)
+}
+
+/// `pg_hba.conf` sementara: trust hanya untuk loopback, hanya selama Larasan
+/// menyetel kata sandi superuser. Ditulis ulang menjadi `isi_pg_hba()` sesudah
+/// sandinya tersimpan.
+pub fn isi_pg_hba_sementara() -> String {
+    let mut out = String::new();
+    out.push_str("# sementara oleh Larasan: menyetel kata sandi superuser, lalu ditutup lagi\n");
+    out.push_str("host    all       all   127.0.0.1/32  trust\n");
+    out.push_str("host    all       all   ::1/128       trust\n");
+    out
+}
+
+/// Variabel lingkungan untuk klien PostgreSQL.
+///
+/// Kata sandi tidak pernah masuk ke argumen perintah: argumen proses bisa
+/// dibaca proses lain di mesin yang sama. `PGPASSWORD` adalah cara resmi klien
+/// psql menerima kata sandi tanpa argumen.
+pub fn psql_env(layout: &Layout) -> Vec<(String, String)> {
+    match crate::secret::read(&superuser_password_path(layout)) {
+        Some(sandi) => vec![("PGPASSWORD".to_string(), sandi)],
+        None => Vec::new(),
+    }
 }
 
 /// Nama database contoh dan pengguna yang dibuat Larasan.
@@ -374,13 +427,16 @@ mod tests {
     #[test]
     fn port_dibaca_dari_baris_aktif_saja() {
         let teks = "#port = 5432\nlisten_addresses = 'localhost'\nport = 5433\n# port = 5440\n";
-        assert_eq!(port_dari_conf(teks), Some(5433));
+        assert_eq!(crate::port_aktif::port_postgres(teks), Some(5433));
         // Berkas bawaan PostgreSQL hanya punya baris komentar: tidak ada port
         // yang bisa dilaporkan.
-        assert_eq!(port_dari_conf("#port = 5432\n"), None);
+        assert_eq!(crate::port_aktif::port_postgres("#port = 5432\n"), None);
         // Bentuk lain yang sah: tanpa spasi dan dengan tanda kutip.
-        assert_eq!(port_dari_conf("port=5434\n"), Some(5434));
-        assert_eq!(port_dari_conf("port = '5435'\n"), Some(5435));
+        assert_eq!(crate::port_aktif::port_postgres("port=5434\n"), Some(5434));
+        assert_eq!(
+            crate::port_aktif::port_postgres("port = '5435'\n"),
+            Some(5435)
+        );
     }
 
     #[test]
@@ -407,7 +463,7 @@ mod tests {
             hasil.contains("shared_buffers = 128MB"),
             "baris lain tidak boleh hilang: {hasil}"
         );
-        assert_eq!(port_dari_conf(&hasil), Some(5432));
+        assert_eq!(crate::port_aktif::port_postgres(&hasil), Some(5432));
     }
 
     #[test]
@@ -426,7 +482,7 @@ mod tests {
         let dir = crate::testutil::tempdir_aman();
         let layout = Layout::new(dir.path());
         layout.ensure().expect("layout");
-        let port = baca_port(&layout);
+        let port = crate::port_aktif::baca_postgres(&layout);
         assert!(port.ports.is_empty());
         assert_eq!(port.utama(), None);
         assert!(
@@ -509,13 +565,79 @@ mod tests {
     }
 
     #[test]
-    fn argumen_initdb_menyiapkan_folder_dan_tanpa_kata_sandi() {
+    fn argumen_initdb_memakai_scram_dan_berkas_kata_sandi() {
         let dir = crate::testutil::tempdir_aman();
         let data = dir.path().join("postgres");
-        let args = argumen_initdb(&data);
+        let pwfile = dir.path().join("pw.txt");
+        let args = argumen_initdb(&data, &pwfile);
         assert_eq!(args[0], "-D");
         assert_eq!(args[1], data.to_string_lossy());
-        assert!(args.contains(&"--auth=trust".to_string()));
+        // Klaster baru tidak boleh lahir dengan trust: akun lokal lain akan
+        // menjadi superuser tanpa sandi.
+        assert!(args.contains(&"--auth=scram-sha-256".to_string()));
+        assert!(!args.iter().any(|arg| arg.contains("trust")));
+        // Kata sandi lewat berkas, bukan argumen: argumen proses terbaca
+        // proses lain di mesin yang sama.
+        let posisi = args
+            .iter()
+            .position(|arg| arg == "--pwfile")
+            .expect("--pwfile");
+        assert_eq!(args[posisi + 1], pwfile.to_string_lossy());
         assert!(args.contains(&"--encoding=UTF8".to_string()));
+    }
+
+    /// Klaster lama (tanpa berkas sandi, pg_hba bawaan trust) harus dianggap
+    /// perlu disetel sandinya; klaster yang sudah benar tidak.
+    #[test]
+    fn klaster_lama_perlu_setel_sandi() {
+        let hba_lama = "host all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n";
+        assert!(
+            perlu_setel_sandi(false, hba_lama),
+            "tanpa sandi berarti perlu"
+        );
+        assert!(
+            perlu_setel_sandi(true, hba_lama),
+            "pg_hba trust berarti perlu"
+        );
+        assert!(
+            !perlu_setel_sandi(true, &isi_pg_hba()),
+            "sudah benar berarti tidak perlu"
+        );
+        // Berkas sementara (trust untuk menyetel sandi) juga bukan keadaan
+        // akhir: kalau prosesnya terputus di tengah, ia ditutup pada start
+        // berikutnya.
+        assert!(perlu_setel_sandi(true, &isi_pg_hba_sementara()));
+    }
+
+    /// Jalur gagal penyetelan sandi: sandi baru dibuang, sandi lama dibiarkan.
+    #[test]
+    fn sandi_baru_dibuang_saat_penyetelan_gagal() {
+        let dir = crate::testutil::tempdir_aman();
+        let path = dir.path().join("sandi.txt");
+        std::fs::write(&path, "baru").expect("berkas");
+        bersihkan_sandi_gagal(&path, true);
+        assert!(!path.exists(), "sandi yang tidak terpakai harus dibuang");
+
+        std::fs::write(&path, "lama").expect("berkas");
+        bersihkan_sandi_gagal(&path, false);
+        assert!(path.exists(), "sandi lama tidak boleh disentuh");
+        assert_eq!(std::fs::read_to_string(&path).expect("isi"), "lama");
+    }
+
+    #[test]
+    fn pg_hba_hanya_loopback_dengan_scram() {
+        let isi = isi_pg_hba();
+        assert!(isi.contains("127.0.0.1/32  scram-sha-256"));
+        assert!(isi.contains("::1/128       scram-sha-256"));
+        assert!(!isi.contains("trust"), "tidak boleh ada trust: {}", isi);
+        assert!(
+            !isi.contains("0.0.0.0/0"),
+            "tidak boleh menerima semua alamat"
+        );
+        assert!(hba_sesuai(&isi));
+        // Berkas bawaan initdb (trust untuk loopback) tidak dianggap sesuai,
+        // supaya klaster lama ikut ditulis ulang.
+        let bawaan = "host all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n";
+        assert!(!hba_sesuai(bawaan));
     }
 }

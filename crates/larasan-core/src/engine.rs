@@ -247,6 +247,11 @@ pub struct SyncReport {
     /// jaringan, dan sebabnya.
     #[serde(default)]
     pub listen_loopback_forced: bool,
+    /// Situs yang vhost-nya sengaja TIDAK ditulis ulang karena akar dokumen
+    /// tersimpannya tidak lagi ada. Berkas lama dipertahankan; daftar ini
+    /// menjelaskan mengapa.
+    #[serde(default)]
+    pub vhost_dilewati: Vec<String>,
 }
 
 /// Catatan berkas pendukung nginx yang pernah disalin Larasan: hash sumber
@@ -1423,7 +1428,7 @@ impl Larasan {
             // sini: di Windows postgres.exe, di Linux postgres.
             let exe = crate::postgres::exe_server(&base);
             if exe.is_file() {
-                let port = crate::postgres::baca_port(&self.layout).utama();
+                let port = crate::port_aktif::baca_postgres(&self.layout).utama();
                 specs.push(crate::postgres::spec(&exe, &self.layout, port));
             }
         }
@@ -1584,7 +1589,9 @@ impl Larasan {
     }
 
     pub fn services(&mut self) -> Vec<ServiceStatus> {
-        self.manager.statuses()
+        let mut statuses = self.manager.statuses();
+        self.isi_terpasang(&mut statuses);
+        statuses
     }
 
     pub fn start_service(&mut self, id: &str) -> Result<ServiceStatus> {
@@ -1697,7 +1704,7 @@ impl Larasan {
         let base = self.active_dir(crate::postgres::ID).ok_or_else(|| {
             Error::config("PostgreSQL is not installed, so it has no sample database".to_string())
         })?;
-        let port = crate::postgres::baca_port(&self.layout)
+        let port = crate::port_aktif::baca_postgres(&self.layout)
             .utama()
             .ok_or_else(|| {
                 Error::config(
@@ -1736,6 +1743,8 @@ impl Larasan {
         for sql in crate::postgres::pernyataan_contoh(&sandi) {
             let mut command = std::process::Command::new(&psql);
             command.args(crate::postgres::argumen_psql(port, &sql));
+            // Kata sandi superuser lewat lingkungan, tidak pernah lewat argumen.
+            command.envs(crate::postgres::psql_env(&self.layout));
             command.stdin(std::process::Stdio::null());
             crate::platform::hide_console(&mut command);
             let output = command
@@ -1980,7 +1989,9 @@ impl Larasan {
         };
         let data = crate::postgres::datadir(&self.layout);
         if crate::postgres::sudah_disiapkan(&data) {
-            return Ok(());
+            // Klaster dari versi lama dibuat dengan --auth=trust. Perbaikan
+            // initdb tidak menyentuhnya, jadi sandi superuser disetel di sini.
+            return self.pastikan_postgres_berkata_sandi();
         }
         let initdb = crate::postgres::exe_initdb(&base);
         if !initdb.is_file() {
@@ -1996,8 +2007,15 @@ impl Larasan {
         std::fs::create_dir_all(&data).map_err(|err| {
             crate::postgres::galat_siapkan(&data, format!("the folder could not be created: {err}"))
         })?;
+        // Kata sandi superuser acak: klaster baru tidak boleh lahir dengan
+        // trust, karena siapa pun di mesin yang sama akan menjadi superuser
+        // tanpa sandi - dan superuser PostgreSQL bisa menjalankan perintah
+        // sistem dengan hak Administrator yang dipakai Larasan.
+        let sandi = crate::secret::generate_password()?;
+        let pwfile = data.join(".larasan-pwfile");
+        crate::secret::write(&pwfile, &sandi)?;
         let mut command = std::process::Command::new(&initdb);
-        command.args(crate::postgres::argumen_initdb(&data));
+        command.args(crate::postgres::argumen_initdb(&data, &pwfile));
         command.stdin(std::process::Stdio::null());
         crate::platform::hide_console(&mut command);
         let output = command.output().map_err(|err| {
@@ -2015,6 +2033,17 @@ impl Larasan {
                 ),
             ));
         }
+        // Berkas kata sandi sementara tidak boleh tertinggal di data folder.
+        let _ = std::fs::remove_file(&pwfile);
+        let simpan = crate::postgres::superuser_password_path(&self.layout);
+        crate::secret::write(&simpan, &sandi)?;
+        crate::secret::restrict_acl(&simpan)?;
+        // pg_hba.conf: hanya loopback, hanya scram-sha-256. initdb menulis
+        // trust untuk loopback; berkas itu ditimpa sebelum server pernah
+        // menyala.
+        let hba = crate::postgres::hba_path(&data);
+        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes())
+            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
         // Port ditulis ke postgresql.conf, bukan diberikan lewat argumen -p:
         // angka itu yang dibaca server dan yang dilaporkan UI.
         let port = (crate::postgres::DEFAULT_PORT..=crate::postgres::DEFAULT_PORT + 20)
@@ -2026,6 +2055,101 @@ impl Larasan {
         crate::paths::write_atomic(&conf, isi.as_bytes()).map_err(|err| {
             crate::postgres::galat_siapkan(&data, format!("postgresql.conf: {err}"))
         })?;
+        Ok(())
+    }
+
+    /// Memberi kata sandi superuser pada klaster PostgreSQL yang sudah ada.
+    ///
+    /// Klaster yang dibuat versi sebelum perbaikan ini memakai `--auth=trust`:
+    /// siapa pun yang bisa menghubungi 127.0.0.1 menjadi superuser tanpa sandi,
+    /// dan karena Larasan berjalan sebagai Administrator, superuser PostgreSQL
+    /// bisa menjalankan perintah sistem. Memperbaiki `initdb` hanya menolong
+    /// klaster baru, jadi klaster lama diberi sandi di sini.
+    ///
+    /// Urutannya: `pg_hba.conf` dibuka sementara hanya untuk loopback, sandi
+    /// disetel lewat jalur itu, lalu `pg_hba.conf` ditutup kembali ke
+    /// `scram-sha-256`. Data folder pengguna tidak pernah dibuat ulang.
+    fn pastikan_postgres_berkata_sandi(&mut self) -> Result<()> {
+        let data = crate::postgres::datadir(&self.layout);
+        if !crate::postgres::sudah_disiapkan(&data) {
+            return Ok(());
+        }
+        let hba = crate::postgres::hba_path(&data);
+        let sandi_path = crate::postgres::superuser_password_path(&self.layout);
+        let isi = std::fs::read_to_string(&hba).unwrap_or_default();
+        if !crate::postgres::perlu_setel_sandi(sandi_path.is_file(), &isi) {
+            return Ok(());
+        }
+        let Some(base) = self.active_dir(crate::postgres::ID) else {
+            return Ok(());
+        };
+        let psql = base.join("bin").join(crate::platform::exe_name("psql"));
+        if !psql.is_file() {
+            return Err(crate::postgres::galat_siapkan(
+                &data,
+                format!(
+                    "{} is missing, so the superuser password cannot be set",
+                    psql.display()
+                ),
+            ));
+        }
+        let port = crate::port_aktif::baca_postgres(&self.layout)
+            .utama()
+            .unwrap_or(crate::postgres::DEFAULT_PORT);
+        let tadinya_menyala = self
+            .manager
+            .status(crate::postgres::ID)
+            .map(|status| status.running)
+            .unwrap_or(false);
+
+        // 1. Jalan sementara, hanya untuk loopback. Server membaca pg_hba saat
+        //    menyala, jadi ia dimatikan dulu kalau sedang menyala.
+        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba_sementara().as_bytes())
+            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
+        if tadinya_menyala {
+            let _ = self.manager.stop(crate::postgres::ID);
+        }
+        self.manager.start(crate::postgres::ID)?;
+
+        // 2. Sandi: pakai yang sudah tersimpan, atau buat baru.
+        let (sandi, sandi_baru) = match crate::secret::read(&sandi_path) {
+            Some(sandi) => (sandi, false),
+            None => {
+                let baru = crate::secret::generate_password()?;
+                crate::secret::write(&sandi_path, &baru)?;
+                crate::secret::restrict_acl(&sandi_path)?;
+                (baru, true)
+            }
+        };
+        let sql = format!("ALTER ROLE postgres WITH PASSWORD '{sandi}';");
+        let mut command = std::process::Command::new(&psql);
+        command.args(crate::postgres::argumen_psql(port, &sql));
+        command.stdin(std::process::Stdio::null());
+        crate::platform::hide_console(&mut command);
+        let output = command.output().map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("psql could not be started: {err}"))
+        })?;
+        if !output.status.success() {
+            let pesan = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            // Jalur sementara tetap ditutup sebelum galat dilaporkan: kalau
+            // tidak, trust tertinggal justru saat perbaikannya gagal.
+            let _ = crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes());
+            // Sandi yang baru dibuat dan tidak sempat dipakai HARUS dibuang:
+            // menyimpannya berarti aplikasi memegang sandi yang tidak dikenal
+            // server, dan pengguna terkunci dari database-nya sendiri.
+            crate::postgres::bersihkan_sandi_gagal(&sandi_path, sandi_baru);
+            return Err(crate::postgres::galat_setel_sandi(&data, &pesan));
+        }
+
+        // 3. Tutup lagi: hanya scram-sha-256, lalu mulai ulang supaya aturannya
+        //    benar-benar dipakai.
+        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes())
+            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
+        let _ = self.manager.stop(crate::postgres::ID);
+        self.manager.start(crate::postgres::ID)?;
+        if !tadinya_menyala {
+            let _ = self.manager.stop(crate::postgres::ID);
+        }
         Ok(())
     }
 
@@ -2426,11 +2550,31 @@ impl Larasan {
     pub fn sync_sites(&mut self) -> Result<SyncReport> {
         let discovery = vhost::discover_sites(&self.layout.www())?;
         let mut sites = Vec::new();
+        // Akar dokumen tersimpan yang tidak lagi sah: vhost situs itu tidak
+        // ditulis ulang dan tidak dihapus. Menulis ulang berarti web server
+        // menyajikan akar situs (dengan .env dan .git) tanpa catatan;
+        // menghapus berarti situsnya mati diam-diam.
+        let mut akar_tidak_sah: Vec<String> = Vec::new();
+        let mut catatan_docroot: Vec<String> = Vec::new();
         for mut site in discovery.sites {
             let stored = self.state.site_state(&site.name);
             site.paused = stored.paused;
             site.tls = stored.tls && ssl::cert_aktif(&self.layout, &site.name);
             site.php_version = stored.php_version.clone();
+            if let Some(rel) = stored
+                .document_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|rel| !rel.is_empty())
+            {
+                if vhost::validasi_akar_dokumen(&site.root, rel).is_err() {
+                    akar_tidak_sah.push(site.name.clone());
+                    catatan_docroot.push(format!(
+                        "{}: the document root \"{}\" is not there any more, so its web server configuration was left as it was. Fix the document root in the site panel, or create that folder again.",
+                        site.name, rel
+                    ));
+                }
+            }
             site.docroot = akar_dokumen_efektif(&site.root, stored.document_root.as_deref());
             // Situs tanpa versi sendiri memakai versi aktif, dan portnya juga
             // harus tercatat supaya vhost dan proses memakai angka yang sama.
@@ -2488,8 +2632,12 @@ impl Larasan {
                 ));
             }
         }
-        let (written, vhosts_changed, cadangan_vhost) =
-            vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
+        let (written, vhosts_changed, cadangan_vhost) = vhost::write_vhosts_kecuali(
+            &sites,
+            &self.state.settings,
+            &self.layout,
+            &akar_tidak_sah,
+        )?;
         // Suntingan pengguna pada vhost buatan Larasan disalin lebih dulu, dan
         // jalur salinannya disebut supaya bisa diambil kembali.
         for salinan in &cadangan_vhost {
@@ -2577,6 +2725,12 @@ impl Larasan {
         for catatan in &catatan_phpmyadmin {
             crate::cleanup::catat(&self.layout, catatan);
         }
+        // Situs yang akar dokumennya tidak lagi sah: dilaporkan di tempat yang
+        // sama dengan catatan sinkronisasi lainnya, bukan dihilangkan diam-diam.
+        for catatan in &catatan_docroot {
+            catatan_phpmyadmin.push(catatan.clone());
+            crate::cleanup::catat(&self.layout, catatan);
+        }
         // Spec dibangun ulang di sini juga, bukan hanya di snapshot: spec
         // layanan Procfile berasal dari folder www, jadi situs yang dihapus
         // atau diganti namanya kehilangan spec-nya, dan prosesnya harus
@@ -2606,6 +2760,7 @@ impl Larasan {
             reload_skipped,
             hosts_conflicts,
             listen_loopback_forced: self.listen_dipaksa_loopback(),
+            vhost_dilewati: catatan_docroot.clone(),
         })
     }
 
@@ -2799,15 +2954,20 @@ impl Larasan {
     }
 
     /// Catatan situs. Berkas yang belum ada berarti catatan kosong.
+    ///
+    /// Catatan disimpan di folder data aplikasi, bukan di folder situs: folder
+    /// situs disajikan web server, jadi catatan di sana terbaca siapa pun yang
+    /// menjangkau situs itu. Catatan lama di folder situs dipindahkan di sini.
     pub fn site_notes(&self, name: &str) -> Result<String> {
         let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
-        crate::sitefiles::baca_catatan(&root)
+        crate::sitefiles::baca_catatan(&self.layout, name, &root)
     }
 
-    /// Menulis catatan situs. Hanya `.larasan-notes.txt` di folder situs itu.
+    /// Menulis catatan situs, di folder data aplikasi.
     pub fn write_site_notes(&self, name: &str, teks: &str) -> Result<()> {
-        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
-        crate::sitefiles::tulis_catatan(&root, teks)
+        // Nama situs divalidasi lebih dulu: catatan disimpan dengan nama itu.
+        crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        crate::sitefiles::tulis_catatan(&self.layout, name, teks)
     }
 
     pub fn sites(&self) -> Result<Vec<SiteView>> {
@@ -3864,6 +4024,48 @@ impl Larasan {
                 gagal: vec![err.to_string()],
             },
         }
+    }
+
+    /// Memasang satu komponen dari paket bawaan, kalau arsipnya ikut installer.
+    ///
+    /// `None` berarti tidak ada paket bawaan untuk komponen itu, dan pemanggil
+    /// lanjut ke unduhan biasa. Arsip yang ada tetapi tidak bisa dipasang
+    /// dilaporkan sebagai galat, bukan diganti unduhan diam-diam: pengguna
+    /// berhak tahu paket yang ikut installer ternyata rusak.
+    pub fn pasang_komponen_dari_bawaan(&mut self, id: &str) -> Result<Option<String>> {
+        let manifest = crate::bundled::semua()?;
+        let folder = crate::bundled::folder_bawaan(&self.layout);
+        self.pasang_komponen_bawaan_menurut(&manifest, &folder, id)
+    }
+
+    /// Sama seperti di atas dengan manifest dan folder yang diberikan
+    /// pemanggil. Dipakai uji dengan arsip kecil.
+    pub(crate) fn pasang_komponen_bawaan_menurut(
+        &mut self,
+        manifest: &crate::bundled::Manifest,
+        folder: &std::path::Path,
+        id: &str,
+    ) -> Result<Option<String>> {
+        let Some(entri) = manifest.komponen.iter().find(|entri| entri.id == id) else {
+            return Ok(None);
+        };
+        if !folder.join(&entri.archive).is_file() {
+            return Ok(None);
+        }
+        let satu = crate::bundled::Manifest {
+            catatan: manifest.catatan.clone(),
+            komponen: vec![entri.clone()],
+        };
+        let laporan = self.pasang_bawaan_menurut(&satu, folder);
+        if let Some(galat) = laporan.gagal.first() {
+            return Err(Error::process(format!(
+                "the bundled {id} could not be installed: {galat}"
+            )));
+        }
+        if laporan.terpasang.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(entri.version.clone()))
     }
 
     /// Sama seperti `pasang_dari_bawaan`, tetapi manifest-nya diberikan
@@ -5448,7 +5650,97 @@ impl Larasan {
     pub fn service_statuses(&mut self) -> Vec<crate::process::ServiceStatus> {
         let mut statuses = self.manager.statuses();
         self.isi_port_aktif(&mut statuses);
+        self.isi_terpasang(&mut statuses);
         statuses
+    }
+
+    /// Apakah layanan ini punya program yang bisa dinyalakan.
+    ///
+    /// Dihitung dari disk, bukan dari teks `detail`: teks itu bebas berubah
+    /// ("ngrok is not installed (path is missing)") dan tidak boleh dipakai
+    /// sebagai penanda keadaan. Layanan yang tidak dikenal (Procfile) dianggap
+    /// terpasang karena tidak ada folder komponen yang bisa diperiksa.
+    fn layanan_terpasang(&self, id: &str) -> bool {
+        let (komponen, program) = match id {
+            "apache" => ("apache", "bin/httpd.exe"),
+            "nginx" => ("nginx", "nginx.exe"),
+            "mysql" => ("mariadb", "bin/mysqld.exe"),
+            "ngrok" => ("ngrok", "ngrok.exe"),
+            id if id == crate::postgres::ID => {
+                let Some(base) = self.active_dir(crate::postgres::ID) else {
+                    return false;
+                };
+                return crate::postgres::exe_server(&base).is_file();
+            }
+            id if id == "php" || id.starts_with("php-") => ("php", "php-cgi.exe"),
+            _ => return true,
+        };
+        self.component_exe(komponen, program).is_some()
+    }
+
+    /// Nama tampilan layanan yang selalu punya baris walau programnya tidak ada.
+    fn nama_layanan(id: &str) -> &'static str {
+        match id {
+            "apache" => "Apache",
+            "nginx" => "Nginx",
+            "ngrok" => "ngrok",
+            _ => "Service",
+        }
+    }
+
+    /// Mengisi keadaan terpasang, lalu menambahkan baris untuk layanan yang
+    /// harus tetap terlihat walau programnya belum ada: web server yang sedang
+    /// dipilih dan ngrok.
+    ///
+    /// Tanpa baris, layanan yang belum terpasang tidak terlihat sama sekali dan
+    /// pengguna tidak punya jalan untuk tahu apa yang kurang. Baris itu membawa
+    /// `installed: false` beserta kalimat apa yang harus dipasang, dan UI
+    /// menampilkan tombol pemasangan - bukan sakelar yang pasti gagal.
+    fn isi_terpasang(&self, services: &mut Vec<crate::process::ServiceStatus>) {
+        for status in services.iter_mut() {
+            status.installed = self.layanan_terpasang(&status.id);
+        }
+        let web = if self.state.settings.web_server == "nginx" {
+            "nginx"
+        } else {
+            "apache"
+        };
+        for id in [web, "ngrok"] {
+            if services.iter().any(|status| status.id == id) {
+                continue;
+            }
+            let display = Self::nama_layanan(id).to_string();
+            let terpasang = self.layanan_terpasang(id);
+            // Dua sebab berbeda, dua kalimat berbeda: programnya tidak ada,
+            // atau programnya ada tetapi belum ada yang bisa dinyalakannya
+            // (ngrok tanpa token tidak pernah dibuatkan spec).
+            let detail = if terpasang {
+                if id == "ngrok" {
+                    "ngrok has no token yet, so the tunnel cannot start. Save one with Set token."
+                        .to_string()
+                } else {
+                    format!("{display} is installed, but no service could be prepared for it")
+                }
+            } else {
+                let ekor = if id == "ngrok" {
+                    ", so the tunnel cannot start yet"
+                } else {
+                    ", so the web server cannot start yet"
+                };
+                self.catatan_komponen_mati(id, &display, ekor)
+            };
+            services.push(crate::process::ServiceStatus {
+                id: id.to_string(),
+                display: display.clone(),
+                running: false,
+                pid: None,
+                ports: Vec::new(),
+                uptime_secs: None,
+                detail,
+                installed: terpasang,
+                port_aktif: None,
+            });
+        }
     }
 
     /// Mengisi port yang benar-benar dipakai tiap service.
@@ -5467,7 +5759,9 @@ impl Larasan {
                 // PostgreSQL membaca postgresql.conf lewat pembacanya sendiri,
                 // tetapi melaporkan tipe yang sama (port_aktif::PortTerbaca)
                 // supaya UI tidak punya dua cara membaca keadaan yang sama.
-                id if id == crate::postgres::ID => Some(crate::postgres::baca_port(&self.layout)),
+                id if id == crate::postgres::ID => {
+                    Some(crate::port_aktif::baca_postgres(&self.layout))
+                }
                 id if id == "php" || id.starts_with("php-") => self
                     .manager
                     .spec(id)
@@ -5566,7 +5860,7 @@ impl Larasan {
     fn database_akses(&self) -> Vec<dbinit::Access> {
         let mut daftar = vec![dbinit::access(&self.layout, self.state.settings.mysql_port)];
         if self.active_dir(crate::postgres::ID).is_some() {
-            let port = crate::postgres::baca_port(&self.layout)
+            let port = crate::port_aktif::baca_postgres(&self.layout)
                 .utama()
                 .unwrap_or(crate::postgres::DEFAULT_PORT);
             daftar.push(crate::postgres::akses(&self.layout, port));
@@ -5993,6 +6287,70 @@ mod tests {
         Larasan::open(layout).expect("buka engine")
     }
 
+    /// Layanan yang programnya belum ada tetap punya baris, dengan
+    /// `installed: false`. Tanpa baris, pengguna tidak punya jalan untuk tahu
+    /// apa yang kurang: dulu nginx dan ngrok hilang sama sekali dari daftar.
+    #[test]
+    fn layanan_tidak_terpasang_tetap_punya_baris() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+
+        let statuses = engine.service_statuses();
+        let ngrok = statuses
+            .iter()
+            .find(|status| status.id == "ngrok")
+            .expect("ngrok harus punya baris walau belum terpasang");
+        assert!(
+            !ngrok.installed,
+            "folder kosong berarti ngrok belum terpasang"
+        );
+        assert!(
+            ngrok.detail.contains("not installed"),
+            "keterangannya menyebut apa yang kurang: {}",
+            ngrok.detail
+        );
+
+        let web = engine.settings().web_server.clone();
+        let baris_web = statuses
+            .iter()
+            .find(|status| status.id == web)
+            .expect("web server yang dipilih harus punya baris");
+        assert!(!baris_web.installed);
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|status| status.id == "ngrok")
+                .count(),
+            1,
+            "baris tidak boleh dobel"
+        );
+    }
+
+    /// Komponen yang programnya ada di disk dilaporkan terpasang, dan barisnya
+    /// tidak diganti baris "not installed".
+    #[test]
+    fn layanan_terpasang_dilaporkan_terpasang() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let folder = engine.layout.component_version_dir("ngrok", "3.0.0");
+        std::fs::create_dir_all(&folder).expect("folder versi");
+        std::fs::write(folder.join("ngrok.exe"), b"stub").expect("program");
+
+        let statuses = engine.service_statuses();
+        let ngrok = statuses
+            .iter()
+            .find(|status| status.id == "ngrok")
+            .expect("baris ngrok");
+        assert!(
+            ngrok.installed,
+            "program ada berarti terpasang: {} (folder {}, ada {}, versi {:?})",
+            ngrok.detail,
+            folder.display(),
+            folder.join("ngrok.exe").exists(),
+            crate::version::installed_versions(&engine.layout, "ngrok")
+        );
+    }
+
     /// Pemulihan dengan pengaturan bawaan tidak memindahkan berkas yang
     /// ternyata masih bisa dibuka.
     ///
@@ -6304,6 +6662,102 @@ mod tests {
             php.checksums.get("8.4.29").map(String::as_str),
             Some(sha_php.as_str()),
             "checksum arsip harus tercatat di state"
+        );
+    }
+
+    /// Setup memasang komponen dari paket bawaan kalau arsipnya ikut
+    /// installer, dan hanya memakai unduhan kalau arsipnya tidak ada.
+    ///
+    /// Yang diuji: komponen yang arsipnya ada dipasang tanpa jaringan dan
+    /// dilaporkan versinya; komponen yang arsipnya tidak ada menghasilkan
+    /// `None` supaya pemanggil lanjut ke unduhan; arsip yang rusak dilaporkan
+    /// sebagai galat, bukan dilewati diam-diam.
+    #[test]
+    fn komponen_bawaan_dipasang_dari_folder_aplikasi() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = arsip_bawaan(&vendor);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| (*id, *versi, nama.as_str(), sha.as_str()))
+            .collect();
+        let manifest = manifest_uji(&daftar);
+
+        let terpasang = engine
+            .pasang_komponen_bawaan_menurut(&manifest, &vendor, "php")
+            .expect("komponen bawaan harus terpasang");
+        assert_eq!(
+            terpasang.as_deref(),
+            Some("8.4.29"),
+            "versi yang dilaporkan harus versi entri manifest"
+        );
+        assert!(
+            engine
+                .layout()
+                .component_version_dir("php", "8.4.29")
+                .join("php-cgi.exe")
+                .is_file(),
+            "programnya harus benar-benar terpasang"
+        );
+
+        // Komponen yang arsipnya tidak ikut installer: pemanggil lanjut ke
+        // unduhan, bukan galat.
+        let arsip_postgres = arsip
+            .iter()
+            .find(|(id, _, _, _)| *id == "postgres")
+            .map(|(_, _, nama, _)| nama.clone())
+            .expect("arsip postgres di fixture");
+        std::fs::remove_file(vendor.join(&arsip_postgres)).expect("hapus arsip postgres");
+        let tanpa = engine.pasang_komponen_bawaan_menurut(&manifest, &vendor, "postgres");
+        assert_eq!(
+            tanpa.expect("arsip yang tidak ada bukan galat"),
+            None,
+            "tanpa arsip, hasilnya None supaya unduhan biasa dipakai"
+        );
+        // Komponen yang tidak ada di manifest juga None, bukan galat.
+        assert_eq!(
+            engine
+                .pasang_komponen_bawaan_menurut(&manifest, &vendor, "node")
+                .expect("komponen asing bukan galat"),
+            None
+        );
+    }
+
+    /// Arsip bawaan yang rusak dilaporkan sebagai galat, bukan diganti
+    /// unduhan diam-diam.
+    #[test]
+    fn komponen_bawaan_yang_rusak_dilaporkan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let vendor = dir.path().join("vendor");
+        std::fs::create_dir_all(&vendor).expect("folder vendor");
+        let arsip = arsip_bawaan(&vendor);
+        let salah = "0".repeat(64);
+        let daftar: Vec<(&str, &str, &str, &str)> = arsip
+            .iter()
+            .map(|(id, versi, nama, sha)| {
+                (
+                    *id,
+                    *versi,
+                    nama.as_str(),
+                    if *id == "php" {
+                        salah.as_str()
+                    } else {
+                        sha.as_str()
+                    },
+                )
+            })
+            .collect();
+        let manifest = manifest_uji(&daftar);
+        let pesan = engine
+            .pasang_komponen_bawaan_menurut(&manifest, &vendor, "php")
+            .expect_err("arsip dengan hash salah harus dilaporkan")
+            .to_string();
+        assert!(
+            pesan.contains("could not be installed"),
+            "pesan harus menyebut paket bawaan yang gagal: {pesan}"
         );
     }
 
@@ -13804,18 +14258,29 @@ mod tes_a1_a2 {
             "{conf}"
         );
 
-        // Folder akar dokumen dihapus: situs kembali ke akarnya, bukan vhost
-        // yang menunjuk folder kosong.
+        // Folder akar dokumen dihapus. Perilakunya BERUBAH dengan sengaja
+        // (audit keamanan 2026-12-20): vhost TIDAK ditulis ulang dan tidak
+        // dihapus. Jatuh ke akar situs berarti menyajikan .env dan .git;
+        // menghapus berkasnya berarti situs mati diam-diam. Yang lama
+        // dipertahankan, dan situsnya dilaporkan.
         std::fs::remove_dir_all(root.join("public")).expect("hapus");
-        engine.sync_sites().expect("sync ulang");
+        let laporan = engine.sync_sites().expect("sync ulang");
         let conf = std::fs::read_to_string(engine.layout().vhost_dir().join("apache-app.conf"))
             .expect("vhost");
         assert!(
             conf.contains(&format!(
                 "DocumentRoot \"{}\"",
-                engine.layout().config_path(&root)
+                engine.layout().config_path(&root.join("public"))
             )),
-            "akar dokumen yang hilang harus kembali ke folder situs: {conf}"
+            "vhost lama harus dipertahankan, bukan jatuh ke akar situs: {conf}"
+        );
+        assert!(
+            laporan
+                .vhost_dilewati
+                .iter()
+                .any(|catatan| catatan.contains("document root")),
+            "laporan sinkronisasi harus menyebut situs yang dilewati: {:?}",
+            laporan.vhost_dilewati
         );
     }
 }

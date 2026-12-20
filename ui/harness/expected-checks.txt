@@ -63,7 +63,8 @@ Database: konfirmasi menyebut data saat ini akan ditimpa
 Database: nama database yang salah menahan restore
 Database: restore_database menerima engine, database, berkas, dan konfirmasi
 Database: hasil restore menyebut cadangan pengaman
-ngrok: baris layanan menampilkan keadaan token dan tombol Set token
+ngrok: tanpa token barisnya tetap ada dengan tombol Set token
+ngrok: dengan token tersimpan barisnya muncul dan keadaan token terbaca
 ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
 ngrok: penanda token berubah jadi token set sesudah disimpan
 ngrok: URL publik tampil saat tunnel menyala
@@ -132,6 +133,7 @@ Repair mengirim checksum null dan versi yang terisi
 kolom versi di panel Components terisi versi aktif
 kolom checksum terisi checksum bawaan untuk versi terpasang
 tata letak lebar: tidak ada gulir mendatar dan semua sakelar service terlihat
+tata letak 860: tindakan baris ngrok utuh dan tidak bertumpuk dengan kolom sakelar
 lebar 1200 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1280 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
 lebar 1366 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
@@ -228,6 +230,22 @@ layar galat: izin pemulihan ditanyakan ke backend, bukan ditebak dari teks galat
 layar galat: tombol pemulihan memanggil start_with_defaults
 layar galat: backend yang menolak pemulihan tidak menampilkan tombolnya
 layar galat: galat izin tidak menawarkan pengaturan bawaan
+layar galat: kepala Services dan Stop all tidak tampil
+layar galat: kepala tabel situs tidak tampil
+layar galat: Search, Sync, dan New site tidak bisa dipakai
+layar galat: kotak Search yang nonaktif terlihat berbeda dari yang aktif
+pembaruan: versi sekarang di spanduk adalah versi aplikasi, versi barunya di atasnya
+detail situs: kartu HTTPS dimulai dengan masalahnya, bukan kata On
+layanan: keadaan bawaan memuat empat layanan terpasang dan baris ngrok yang belum terpasang
+layanan: yang tidak terpasang memakai penanda diam, bukan sakelar, dan keterangannya tidak diulang
+layanan: web server terpilih yang tidak terpasang punya baris dengan tombol pasang
+catatan: isi yang berbeda dari teks tersimpan ditandai Unsaved changes
+catatan: draf bertahan dan tetap bertanda sesudah panel dibangun ulang
+catatan: ketikan bertahan sesudah Close lalu situs dibuka lagi
+panel situs: remah Sites adalah tombol kembali, bukan teks mati
+layar galat: kartu galat selebar 720 px, bukan 560
+layar galat: kartu muat di 860x560 dan tombolnya terlihat tanpa menggulir
+keadaan normal: blok layanan tampil dan Search, Sync, New site aktif
 layar galat: sebab galat izin tetap terbaca di Details
 layar galat: perintah yang tidak ada di build lama tidak menampilkan tombol atau galat
 layar galat: Try again yang gagal lagi menampilkan alasannya
@@ -248,6 +266,7 @@ Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas
 Sites: ikon situs yang dijeda terlihat mati di ketiga tema
 kontrol mati tidak memakai kursor tangan
 Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
+Profiles: nginx yang terpasang tidak dilaporkan tidak didukung
 Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim
 Profiles: Switch now mengirim start_profile sekali
 Profiles: Delete mati untuk profil bawaan, dengan alasannya

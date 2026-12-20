@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::paths::Layout;
 
 /// Batas ukuran catatan yang dibaca dan ditulis.
 pub const BATAS_CATATAN: u64 = 1024 * 1024;
@@ -17,8 +18,13 @@ pub const BATAS_CATATAN: u64 = 1024 * 1024;
 /// Batas jumlah entri yang dikirim ke UI.
 pub const BATAS_ENTRI: usize = 500;
 
-/// Nama berkas catatan di dalam folder situs.
-pub const NAMA_CATATAN: &str = ".larasan-notes.txt";
+/// Nama berkas catatan LAMA, di dalam folder situs.
+///
+/// Catatan tidak lagi disimpan di sini: folder situs disajikan web server, jadi
+/// berkas apa pun di dalamnya bisa dibaca siapa pun yang menjangkau situs itu -
+/// dan dengan tunnel ngrok, siapa pun di internet. Berkas ini hanya dibaca
+/// sekali untuk dipindahkan ke folder data aplikasi.
+pub const NAMA_CATATAN_LAMA: &str = ".larasan-notes.txt";
 
 /// Satu entri di folder situs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,8 +139,56 @@ pub fn daftar(root: &Path) -> Result<(Vec<SiteFile>, usize)> {
 
 /// Membaca catatan situs. Berkas yang belum ada berarti catatan kosong, bukan
 /// galat: setiap situs baru dimulai tanpa catatan.
-pub fn baca_catatan(root: &Path) -> Result<String> {
-    let path = root.join(NAMA_CATATAN);
+/// Berkas catatan satu situs, di folder data aplikasi.
+///
+/// Di luar folder situs dengan sengaja: apa pun yang ada di folder situs
+/// disajikan web server, dan catatan situs berisi hal-hal yang bukan untuk
+/// umum ("klien minta salinan staging sebelum Jumat").
+pub fn path_catatan(layout: &Layout, nama: &str) -> PathBuf {
+    layout.data().join("site-notes").join(format!("{nama}.txt"))
+}
+
+/// Memindahkan catatan lama dari folder situs ke folder data.
+///
+/// Hanya kalau catatan baru belum ada dan berkas lama memang berkas biasa
+/// (bukan symlink). Berkas lama dihapus sesudah isinya tersimpan, karena
+/// membiarkannya berarti membiarkan kebocoran yang sama tetap terbuka.
+fn pindahkan_catatan_lama(layout: &Layout, nama: &str, root: &Path) -> Option<String> {
+    let lama = root.join(NAMA_CATATAN_LAMA);
+    let meta = std::fs::symlink_metadata(&lama).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let isi = std::fs::read_to_string(&lama).ok()?;
+    let baru = path_catatan(layout, nama);
+    if let Some(induk) = baru.parent() {
+        let _ = std::fs::create_dir_all(induk);
+    }
+    // Salin dulu, baca ulang untuk memastikan isinya benar-benar sampai, baru
+    // hapus berkas lama. Kalau salah satu langkah gagal, berkas lama TIDAK
+    // dihapus dan catatannya tetap terbaca dari sana: kehilangan tulisan
+    // pengguna jauh lebih buruk daripada kebocoran yang sedang diperbaiki.
+    let tersalin = crate::paths::write_atomic(&baru, isi.as_bytes()).is_ok()
+        && std::fs::read_to_string(&baru)
+            .map(|kembali| kembali == isi)
+            .unwrap_or(false);
+    if tersalin {
+        let _ = std::fs::remove_file(&lama);
+    } else {
+        // Salinan yang tidak utuh tidak boleh tertinggal: ia akan dibaca
+        // sebagai catatan yang benar pada pembukaan berikutnya.
+        let _ = std::fs::remove_file(&baru);
+    }
+    Some(isi)
+}
+
+pub fn baca_catatan(layout: &Layout, nama: &str, root: &Path) -> Result<String> {
+    let path = path_catatan(layout, nama);
+    if !path.exists() {
+        if let Some(isi) = pindahkan_catatan_lama(layout, nama, root) {
+            return Ok(isi);
+        }
+    }
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
         Err(_) => return Ok(String::new()),
@@ -160,7 +214,7 @@ pub fn baca_catatan(root: &Path) -> Result<String> {
 
 /// Menulis catatan situs. Hanya berkas catatan di dalam folder situs ini yang
 /// disentuh, dan target yang berupa symlink ditolak.
-pub fn tulis_catatan(root: &Path, teks: &str) -> Result<()> {
+pub fn tulis_catatan(layout: &Layout, nama: &str, teks: &str) -> Result<()> {
     if teks.len() as u64 > BATAS_CATATAN {
         return Err(Error::config(format!(
             "the notes are {} bytes, more than the {} byte limit",
@@ -168,7 +222,10 @@ pub fn tulis_catatan(root: &Path, teks: &str) -> Result<()> {
             BATAS_CATATAN
         )));
     }
-    let path = root.join(NAMA_CATATAN);
+    let path = path_catatan(layout, nama);
+    if let Some(induk) = path.parent() {
+        std::fs::create_dir_all(induk).map_err(|err| Error::io(induk, err))?;
+    }
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
             return Err(Error::config(format!(
@@ -183,7 +240,10 @@ pub fn tulis_catatan(root: &Path, teks: &str) -> Result<()> {
             )));
         }
     }
-    std::fs::write(&path, teks).map_err(|err| Error::io(&path, err))
+    // Berkas sementara lalu ganti nama: hard link ke berkas catatan tidak bisa
+    // memotong berkas lain, dan catatan tidak pernah setengah tertulis.
+    crate::paths::write_atomic(&path, teks.as_bytes())
+        .map_err(|err| Error::io(&path, std::io::Error::other(err.to_string())))
 }
 
 #[cfg(test)]
@@ -196,6 +256,13 @@ mod tests {
         let www = dir.path().join("www");
         std::fs::create_dir_all(www.join("blog")).expect("www");
         (dir, www)
+    }
+
+    /// Layout untuk tes catatan: catatan disimpan di folder data, bukan di www.
+    fn layout_uji(dir: &std::path::Path) -> crate::paths::Layout {
+        let layout = crate::paths::Layout::new(dir);
+        layout.ensure().expect("folder layout");
+        layout
     }
 
     #[test]
@@ -251,53 +318,116 @@ mod tests {
 
     #[test]
     fn catatan_yang_belum_ada_berarti_kosong() {
-        let (_dir, www) = www_uji();
+        let (dir, www) = www_uji();
+        let layout = layout_uji(dir.path());
         let root = root_situs(&www, "blog").expect("root");
-        assert_eq!(baca_catatan(&root).expect("baca"), "");
+        assert_eq!(baca_catatan(&layout, "blog", &root).expect("baca"), "");
     }
 
     #[test]
     fn catatan_ditulis_lalu_dibaca() {
-        let (_dir, www) = www_uji();
+        let (dir, www) = www_uji();
+        let layout = layout_uji(dir.path());
         let root = root_situs(&www, "blog").expect("root");
-        tulis_catatan(&root, "domain lama: blog.test\n").expect("tulis");
+        tulis_catatan(&layout, "blog", "domain lama: blog.test\n").expect("tulis");
         assert_eq!(
-            baca_catatan(&root).expect("baca"),
+            baca_catatan(&layout, "blog", &root).expect("baca"),
             "domain lama: blog.test\n"
         );
-        assert!(root.join(NAMA_CATATAN).is_file());
+        // Catatan TIDAK ditulis di folder situs: folder itu disajikan web server.
+        assert!(path_catatan(&layout, "blog").is_file());
+        assert!(!root.join(NAMA_CATATAN_LAMA).exists());
+    }
+
+    /// Catatan lama di folder situs dipindahkan sekali, dan berkas lamanya
+    /// dihapus: membiarkannya berarti kebocoran yang sama tetap terbuka.
+    #[test]
+    fn catatan_lama_dipindahkan_dari_folder_situs() {
+        let (dir, www) = www_uji();
+        let layout = layout_uji(dir.path());
+        let root = root_situs(&www, "blog").expect("root");
+        std::fs::write(root.join(NAMA_CATATAN_LAMA), "isi lama\n").expect("berkas lama");
+
+        assert_eq!(
+            baca_catatan(&layout, "blog", &root).expect("baca"),
+            "isi lama\n"
+        );
+        assert!(
+            !root.join(NAMA_CATATAN_LAMA).exists(),
+            "berkas lama harus hilang"
+        );
+        assert!(
+            path_catatan(&layout, "blog").is_file(),
+            "catatan pindah ke folder data"
+        );
+        // Membaca lagi memakai berkas baru, bukan migrasi ulang.
+        assert_eq!(
+            baca_catatan(&layout, "blog", &root).expect("baca"),
+            "isi lama\n"
+        );
+    }
+
+    /// Kalau salinan gagal, berkas lama tetap ada dan catatannya tetap
+    /// terbaca - pengguna tidak kehilangan tulisannya karena perbaikan
+    /// keamanan.
+    #[test]
+    fn migrasi_catatan_yang_gagal_tidak_menghapus_berkas_lama() {
+        let (dir, www) = www_uji();
+        let layout = layout_uji(dir.path());
+        let root = root_situs(&www, "blog").expect("root");
+        std::fs::write(root.join(NAMA_CATATAN_LAMA), "isi lama\n").expect("berkas lama");
+        // Folder data dibuat tidak bisa ditulisi dengan menaruh berkas di
+        // tempat folder catatan seharusnya berada.
+        let catatan_dir = layout.data().join("site-notes");
+        std::fs::write(&catatan_dir, b"bukan folder").expect("penghalang");
+
+        assert_eq!(
+            baca_catatan(&layout, "blog", &root).expect("baca"),
+            "isi lama\n",
+            "catatan lama tetap terbaca walau migrasi gagal"
+        );
+        assert!(
+            root.join(NAMA_CATATAN_LAMA).is_file(),
+            "berkas lama tidak boleh dihapus kalau salinan gagal"
+        );
     }
 
     #[test]
     fn catatan_lebih_dari_satu_megabyte_ditolak() {
-        let (_dir, www) = www_uji();
+        let (dir, www) = www_uji();
+        let layout = layout_uji(dir.path());
         let root = root_situs(&www, "blog").expect("root");
         let besar = "x".repeat(BATAS_CATATAN as usize + 1);
-        let pesan = tulis_catatan(&root, &besar)
+        let pesan = tulis_catatan(&layout, "blog", &besar)
             .expect_err("harus ditolak")
             .to_string();
         assert!(pesan.contains("more than the"), "{pesan}");
 
         // Berkas besar yang sudah ada juga tidak dibaca.
-        std::fs::write(root.join(NAMA_CATATAN), besar).expect("berkas besar");
-        assert!(baca_catatan(&root).is_err());
+        let besar_path = path_catatan(&layout, "blog");
+        std::fs::create_dir_all(besar_path.parent().expect("induk")).expect("folder catatan");
+        std::fs::write(&besar_path, besar).expect("berkas besar");
+        assert!(baca_catatan(&layout, "blog", &root).is_err());
     }
 
     #[cfg(unix)]
     #[test]
     fn catatan_berupa_symlink_ditolak() {
-        let (_dir, www) = www_uji();
+        let (dir, www) = www_uji();
+        let layout = layout_uji(dir.path());
         let root = root_situs(&www, "blog").expect("root");
         let luar = root.parent().expect("induk").join("luar.txt");
         std::fs::write(&luar, "isi lain").expect("berkas");
-        std::os::unix::fs::symlink(&luar, root.join(NAMA_CATATAN)).expect("symlink");
+        let target = path_catatan(&layout, "blog");
+        std::fs::create_dir_all(target.parent().expect("induk")).expect("folder catatan");
+        std::os::unix::fs::symlink(&luar, &target).expect("symlink");
 
         assert!(
-            baca_catatan(&root).is_err(),
+            baca_catatan(&layout, "blog", &root).is_err(),
             "membaca symlink harus ditolak"
         );
         assert!(
-            tulis_catatan(&root, "baru").is_err(),
+            tulis_catatan(&layout, "blog", "baru").is_err(),
             "menulis lewat symlink harus ditolak"
         );
         assert_eq!(std::fs::read_to_string(&luar).expect("isi"), "isi lain");

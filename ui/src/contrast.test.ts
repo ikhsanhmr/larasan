@@ -172,6 +172,73 @@ for (const [theme, vars] of Object.entries(themeVars())) {
   });
 }
 
+// Kolom pencarian yang dinonaktifkan harus terlihat nonaktif, bukan hanya
+// membawa atribut disabled. Pada layar galat F4 atributnya sudah terpasang,
+// tetapi latarnya identik dengan keadaan aktif, jadi pengguna mengetik di
+// kotak yang tidak melakukan apa pun.
+test("kolom pencarian nonaktif terlihat berbeda di setiap tema", () => {
+  const rule = ruleBody(".site-search input:disabled");
+  assert.match(rule.background ?? "", /var\(--input-off-bg\)/, "latar nonaktif harus lewat --input-off-bg");
+  assert.match(rule.color ?? "", /var\(--muted\)/, "teks nonaktif harus memakai --muted");
+  const failures: string[] = [];
+  for (const [theme, vars] of Object.entries(themeVars())) {
+    const resolved = resolveVars(vars);
+    const off = resolved["--input-off-bg"];
+    assert.ok(off, `tema ${theme} tidak punya --input-off-bg`);
+    const latar = contrast(off, resolved["--input-bg"]);
+    const teks = contrast(resolved["--muted"], off);
+    if (latar + 1e-9 < 1.2) {
+      failures.push(`${theme}: latar nonaktif ${off} lawan aktif ${resolved["--input-bg"]} = ${latar.toFixed(2)} < 1.2`);
+    }
+    if (teks + 1e-9 < 4.5) {
+      failures.push(`${theme}: teks nonaktif ${resolved["--muted"]} di ${off} = ${teks.toFixed(2)} < 4.5`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+// Layanan yang programnya belum ada tidak mendapat sakelar, melainkan penanda
+// diam selebar kolom sakelar. Penandanya harus terbaca sebagai teks, bukan
+// sebagai kontrol, dan kolom kanan tidak boleh bergeser.
+test("penanda diam layanan yang tidak terpasang selebar kolom sakelar", () => {
+  const diam = ruleBody(".toggle-none");
+  assert.equal(diam.width, "34px", "lebar penanda harus sama dengan lebar sakelar");
+  assert.match(diam.color ?? "", /var\(--muted\)/, "penanda memakai --muted");
+  assert.equal(diam.cursor, "default");
+  const failures: string[] = [];
+  for (const [theme, vars] of Object.entries(themeVars())) {
+    const resolved = resolveVars(vars);
+    const ratio = contrast(resolved["--muted"], resolved["--bg"]);
+    if (ratio + 1e-9 < 4.5) {
+      failures.push(`${theme}: --muted di --bg = ${ratio.toFixed(2)} < 4.5`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+// Cincin fokus di atas latar teal kepala panel situs. --focus (biru) hanya
+// 1,21:1 di tema terang dan 2,49:1 di gelap di atas --primary-bg, jadi cincin
+// di sana memakai token sendiri.
+test("cincin fokus di atas primary-bg kontras di ketiga tema", () => {
+  const rule = ruleBody(".site-detail-head :focus-visible");
+  assert.match(rule.outline ?? "", /var\(--focus-on-primary\)/);
+  const failures: string[] = [];
+  for (const [theme, vars] of Object.entries(themeVars())) {
+    const resolved = resolveVars(vars);
+    const ratio = contrast(resolved["--focus-on-primary"], resolved["--primary-bg"]);
+    if (ratio + 1e-9 < 3) {
+      failures.push(`${theme}: ${ratio.toFixed(2)} < 3`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+// Label huruf besar tidak lagi 10,5 px: ukuran ganjil membuat huruf tipis
+// pecah di layar 100%. Lima aturan naik ke 11 px.
+test("tidak ada label huruf besar berukuran 10,5 px", () => {
+  assert.ok(!readFileSync(new URL("../styles.css", import.meta.url), "utf8").includes("10.5px"));
+});
+
 test("warna komponen hanya lewat variabel tema", () => {
   const colourProperties = new Set([
     "color",
