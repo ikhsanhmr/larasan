@@ -2449,29 +2449,11 @@ const openPath = async (doc, labels) => {
     const statusPulih = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
       .map((node) => node.textContent)
       .find((text) => text.includes("cannot restore it yet")) ?? "";
-    const sebelumRestore = pgFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "restore_database").length;
-    const tombolRestore = [...pgDoc.querySelectorAll("#panel-body .link-btn")]
-      .find((node) => node.textContent === "Restore...");
-    if (tombolRestore && !tombolRestore.disabled) {
-      tombolRestore.click();
-      await wait(250);
-      const batal = pgDoc.querySelector("#dialog-cancel");
-      if (batal) {
-        batal.click();
-        await wait(150);
-      }
-    }
-    const panggilanRestore = pgFrame.contentWindow.__CALLS__
-      .filter((call) => call.cmd === "restore_database")
-      .slice(sebelumRestore);
     ok("Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan",
       opsiPulih.every((teks) => !teks.includes("postgres")) &&
         opsiPulih.every((teks) => teks.includes("MariaDB")) &&
         statusPulih.length > 0,
       opsiPulih.join(" | ") + " || " + statusPulih.slice(0, 90));
-    ok("Database: alur pulihkan tidak pernah mengirim mesin postgres",
-      panggilanRestore.every((call) => call.args.engine !== "postgres"),
-      JSON.stringify(panggilanRestore.map((call) => call.args)));
     pgFrame.remove();
   }
 

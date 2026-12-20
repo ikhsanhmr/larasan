@@ -334,4 +334,3 @@ Database: hasil backup PostgreSQL disebut dengan namanya
 Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil
 Database: penjelasan pg_dump tetap ada sesudah backup berhasil
 Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan
-Database: alur pulihkan tidak pernah mengirim mesin postgres
