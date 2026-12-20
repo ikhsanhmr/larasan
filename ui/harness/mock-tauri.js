@@ -89,43 +89,68 @@
     notes: [],
     settings: {
       tld: "test", http_port: 80, https_port: 443, mysql_port: 3306,
-      php_fastcgi_port: 9000, web_server: "apache",
+      php_fastcgi_port: 9000, web_server: PARAMS.get("web") === "nginx" ? "nginx" : "apache",
       hosts_path: null, backup_keep: 7, backup_interval_hours: 6, autostart_on_launch: false,
       system_php_dir: null, theme: "light", auto_download_updates: true
     },
     // port_aktif: port yang dibaca backend dari konfigurasi yang dipakai,
     // bukan angka pengaturan. Port yang tidak terbaca dikirim sebagai daftar
     // kosong beserta berkas yang dicoba.
-    services: [
-      {
-        id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443],
-        uptime_secs: 930, detail: "running",
-        port_aktif: PARAMS.get("portaktif") === "unknown"
-          ? { ports: [], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: "httpd.conf could not be read: access is denied" }
-          : PARAMS.get("portaktif") === "beda"
-            ? { ports: [8081, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
-            : { ports: [80, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
-      },
-      { id: "nginx", display: "Nginx", running: false, pid: null, ports: [8080], uptime_secs: null, detail: "not installed" },
-      {
+    // Daftar layanan mengikuti kontrak backend, bukan keadaan karangan.
+    // rebuild_specs hanya membuat spec untuk layanan yang programnya ada,
+    // hanya web server yang sedang dipilih yang punya baris, dan ngrok hanya
+    // punya spec kalau tokennya sudah tersimpan. Layanan yang tidak memenuhi
+    // syarat itu TIDAK punya baris sama sekali - itulah keadaan yang harus
+    // diukur, bukan baris "not installed" yang tidak pernah dikirim backend.
+    services: (() => {
+      const web = PARAMS.get("web") === "nginx" ? "nginx" : "apache";
+      const nginxTerpasang = PARAMS.get("nginxada") === "1";
+      const baris = [];
+      if (web === "apache") {
+        baris.push({
+          id: "apache", display: "Apache", running: true, pid: 4412, ports: [80, 443],
+          uptime_secs: 930, detail: "running",
+          port_aktif: PARAMS.get("portaktif") === "unknown"
+            ? { ports: [], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: "httpd.conf could not be read: access is denied" }
+            : PARAMS.get("portaktif") === "beda"
+              ? { ports: [8081, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
+              : { ports: [80, 443], berkas: ["C:\\larasan\\etc\\apache\\httpd.conf"], galat: null }
+        });
+      } else if (nginxTerpasang) {
+        baris.push({
+          id: "nginx", display: "Nginx", running: true, pid: 4418, ports: [80, 443],
+          uptime_secs: 930, detail: "running",
+          port_aktif: { ports: [80, 443], berkas: ["C:\\larasan\\etc\\nginx\\nginx.conf"], galat: null }
+        });
+      }
+      baris.push({
         id: "php", display: "PHP", running: true, pid: 4480, ports: [9000],
         uptime_secs: 930, detail: "running",
         port_aktif: { ports: [9000], berkas: ["C:\\larasan\\bin\\php\\8.3.14\\php-cgi.exe -b (the command Larasan starts it with)"], galat: null }
-      },
-      {
+      });
+      baris.push({
         id: "mysql", display: "MariaDB", running: false, pid: null, ports: [3306],
         uptime_secs: null, detail: "stopped",
         port_aktif: { ports: [3306], berkas: ["C:\\larasan\\etc\\mysql\\my.ini"], galat: null }
-      },
-      {
+      });
+      baris.push({
         id: "postgres", display: "PostgreSQL", running: false, pid: null, ports: [5433],
         uptime_secs: null, detail: "stopped",
         port_aktif: PARAMS.get("pgport") === "unknown"
           ? { ports: [], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: "postgresql.conf could not be read: access is denied" }
           : { ports: [5433], berkas: ["C:\\larasan\\data\\pgdata\\postgresql.conf"], galat: null }
-      },
-      { id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null, ports: [], uptime_secs: null, detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "not installed" }
-    ],
+      });
+      // ngrok: spec hanya ada kalau tokennya tersimpan (engine memeriksa
+      // ngrok::has_token sebelum menambah spec). Tanpa token tidak ada baris.
+      if (PARAMS.get("ngroktoken") === "1") {
+        baris.push({
+          id: "ngrok", display: "ngrok", running: PARAMS.get("ngrokup") === "1", pid: null,
+          ports: [], uptime_secs: null,
+          detail: PARAMS.get("ngrokup") === "1" ? "running, log at C:\\larasan\\logs\\ngrok.log" : "stopped"
+        });
+      }
+      return baris;
+    })(),
     sites: [
       {
         name: "laravel-app", url: "http://laravel-app.test", root: "C:\\laragon\\www\\laravel-app",

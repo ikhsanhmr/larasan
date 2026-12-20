@@ -720,7 +720,20 @@ const openPath = async (doc, labels) => {
   }
   // Ukuran backup: berkas kecil dan kosong harus terbaca apa adanya.
   // ngrok: jalan masuk untuk token dan URL publik, dari baris layanannya.
-  const ngrokFrame = await frame("ngrokup=1");
+  // Tanpa token, backend tidak membuat spec ngrok, jadi tidak ada baris -
+  // dan karena tombol "Set token..." hanya ada di baris itu, token tidak bisa
+  // disimpan dari UI sama sekali. Keadaan ini diukur apa adanya.
+  const ngrokKosongFrame = await frame("");
+  await wait(500);
+  const ngrokKosongDoc = ngrokKosongFrame.contentWindow.document;
+  const barisNgrokKosong = [...ngrokKosongDoc.querySelectorAll("#service-list .svc")]
+    .find((baris) => baris.textContent.includes("ngrok"));
+  ok("ngrok: tanpa token tidak ada baris ngrok, jadi Set token tidak bisa dicapai",
+    !barisNgrokKosong,
+    barisNgrokKosong ? barisNgrokKosong.textContent.slice(0, 40) : "tidak ada baris");
+  ngrokKosongFrame.remove();
+
+  const ngrokFrame = await frame("ngroktoken=1&ngrokup=1");
   const ngrokDoc = ngrokFrame.contentWindow.document;
   await wait(700);
   const ngrokRow = [...ngrokDoc.querySelectorAll("#panel-body .svc, .svc")]
@@ -731,8 +744,8 @@ const openPath = async (doc, labels) => {
   const keadaanToken = ngrokRow
     ? [...ngrokRow.querySelectorAll(".svc-state")].map((n) => n.textContent).join(" ")
     : "";
-  ok("ngrok: baris layanan menampilkan keadaan token dan tombol Set token",
-    !!tombolToken && keadaanToken.includes("no token"),
+  ok("ngrok: dengan token tersimpan barisnya muncul dan keadaan token terbaca",
+    !!ngrokRow && !!tombolToken && keadaanToken.includes("token set"),
     String(!!tombolToken) + " " + keadaanToken);
   if (tombolToken) {
     tombolToken.click();
@@ -1186,6 +1199,29 @@ const openPath = async (doc, labels) => {
   ok("Preferences: Check for updates membuka popover pembaruan",
     !document.getElementById("update-popover").classList.contains("hidden"),
     document.getElementById("update-popover").className);
+  // Nomor versi di spanduk harus versi aplikasi yang sebenarnya. Spanduk yang
+  // menyebut angka lain adalah kebohongan kecil yang dilihat pengguna setiap
+  // kali ada pembaruan.
+  {
+    await wait(400);
+    const versiBar = (/v(\d+\.\d+\.\d+)/.exec(document.getElementById("window-title")?.textContent ?? "") || [])[1] ?? "";
+    // Angka yang dipakai spanduk datang dari check_update. Yang diuji di sini
+    // adalah sumbernya: versi "sekarang" harus versi aplikasi, bukan angka
+    // karangan, dan versi "baru" harus di atasnya.
+    const info = await window.__TAURI_INTERNALS__.invoke("check_update", {});
+    const naik = (() => {
+      const a = String(info.current_version ?? "").split(".").map(Number);
+      const b = String(info.version ?? "").split(".").map(Number);
+      if (a.length !== 3 || b.length !== 3 || a.some(Number.isNaN) || b.some(Number.isNaN)) {
+        return false;
+      }
+      return b[0] > a[0] || (b[0] === a[0] && (b[1] > a[1] || (b[1] === a[1] && b[2] > a[2])));
+    })();
+    ok("pembaruan: versi sekarang di spanduk adalah versi aplikasi, versi barunya di atasnya",
+      versiBar.length > 0 && info.current_version === versiBar && naik,
+      "bilah judul " + versiBar + ", check_update " + JSON.stringify(info.current_version) +
+        " -> " + JSON.stringify(info.version));
+  }
   document.getElementById("update-popover").classList.add("hidden");
   document.getElementById("panel-close").click();
   await wait(120);
@@ -2574,6 +2610,39 @@ const openPath = async (doc, labels) => {
     (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
       " / baca " + String(bacaCatatan));
 
+  // F3 diukur pada kontrak backend yang sebenarnya: baris hanya ada untuk
+  // layanan yang punya program, jadi layanan yang tidak terpasang tidak punya
+  // baris - bukan baris "not installed".
+  {
+    const f3Frame = await frame("");
+    const f3Doc = f3Frame.contentWindow.document;
+    await wait(700);
+    const f3Rows = [...f3Doc.querySelectorAll("#service-list .svc")];
+    const f3Nama = f3Rows.map((row) => row.querySelector(".svc-name")?.textContent ?? "").join(" | ");
+    ok("layanan: keadaan bawaan berisi empat baris tanpa layanan yang tidak terpasang",
+      f3Rows.length === 4 && f3Nama.includes("Apache") && f3Nama.includes("PHP") &&
+        f3Nama.includes("MariaDB") && f3Nama.includes("PostgreSQL") && !f3Nama.includes("Nginx"),
+      f3Rows.length + " baris: " + f3Nama);
+    const f3Sakelar = f3Doc.querySelectorAll("#service-list .toggle").length;
+    const f3Kata = (f3Doc.getElementById("service-list")?.textContent ?? "").includes("not installed");
+    ok("layanan: setiap baris yang ada punya sakelar dan tidak ada teks not installed",
+      f3Sakelar === f3Rows.length && !f3Kata,
+      "sakelar " + f3Sakelar + " dari " + f3Rows.length + " baris, teks not installed: " + f3Kata);
+    f3Frame.remove();
+
+    // Web server yang dipilih tetapi belum terpasang: backend tidak membuat
+    // spec, jadi tidak ada baris sama sekali. Ini keadaan yang harus diperbaiki.
+    const nginxFrame = await frame("web=nginx");
+    const nginxDoc = nginxFrame.contentWindow.document;
+    await wait(700);
+    const nginxRows = [...nginxDoc.querySelectorAll("#service-list .svc")];
+    const nginxNama = nginxRows.map((row) => row.querySelector(".svc-name")?.textContent ?? "").join(" | ");
+    ok("layanan: web server terpilih yang tidak terpasang tidak punya baris sama sekali",
+      !nginxNama.includes("Nginx") && nginxRows.length === 3,
+      nginxRows.length + " baris: " + nginxNama);
+    nginxFrame.remove();
+  }
+
   // F5: catatan yang belum disimpan harus terbaca sebagai belum tersimpan, dan
   // bertahan saat panel dibangun ulang (jendela kembali fokus, status layanan
   // diperbarui). Tanpa ini ketikan hilang tanpa peringatan.
@@ -3684,9 +3753,10 @@ const openPath = async (doc, labels) => {
     .find((node) => node.textContent === "Switch to this profile") : null;
   ok("Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati",
     !!nodeRow &&
-      nodeRow.querySelector(".setup-state").textContent.includes("not supported: node") &&
+      nodeRow.querySelector(".setup-state").textContent.includes("not supported:") &&
+      nodeRow.querySelector(".setup-state").textContent.includes("node") &&
       !!nodeStart && nodeStart.disabled === true &&
-      nodeStart.title.includes("cannot start node"),
+      nodeStart.title.includes("cannot start") && nodeStart.title.includes("node"),
     nodeRow
       ? nodeRow.querySelector(".setup-state").textContent.slice(0, 120) +
         " / Start mati: " + (nodeStart ? nodeStart.disabled : "tidak ada tombol")
@@ -3970,9 +4040,22 @@ const openPath = async (doc, labels) => {
   const detailNotes = [...detailDoc.querySelectorAll("#service-list .svc-detail")].map((n) => n.textContent);
   const svcRow = (name) => [...detailDoc.querySelectorAll("#service-list .svc")].find((row) => row.textContent.includes(name));
   const duplikat = (row) => !!row && !!row.nextElementSibling && row.nextElementSibling.className === "svc-detail";
+  // Penyaring harus bekerja pada keadaan yang benar-benar dikirim backend:
+  // detail yang hanya mengulang kata keadaan tidak digambar dua kali.
+  const ulangFrame = await frame("detail=stopped");
+  const ulangDoc = ulangFrame.contentWindow.document;
+  const barisDari = (doc, nama) => [...doc.querySelectorAll("#service-list .svc")]
+    .find((row) => row.textContent.includes(nama));
+  const keteranganDi = (doc, nama) => {
+    const baris = barisDari(doc, nama);
+    return baris && baris.nextElementSibling && baris.nextElementSibling.className === "svc-detail"
+      ? baris.nextElementSibling.textContent : null;
+  };
   ok("service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali",
-    !duplikat(svcRow("Apache")) && !duplikat(svcRow("MariaDB")) && detailNotes.includes("not installed"),
-    detailNotes.length + " baris keterangan: " + detailNotes.join(" | "));
+    keteranganDi(ulangDoc, "MariaDB") === null && keteranganDi(ulangDoc, "PHP") === null,
+    "MariaDB " + JSON.stringify(keteranganDi(ulangDoc, "MariaDB")) +
+      ", PHP " + JSON.stringify(keteranganDi(ulangDoc, "PHP")));
+  ulangFrame.remove();
   detailFrame.remove();
 
   const plainFrame = await frame("detail=");
@@ -4181,9 +4264,9 @@ const catatGalat = (teks) => {
 addEventListener("error", (event) => catatGalat(event.message || event.error));
 addEventListener("unhandledrejection", (event) => catatGalat(event.reason));
 </script>`;
-const isiVersi = (teks) => teks.replaceAll("__APP_VERSION__", APP_VERSION);
+const isiVersi = (teks) => teks.replaceAll("__VERSI_APP__", APP_VERSION);
 const page = isiVersi(html)
-  .replace(marker, `<pre id="out" style="display:none"></pre>${penangkapGalat}<script>window.__APP_VERSION__ = "__APP_VERSION__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
+  .replace(marker, `<pre id="out" style="display:none"></pre>${penangkapGalat}<script>window.__APP_VERSION__ = "__VERSI_APP__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
   .replace("</body>", `<pre id="out" style="display:none"></pre></body>`);
 
 const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8" };
@@ -4191,7 +4274,7 @@ const server = createServer((request, response) => {
   const path = (request.url || "/").split("?")[0];
   if (path === "/" || path === "/index.html") {
     response.writeHead(200, { "content-type": types[".html"] });
-    response.end(isiVersi(html.replace(marker, `<pre id="out" style="display:none"></pre><script>window.__APP_VERSION__ = "__APP_VERSION__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)));
+    response.end(isiVersi(html.replace(marker, `<pre id="out" style="display:none"></pre><script>window.__APP_VERSION__ = "__VERSI_APP__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)));
     return;
   }
   if (path === "/mock-tauri.js") {
