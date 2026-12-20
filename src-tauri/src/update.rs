@@ -18,6 +18,18 @@
 //! menghentikan percobaan untuk versi itu, supaya tidak ada lingkaran pasang,
 //! gagal, pasang lagi.
 //!
+//! Dua penjagaan berlaku di semua tahap:
+//!
+//! - **Versi mundur.** Tawaran yang tidak lebih baru dari versi berjalan tidak
+//!   ditawarkan, tidak diunduh, dan tidak dipasang
+//!   (`larasan_core::version::boleh_perbarui`). Manifest yang salah unggah
+//!   atau cache lama bisa menawarkan versi rendah, dan memasangnya berarti
+//!   memundurkan berkas pengaturan pengguna.
+//! - **Pesan yang bisa ditindaklanjuti.** Galat ruang penyimpanan habis
+//!   dipetakan menjadi kalimat yang menyebut tindakannya
+//!   (`larasan_core::update_pesan`), di jalur unduh maupun jalur pasang;
+//!   galat lain dibiarkan apa adanya.
+//!
 //! Tanda tangan tidak pernah dilewati. `Update::download` memverifikasi
 //! unduhan dengan kunci publik di `tauri.conf.json`, dan `Update::install`
 //! memverifikasinya sekali lagi sebelum memasang.
@@ -29,7 +41,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use larasan_core::update_pesan::{pesan_galat_io, pesan_galat_teks, simpan_dengan_pesan};
 use larasan_core::update_store::{baca_unduhan, bersihkan_unduhan_lain, simpan_unduhan};
+use larasan_core::version::boleh_perbarui;
 
 use crate::state::AppState;
 
@@ -113,12 +127,30 @@ pub async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
     let updater = app.updater().map_err(|err| err.to_string())?;
     let found = updater.check().await.map_err(|err| err.to_string())?;
     match found {
-        Some(update) => Ok(UpdateInfo {
+        Some(update) if boleh_perbarui(&current, &update.version) => Ok(UpdateInfo {
             available: true,
             current_version: current,
             version: Some(update.version.clone()),
             notes: update.body.clone(),
         }),
+        // Tawaran yang tidak lebih baru dari versi berjalan tidak ditawarkan.
+        // Manifest yang salah unggah atau cache lama bisa menawarkan versi
+        // mundur, dan memasangnya berarti memundurkan data pengguna.
+        Some(update) => {
+            log_line(
+                &app,
+                &format!(
+                    "ignored the offer of {}: this install is already {current}",
+                    update.version
+                ),
+            );
+            Ok(UpdateInfo {
+                available: false,
+                current_version: current,
+                version: None,
+                notes: None,
+            })
+        }
         None => Ok(UpdateInfo {
             available: false,
             current_version: current,
@@ -182,6 +214,16 @@ fn installer_kind() -> &'static str {
         Some(tauri::utils::config::BundleType::Nsis) => "nsis",
         Some(tauri::utils::config::BundleType::Msi) => "msi",
         _ => "unknown",
+    }
+}
+
+/// Pesan untuk galat plugin pembaruan. Galat sistem yang dibungkus plugin
+/// (`Error::Io`) dibaca sebagai `io::Error` supaya cakram penuh dikenali dari
+/// kodenya, bukan dari teksnya; galat lain jatuh ke pemetaan teks.
+fn pesan_galat_updater(err: &tauri_plugin_updater::Error, butuh: Option<u64>) -> String {
+    match err {
+        tauri_plugin_updater::Error::Io(io) => pesan_galat_io(io, butuh),
+        lain => pesan_galat_teks(&lain.to_string(), butuh),
     }
 }
 
@@ -255,6 +297,22 @@ fn try_auto_install(app: &AppHandle) {
         }
     };
 
+    // Unduhan yang tersimpan bisa berasal dari tawaran yang tidak lebih baru
+    // dari versi berjalan (mis. aplikasi baru dipasang manual). Versi seperti
+    // itu tidak dipasang.
+    if !boleh_perbarui(&app.package_info().version.to_string(), &versi) {
+        let _ = take_pending(app);
+        set_stage(app, "uptodate", None);
+        log_line(
+            app,
+            &format!(
+                "dropped the saved update {versi}: this install is already {}",
+                app.package_info().version
+            ),
+        );
+        return;
+    }
+
     // Versi yang sudah gagal dipasang tidak dicoba lagi; versi berikutnya
     // tetap jalan seperti biasa.
     if attempt_blocked(app, &versi) {
@@ -325,7 +383,7 @@ fn try_auto_install(app: &AppHandle) {
             set_stage(app, "installed", None);
         }
         Err(err) => {
-            let pesan = err.to_string();
+            let pesan = pesan_galat_updater(&err, Some(pending.bytes.len() as u64));
             write_attempt(app, &versi, &pesan);
             let state = app.state::<UpdateState>();
             if let Ok(mut inner) = state.0.lock() {
@@ -441,6 +499,23 @@ async fn fetch_and_download(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
 
+    // Penjagaan versi mundur: unduhan tidak pernah dimulai untuk tawaran yang
+    // tidak lebih baru dari versi berjalan.
+    let berjalan = app.package_info().version.to_string();
+    if !boleh_perbarui(&berjalan, &update.version) {
+        log_line(
+            app,
+            &format!(
+                "ignored the offer of {}: this install is already {berjalan}",
+                update.version
+            ),
+        );
+        let state = app.state::<UpdateState>();
+        let mut inner = lock(&state)?;
+        inner.progress.stage = "uptodate".to_string();
+        return Ok(());
+    }
+
     {
         let state = app.state::<UpdateState>();
         let mut inner = lock(&state)?;
@@ -471,6 +546,14 @@ async fn fetch_and_download(app: &AppHandle) -> Result<(), String> {
         }
     }
 
+    // Ukuran yang sedang diunduh dipakai untuk menyebut berapa ruang yang
+    // perlu dikosongkan kalau cakramnya penuh.
+    let butuh = {
+        let state = app.state::<UpdateState>();
+        let hasil = state.0.lock();
+        hasil.ok().and_then(|inner| inner.progress.total)
+    };
+
     let handle = app.clone();
     let bytes = update
         .download(
@@ -486,17 +569,23 @@ async fn fetch_and_download(app: &AppHandle) -> Result<(), String> {
             || {},
         )
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| pesan_galat_updater(&err, butuh))?;
 
     // B-21: unduhan disimpan ke folder data begitu selesai. Kalau pemasangan
     // gagal atau aplikasi ditutup, berkasnya masih ada dan tidak perlu diunduh
     // ulang.
     if let Some(data) = &data {
-        match simpan_unduhan(data, &update.version, &bytes) {
-            Ok(_) => bersihkan_unduhan_lain(data, &update.version),
-            Err(err) => log_line(
+        // Galat penyimpanan dipetakan: cakram penuh di sini berarti unduhan
+        // tetap bisa dipasang dari memori, tetapi pengguna harus tahu
+        // mengapa berkasnya tidak tersimpan.
+        match simpan_dengan_pesan(
+            || simpan_unduhan(data, &update.version, &bytes).map(|_| ()),
+            bytes.len() as u64,
+        ) {
+            Ok(()) => bersihkan_unduhan_lain(data, &update.version),
+            Err(pesan) => log_line(
                 app,
-                &format!("the downloaded update could not be saved: {err}"),
+                &format!("the downloaded update could not be saved: {pesan}"),
             ),
         }
     }
@@ -532,6 +621,13 @@ pub fn install_on_exit(app: &AppHandle) {
         return;
     };
     let versi = pending.update.version.clone();
+    if !boleh_perbarui(&app.package_info().version.to_string(), &versi) {
+        log_line(
+            app,
+            &format!("install on exit skipped: {versi} is not newer than this install"),
+        );
+        return;
+    }
     if attempt_blocked(app, &versi) {
         log_line(
             app,
@@ -543,7 +639,7 @@ pub fn install_on_exit(app: &AppHandle) {
     match update.install(&pending.bytes) {
         Ok(()) => log_line(app, &format!("installed {versi} while closing")),
         Err(err) => {
-            let pesan = err.to_string();
+            let pesan = pesan_galat_updater(&err, Some(pending.bytes.len() as u64));
             write_attempt(app, &versi, &pesan);
             log_line(app, &format!("install on exit failed: {pesan}"));
         }

@@ -64,6 +64,24 @@ fn pisah_prarilis(versi: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Apakah tawaran pembaruan dari server boleh ditawarkan dan dipasang.
+///
+/// Jalur pembaruan dulu memakai tawaran server apa adanya: manifest yang
+/// salah unggah, cache CDN yang lama, atau server yang diganti bisa menawarkan
+/// versi yang lebih rendah, dan aplikasi akan memasangnya. Versi mundur tidak
+/// boleh dipasang: berkas pengaturan dan skema data bisa ikut mundur, dan
+/// pengguna tidak pernah memintanya.
+///
+/// Aturannya satu arah: hanya tawaran yang lebih baru dari versi berjalan yang
+/// lolos. Versi yang tidak bisa dibaca angkanya juga ditolak, karena tawaran
+/// yang tidak bisa dibandingkan tidak bisa dibuktikan lebih baru.
+pub fn boleh_perbarui(berjalan: &str, ditawarkan: &str) -> bool {
+    if parse_version(berjalan).is_empty() || parse_version(ditawarkan).is_empty() {
+        return false;
+    }
+    compare_rilis(ditawarkan, berjalan) == Ordering::Greater
+}
+
 pub fn sort_versions(versions: &mut [String]) {
     versions.sort_by(|a, b| compare_versions(a, b));
 }
@@ -140,6 +158,44 @@ mod tests {
         assert_eq!(compare_versions("8.10.0", "8.9.0"), Ordering::Greater);
         assert_eq!(compare_versions("8.3.14", "8.3.14"), Ordering::Equal);
         assert_eq!(compare_versions("10.11.6", "10.11.10"), Ordering::Less);
+    }
+
+    /// Versi mundur dan versi yang sama tidak boleh ditawarkan; versi yang
+    /// lebih baru boleh. Uji ini merah kalau jalur pembaruan kembali memakai
+    /// tawaran server apa adanya.
+    #[test]
+    fn hanya_versi_lebih_baru_yang_boleh_ditawarkan() {
+        assert!(!boleh_perbarui("0.1.19", "0.1.18"));
+        assert!(!boleh_perbarui("0.1.19", "0.1.19"));
+        assert!(boleh_perbarui("0.1.19", "0.1.20"));
+        assert!(boleh_perbarui("0.1.19", "0.2.0"));
+        assert!(!boleh_perbarui("0.2.0", "0.1.99"));
+        // Nomor dibandingkan sebagai angka, bukan teks.
+        assert!(boleh_perbarui("0.1.9", "0.1.10"));
+        assert!(!boleh_perbarui("0.1.10", "0.1.9"));
+    }
+
+    /// Prarilis diperlakukan sebagai rilis uji: 0.1.20-rc1 bukan pengganti
+    /// 0.1.20, tetapi 0.1.20 tetap pengganti 0.1.20-rc1.
+    #[test]
+    fn prarilis_tidak_menggantikan_rilis() {
+        assert!(!boleh_perbarui("0.1.20", "0.1.20-rc1"));
+        assert!(boleh_perbarui("0.1.20-rc1", "0.1.20"));
+        assert!(boleh_perbarui("0.1.19", "0.1.20-rc1"));
+    }
+
+    /// Tawaran yang angkanya tidak terbaca ditolak: tawaran seperti itu tidak
+    /// bisa dibuktikan lebih baru, dan dulu justru terbaca lebih baru dari
+    /// versi apa pun.
+    #[test]
+    fn tawaran_tanpa_angka_ditolak() {
+        assert!(!boleh_perbarui("0.1.19", "terbaru"));
+        assert!(!boleh_perbarui("0.1.19", ""));
+        assert!(!boleh_perbarui("", "0.1.20"));
+        assert!(!boleh_perbarui("", ""));
+        // Awalan "v" dan metadata build tidak mengubah angkanya.
+        assert!(boleh_perbarui("0.1.19", "v0.1.20"));
+        assert!(boleh_perbarui("0.1.19", "0.1.20+build7"));
     }
 
     #[test]
