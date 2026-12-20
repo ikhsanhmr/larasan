@@ -8777,6 +8777,45 @@ mod tests {
         );
     }
 
+    /// Tanpa pg_dump, tombol backup PostgreSQL tidak diam dan tidak berpura-pura
+    /// berhasil: galatnya menyebut program yang tidak ditemukan, dan itulah yang
+    /// ditampilkan UI apa adanya.
+    #[test]
+    fn backup_postgres_tanpa_pg_dump_memberi_galat_yang_jelas() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        // Komponen PostgreSQL terpasang menurut state, tetapi folder bin-nya
+        // tidak berisi pg_dump.
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        let conf = crate::postgres::conf_path(engine.layout());
+        std::fs::create_dir_all(conf.parent().expect("folder")).expect("folder");
+        std::fs::write(&conf, "port = 5432\n").expect("conf");
+        engine.rebuild_specs();
+
+        let pesan = engine
+            .backup_now("postgres", "larasan")
+            .expect_err("tanpa pg_dump harus gagal")
+            .to_string();
+        assert!(
+            pesan.contains("program dump not found"),
+            "pesan harus menyebut program yang tidak ada: {pesan}"
+        );
+        assert!(
+            pesan.contains("pg_dump"),
+            "pesan harus menyebut pg_dump: {pesan}"
+        );
+    }
+
     /// Backup PostgreSQL memakai pg_dump dari komponen yang terpasang, dengan
     /// bentuk yang sama seperti backup MySQL: penjaga kerja tunggal, berkas
     /// sementara, dan port dari konfigurasi.

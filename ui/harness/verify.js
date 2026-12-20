@@ -2390,6 +2390,42 @@ const openPath = async (doc, labels) => {
   ok("Database: hasil backup disebut di banner",
     document.getElementById("banner").textContent.includes("Backup written"),
     document.getElementById("banner").textContent.slice(0, 60));
+  // PostgreSQL punya tombol backup sendiri. Tanpa database contohnya, tombolnya
+  // mati dan panel mengatakan sebabnya - bukan tombol hidup yang tidak
+  // melakukan apa pun.
+  const pgTombol = [...document.querySelectorAll("#panel-body .link-btn")]
+    .find((node) => node.textContent === "Back up PostgreSQL now");
+  ok("Database: tombol backup PostgreSQL ada dan mati saat database contohnya belum dibuat",
+    !!pgTombol && pgTombol.disabled === true &&
+      document.getElementById("panel-body").textContent.includes("PostgreSQL sample database has not been created yet"),
+    pgTombol ? "disabled=" + pgTombol.disabled : "tombol tidak ada");
+
+  // Dengan database contoh PostgreSQL siap, tombolnya hidup dan benar-benar
+  // meminta dump PostgreSQL - bukan dump MariaDB dengan nama lain.
+  {
+    const pgFrame = await frame("pgready=1");
+    const pgDoc = pgFrame.contentWindow.document;
+    await openPath(pgDoc, ["Tools", "Database..."]);
+    await wait(450);
+    const tombolPg = [...pgDoc.querySelectorAll("#panel-body .link-btn")]
+      .find((node) => node.textContent === "Back up PostgreSQL now");
+    const sebelum = pgFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "backup_now").length;
+    if (tombolPg && !tombolPg.disabled) {
+      tombolPg.click();
+      await wait(400);
+    }
+    const panggilan = pgFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "backup_now").pop();
+    ok("Database: tombol backup PostgreSQL meminta dump engine postgres",
+      !!tombolPg && tombolPg.disabled === false && !!panggilan &&
+        panggilan.args.engine === "postgres" && panggilan.args.database === "larasan" &&
+        pgFrame.contentWindow.__CALLS__.filter((call) => call.cmd === "backup_now").length === sebelum + 1,
+      panggilan ? JSON.stringify(panggilan.args) : "tidak ada panggilan");
+    ok("Database: hasil backup PostgreSQL disebut dengan namanya",
+      pgDoc.getElementById("banner").textContent.includes("PostgreSQL backup written"),
+      pgDoc.getElementById("banner").textContent.slice(0, 70));
+    pgFrame.remove();
+  }
+
   document.getElementById("panel-close").click();
   await wait(150);
 
