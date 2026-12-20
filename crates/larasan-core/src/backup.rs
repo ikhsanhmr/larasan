@@ -610,7 +610,11 @@ pub fn mesin_dan_database_dari_nama(name: &str) -> Option<(String, String)> {
 /// Berkas yang namanya tidak cocok pola tidak pernah diadopsi. Galatnya
 /// dikembalikan kalau manifest tidak bisa ditulis, dan pemanggil memakai itu
 /// sebagai alasan untuk tidak memangkas apa pun pada putaran itu.
-fn adopsi_berkas(dir: &Path, manifest: &mut BackupManifest) -> Result<usize> {
+fn adopsi_berkas(
+    dir: &Path,
+    manifest: &mut BackupManifest,
+    simpan: &dyn Fn(&BackupManifest) -> Result<()>,
+) -> Result<usize> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -647,7 +651,7 @@ fn adopsi_berkas(dir: &Path, manifest: &mut BackupManifest) -> Result<usize> {
     }
     if jumlah > 0 {
         manifest.version = manifest_version();
-        save_manifest(dir, manifest)?;
+        simpan(manifest)?;
     }
     Ok(jumlah)
 }
@@ -660,6 +664,20 @@ fn adopsi_berkas(dir: &Path, manifest: &mut BackupManifest) -> Result<usize> {
 /// putaran itu: menumpuk lebih baik daripada menghapus berkas yang tidak
 /// tercatat.
 pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>> {
+    prune_mesin_dengan(dir, keep, engine, &|manifest| save_manifest(dir, manifest))
+}
+
+/// Isi `prune_mesin`, dengan penyimpan manifest yang bisa diganti.
+///
+/// Dipisah supaya uji bisa membuktikan satu janji yang tidak bisa dibuktikan
+/// lewat sistem berkas saja: kalau penulisan manifest gagal SESUDAH adopsi,
+/// tidak satu berkas pun dipangkas pada putaran itu.
+fn prune_mesin_dengan(
+    dir: &Path,
+    keep: usize,
+    engine: &str,
+    simpan: &dyn Fn(&BackupManifest) -> Result<()>,
+) -> Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -673,7 +691,7 @@ pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>
             "the backup manifest could not be read, so no backup was rotated this time: {pesan}"
         )));
     }
-    adopsi_berkas(dir, &mut manifest)?;
+    adopsi_berkas(dir, &mut manifest, simpan)?;
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| Error::io(dir, e))?;
@@ -682,9 +700,14 @@ pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.ends_with(".part") {
-            // Sisa dump yang terputus. Dihapus kalau sudah jelas tidak ada
-            // proses yang sedang menulisnya.
+        if let Some(dasar) = name.strip_suffix(".part") {
+            // Sisa dump yang terputus. Hanya berkas yang namanya pola buatan
+            // Larasan yang boleh dibuang: folder ini folder backup, dan
+            // `apa-saja.part` milik pengguna tidak boleh ikut hilang hanya
+            // karena namanya berakhiran .part.
+            if mesin_dan_database_dari_nama(dasar).is_none() {
+                continue;
+            }
             let modified = entry
                 .metadata()
                 .and_then(|meta| meta.modified())
@@ -723,7 +746,7 @@ pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>
         manifest
             .entries
             .retain(|entry| !removed.iter().any(|path| path.ends_with(&entry.file)));
-        save_manifest(dir, &manifest)?;
+        simpan(&manifest)?;
     }
     Ok(removed)
 }
@@ -1489,24 +1512,44 @@ mod tests {
         }
     }
 
-    /// Kalau adopsi gagal (manifest tidak bisa ditulis), tidak ada yang
-    /// dipangkas pada putaran itu.
+    /// Kalau penulisan manifest gagal SESUDAH adopsi, tidak ada yang
+    /// dipangkas pada putaran itu - walaupun manifest sudah berisi entri yang
+    /// seharusnya dipangkas.
+    ///
+    /// Penyimpan manifest diganti dengan yang selalu gagal, karena kegagalan
+    /// tulis di tengah tidak bisa disiapkan lewat sistem berkas: nama berkas
+    /// sementara memuat PID dan nomor urut.
     #[test]
     fn adopsi_gagal_tidak_memangkas_apa_pun() {
         let dir = tempfile::tempdir().expect("tempdir");
-        for detik in 0..3 {
+        for detik in 0..3u64 {
             berkas_backup(
                 dir.path(),
                 &format!("mysql-toko-17000000{detik:02}.sql"),
-                detik as u64,
+                detik,
             );
         }
-        // Manifest mustahil ditulis: ada folder di tempat berkasnya.
-        std::fs::create_dir(manifest_path(dir.path())).expect("folder manifest");
+        // Manifest sudah berisi ketiga berkas: tanpa penjagaan, keep=1 akan
+        // menghapus dua di antaranya.
+        let mut manifest = BackupManifest::default();
+        for detik in 0..3u64 {
+            manifest.entries.push(BackupEntry {
+                file: format!("mysql-toko-17000000{detik:02}.sql"),
+                engine: ENGINE.to_string(),
+                database: "toko".to_string(),
+                created_at: 1_700_000_000 + detik,
+            });
+        }
+        save_manifest(dir.path(), &manifest).expect("manifest awal");
+        // Satu berkas baru yang cocok pola: adopsi harus menulis manifest.
+        berkas_backup(dir.path(), "mysql-toko-1700000003.sql", 3);
 
-        let hasil = prune_mesin(dir.path(), 1, ENGINE);
+        let gagal = |_: &BackupManifest| -> Result<()> {
+            Err(Error::msg("the backup manifest could not be written"))
+        };
+        let hasil = prune_mesin_dengan(dir.path(), 1, ENGINE, &gagal);
         assert!(hasil.is_err(), "adopsi yang gagal harus dilaporkan");
-        for detik in 0..3 {
+        for detik in 0..4u64 {
             assert!(
                 dir.path()
                     .join(format!("mysql-toko-17000000{detik:02}.sql"))
@@ -1514,6 +1557,61 @@ mod tests {
                 "tidak satu pun boleh dihapus kalau adopsi gagal"
             );
         }
+        // Manifest di disk tidak berubah: adopsi yang gagal tidak boleh
+        // meninggalkan catatan setengah jalan.
+        assert_eq!(
+            load_manifest(dir.path()).entries.len(),
+            3,
+            "manifest tidak boleh berubah kalau penulisannya gagal"
+        );
+    }
+
+    /// Berkas .part hanya dibersihkan kalau namanya pola buatan Larasan.
+    #[test]
+    fn part_larasan_saja_yang_dibersihkan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lama = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let tulis_part = |nama: &str, waktu: std::time::SystemTime| {
+            let path = dir.path().join(nama);
+            std::fs::write(&path, "sisa").expect("tulis");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .expect("buka")
+                .set_modified(waktu)
+                .expect("waktu");
+        };
+        tulis_part("catatan.part", lama);
+        tulis_part("database-pengguna.sql.part", lama);
+        tulis_part("mysql-toko-1700000000.sql.part", lama);
+        tulis_part("postgres-toko-1700000001.sql.part", lama);
+        let baru = std::time::SystemTime::now();
+        tulis_part("mysql-toko-1700000002.sql.part", baru);
+
+        let _ = prune_mesin(dir.path(), 10, ENGINE).expect("prune");
+
+        assert!(
+            dir.path().join("catatan.part").exists(),
+            "berkas .part pengguna tidak boleh dihapus"
+        );
+        assert!(
+            dir.path().join("database-pengguna.sql.part").exists(),
+            "berkas .part pengguna tidak boleh dihapus"
+        );
+        assert!(
+            !dir.path().join("mysql-toko-1700000000.sql.part").exists(),
+            "sisa dump Larasan yang lama boleh dibersihkan"
+        );
+        assert!(
+            !dir.path()
+                .join("postgres-toko-1700000001.sql.part")
+                .exists(),
+            "sisa dump PostgreSQL Larasan yang lama boleh dibersihkan"
+        );
+        assert!(
+            dir.path().join("mysql-toko-1700000002.sql.part").exists(),
+            "sisa yang masih baru tidak boleh dihapus: prosesnya mungkin masih jalan"
+        );
     }
 
     #[test]
