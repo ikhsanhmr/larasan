@@ -1738,6 +1738,8 @@ impl Larasan {
         for sql in crate::postgres::pernyataan_contoh(&sandi) {
             let mut command = std::process::Command::new(&psql);
             command.args(crate::postgres::argumen_psql(port, &sql));
+            // Kata sandi superuser lewat lingkungan, tidak pernah lewat argumen.
+            command.envs(crate::postgres::psql_env(&self.layout));
             command.stdin(std::process::Stdio::null());
             crate::platform::hide_console(&mut command);
             let output = command
@@ -1982,7 +1984,9 @@ impl Larasan {
         };
         let data = crate::postgres::datadir(&self.layout);
         if crate::postgres::sudah_disiapkan(&data) {
-            return Ok(());
+            // Klaster dari versi lama dibuat dengan --auth=trust. Perbaikan
+            // initdb tidak menyentuhnya, jadi sandi superuser disetel di sini.
+            return self.pastikan_postgres_berkata_sandi();
         }
         let initdb = crate::postgres::exe_initdb(&base);
         if !initdb.is_file() {
@@ -1998,8 +2002,15 @@ impl Larasan {
         std::fs::create_dir_all(&data).map_err(|err| {
             crate::postgres::galat_siapkan(&data, format!("the folder could not be created: {err}"))
         })?;
+        // Kata sandi superuser acak: klaster baru tidak boleh lahir dengan
+        // trust, karena siapa pun di mesin yang sama akan menjadi superuser
+        // tanpa sandi - dan superuser PostgreSQL bisa menjalankan perintah
+        // sistem dengan hak Administrator yang dipakai Larasan.
+        let sandi = crate::secret::generate_password()?;
+        let pwfile = data.join(".larasan-pwfile");
+        crate::secret::write(&pwfile, &sandi)?;
         let mut command = std::process::Command::new(&initdb);
-        command.args(crate::postgres::argumen_initdb(&data));
+        command.args(crate::postgres::argumen_initdb(&data, &pwfile));
         command.stdin(std::process::Stdio::null());
         crate::platform::hide_console(&mut command);
         let output = command.output().map_err(|err| {
@@ -2017,6 +2028,17 @@ impl Larasan {
                 ),
             ));
         }
+        // Berkas kata sandi sementara tidak boleh tertinggal di data folder.
+        let _ = std::fs::remove_file(&pwfile);
+        let simpan = crate::postgres::superuser_password_path(&self.layout);
+        crate::secret::write(&simpan, &sandi)?;
+        crate::secret::restrict_acl(&simpan)?;
+        // pg_hba.conf: hanya loopback, hanya scram-sha-256. initdb menulis
+        // trust untuk loopback; berkas itu ditimpa sebelum server pernah
+        // menyala.
+        let hba = crate::postgres::hba_path(&data);
+        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes())
+            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
         // Port ditulis ke postgresql.conf, bukan diberikan lewat argumen -p:
         // angka itu yang dibaca server dan yang dilaporkan UI.
         let port = (crate::postgres::DEFAULT_PORT..=crate::postgres::DEFAULT_PORT + 20)
@@ -2028,6 +2050,100 @@ impl Larasan {
         crate::paths::write_atomic(&conf, isi.as_bytes()).map_err(|err| {
             crate::postgres::galat_siapkan(&data, format!("postgresql.conf: {err}"))
         })?;
+        Ok(())
+    }
+
+    /// Memberi kata sandi superuser pada klaster PostgreSQL yang sudah ada.
+    ///
+    /// Klaster yang dibuat versi sebelum perbaikan ini memakai `--auth=trust`:
+    /// siapa pun yang bisa menghubungi 127.0.0.1 menjadi superuser tanpa sandi,
+    /// dan karena Larasan berjalan sebagai Administrator, superuser PostgreSQL
+    /// bisa menjalankan perintah sistem. Memperbaiki `initdb` hanya menolong
+    /// klaster baru, jadi klaster lama diberi sandi di sini.
+    ///
+    /// Urutannya: `pg_hba.conf` dibuka sementara hanya untuk loopback, sandi
+    /// disetel lewat jalur itu, lalu `pg_hba.conf` ditutup kembali ke
+    /// `scram-sha-256`. Data folder pengguna tidak pernah dibuat ulang.
+    fn pastikan_postgres_berkata_sandi(&mut self) -> Result<()> {
+        let data = crate::postgres::datadir(&self.layout);
+        if !crate::postgres::sudah_disiapkan(&data) {
+            return Ok(());
+        }
+        let hba = crate::postgres::hba_path(&data);
+        let sandi_path = crate::postgres::superuser_password_path(&self.layout);
+        let isi = std::fs::read_to_string(&hba).unwrap_or_default();
+        if !crate::postgres::perlu_setel_sandi(sandi_path.is_file(), &isi) {
+            return Ok(());
+        }
+        let Some(base) = self.active_dir(crate::postgres::ID) else {
+            return Ok(());
+        };
+        let psql = base.join("bin").join(crate::platform::exe_name("psql"));
+        if !psql.is_file() {
+            return Err(crate::postgres::galat_siapkan(
+                &data,
+                format!(
+                    "{} is missing, so the superuser password cannot be set",
+                    psql.display()
+                ),
+            ));
+        }
+        let port = crate::port_aktif::baca_postgres(&self.layout)
+            .utama()
+            .unwrap_or(crate::postgres::DEFAULT_PORT);
+        let tadinya_menyala = self
+            .manager
+            .status(crate::postgres::ID)
+            .map(|status| status.running)
+            .unwrap_or(false);
+
+        // 1. Jalan sementara, hanya untuk loopback. Server membaca pg_hba saat
+        //    menyala, jadi ia dimatikan dulu kalau sedang menyala.
+        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba_sementara().as_bytes())
+            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
+        if tadinya_menyala {
+            let _ = self.manager.stop(crate::postgres::ID);
+        }
+        self.manager.start(crate::postgres::ID)?;
+
+        // 2. Sandi: pakai yang sudah tersimpan, atau buat baru.
+        let sandi = match crate::secret::read(&sandi_path) {
+            Some(sandi) => sandi,
+            None => {
+                let baru = crate::secret::generate_password()?;
+                crate::secret::write(&sandi_path, &baru)?;
+                crate::secret::restrict_acl(&sandi_path)?;
+                baru
+            }
+        };
+        let sql = format!("ALTER ROLE postgres WITH PASSWORD '{sandi}';");
+        let mut command = std::process::Command::new(&psql);
+        command.args(crate::postgres::argumen_psql(port, &sql));
+        command.stdin(std::process::Stdio::null());
+        crate::platform::hide_console(&mut command);
+        let output = command.output().map_err(|err| {
+            crate::postgres::galat_siapkan(&data, format!("psql could not be started: {err}"))
+        })?;
+        if !output.status.success() {
+            let pesan = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            // Jalan sementara tetap ditutup sebelum galat dilaporkan: kalau
+            // tidak, trust tertinggal justru saat perbaikannya gagal.
+            let _ = crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes());
+            return Err(crate::postgres::galat_siapkan(
+                &data,
+                format!("the superuser password could not be set: {pesan}"),
+            ));
+        }
+
+        // 3. Tutup lagi: hanya scram-sha-256, lalu mulai ulang supaya aturannya
+        //    benar-benar dipakai.
+        crate::paths::write_atomic(&hba, crate::postgres::isi_pg_hba().as_bytes())
+            .map_err(|err| crate::postgres::galat_siapkan(&data, format!("pg_hba.conf: {err}")))?;
+        let _ = self.manager.stop(crate::postgres::ID);
+        self.manager.start(crate::postgres::ID)?;
+        if !tadinya_menyala {
+            let _ = self.manager.stop(crate::postgres::ID);
+        }
         Ok(())
     }
 

@@ -162,19 +162,63 @@ pub fn sudah_disiapkan(datadir: &Path) -> bool {
     datadir.join("PG_VERSION").is_file()
 }
 
+/// Berkas kata sandi superuser PostgreSQL.
+///
+/// Pola yang sama dengan MariaDB (`dbinit::mysql_root_password_path`): kata
+/// sandi acak, disimpan di folder secrets dengan ACL pemilik saja, dan dipakai
+/// aplikasi untuk menyambung. Tanpa kata sandi, siapa pun yang bisa menghubungi
+/// 127.0.0.1 menjadi superuser - dan karena Larasan berjalan sebagai
+/// Administrator, superuser PostgreSQL juga bisa menjalankan perintah sistem.
+pub fn superuser_password_path(layout: &Layout) -> PathBuf {
+    layout.secrets().join("postgres-superuser-password.txt")
+}
+
+/// `pg_hba.conf` di dalam data directory.
+pub fn hba_path(datadir: &Path) -> PathBuf {
+    datadir.join("pg_hba.conf")
+}
+
+/// Isi `pg_hba.conf` yang ditulis Larasan.
+///
+/// Hanya loopback, dan hanya dengan `scram-sha-256`. Di Windows tidak ada
+/// soket lokal, jadi tidak ada baris `local`; dua baris `host` untuk IPv4 dan
+/// IPv6 sudah cukup untuk aplikasi. `trust` di salah satu baris membuat akun
+/// lokal lain masuk sebagai superuser tanpa sandi.
+pub fn isi_pg_hba() -> String {
+    let mut out = String::new();
+    out.push_str("# ditulis Larasan: hanya loopback, dan hanya dengan kata sandi\n");
+    out.push_str("# TYPE  DATABASE  USER  ADDRESS       METHOD\n");
+    out.push_str("host    all       all   127.0.0.1/32  scram-sha-256\n");
+    out.push_str("host    all       all   ::1/128       scram-sha-256\n");
+    out
+}
+
+/// Apakah `pg_hba.conf` sudah memakai aturan Larasan.
+pub fn hba_sesuai(isi: &str) -> bool {
+    let rapi = |teks: &str| -> Vec<String> {
+        teks.lines()
+            .map(|baris| baris.split('#').next().unwrap_or("").trim().to_string())
+            .filter(|baris| !baris.is_empty())
+            .collect()
+    };
+    rapi(isi) == rapi(&isi_pg_hba())
+}
+
 /// Argumen `initdb` untuk data directory baru.
 ///
-/// Tanpa kata sandi: PostgreSQL hanya mendengarkan 127.0.0.1 (lihat
-/// `baris_konfigurasi`), dan `--auth=trust` di loopback adalah cara yang sama
-/// dengan MariaDB tanpa kata sandi root di mesin lokal. `--no-locale` dipakai
-/// supaya hasilnya sama di mesin dengan locale apa pun.
-pub fn argumen_initdb(datadir: &Path) -> Vec<String> {
+/// Kata sandi superuser dibaca dari berkas (`--pwfile`), bukan dari argumen:
+/// argumen proses bisa dibaca proses lain di mesin yang sama. `--auth` disetel
+/// ke `scram-sha-256` supaya klaster baru tidak pernah lahir dengan trust.
+/// `--no-locale` dipakai supaya hasilnya sama di mesin dengan locale apa pun.
+pub fn argumen_initdb(datadir: &Path, pwfile: &Path) -> Vec<String> {
     vec![
         "-D".to_string(),
         datadir.to_string_lossy().to_string(),
         "-U".to_string(),
         "postgres".to_string(),
-        "--auth=trust".to_string(),
+        "--auth=scram-sha-256".to_string(),
+        "--pwfile".to_string(),
+        pwfile.to_string_lossy().to_string(),
         "--encoding=UTF8".to_string(),
         "--no-locale".to_string(),
     ]
@@ -245,6 +289,39 @@ pub fn galat_siapkan(datadir: &Path, sebab: impl std::fmt::Display) -> Error {
         "PostgreSQL could not prepare its data folder {}: {sebab}. Larasan tries again on the next Start all; if it keeps failing, open the folder and check that it is writable.",
         datadir.display()
     ))
+}
+
+/// Apakah klaster yang sudah ada masih perlu diberi kata sandi.
+///
+/// Dua keadaan yang harus diperbaiki: belum ada berkas kata sandi superuser
+/// (klaster dari versi yang memakai `--auth=trust`), atau `pg_hba.conf` belum
+/// memakai aturan Larasan. Keduanya berarti akun lokal lain bisa masuk tanpa
+/// sandi.
+pub fn perlu_setel_sandi(sandi_ada: bool, isi_hba: &str) -> bool {
+    !sandi_ada || !hba_sesuai(isi_hba)
+}
+
+/// `pg_hba.conf` sementara: trust hanya untuk loopback, hanya selama Larasan
+/// menyetel kata sandi superuser. Ditulis ulang menjadi `isi_pg_hba()` sesudah
+/// sandinya tersimpan.
+pub fn isi_pg_hba_sementara() -> String {
+    let mut out = String::new();
+    out.push_str("# sementara oleh Larasan: menyetel kata sandi superuser, lalu ditutup lagi\n");
+    out.push_str("host    all       all   127.0.0.1/32  trust\n");
+    out.push_str("host    all       all   ::1/128       trust\n");
+    out
+}
+
+/// Variabel lingkungan untuk klien PostgreSQL.
+///
+/// Kata sandi tidak pernah masuk ke argumen perintah: argumen proses bisa
+/// dibaca proses lain di mesin yang sama. `PGPASSWORD` adalah cara resmi klien
+/// psql menerima kata sandi tanpa argumen.
+pub fn psql_env(layout: &Layout) -> Vec<(String, String)> {
+    match crate::secret::read(&superuser_password_path(layout)) {
+        Some(sandi) => vec![("PGPASSWORD".to_string(), sandi)],
+        None => Vec::new(),
+    }
 }
 
 /// Nama database contoh dan pengguna yang dibuat Larasan.
@@ -464,13 +541,64 @@ mod tests {
     }
 
     #[test]
-    fn argumen_initdb_menyiapkan_folder_dan_tanpa_kata_sandi() {
+    fn argumen_initdb_memakai_scram_dan_berkas_kata_sandi() {
         let dir = crate::testutil::tempdir_aman();
         let data = dir.path().join("postgres");
-        let args = argumen_initdb(&data);
+        let pwfile = dir.path().join("pw.txt");
+        let args = argumen_initdb(&data, &pwfile);
         assert_eq!(args[0], "-D");
         assert_eq!(args[1], data.to_string_lossy());
-        assert!(args.contains(&"--auth=trust".to_string()));
+        // Klaster baru tidak boleh lahir dengan trust: akun lokal lain akan
+        // menjadi superuser tanpa sandi.
+        assert!(args.contains(&"--auth=scram-sha-256".to_string()));
+        assert!(!args.iter().any(|arg| arg.contains("trust")));
+        // Kata sandi lewat berkas, bukan argumen: argumen proses terbaca
+        // proses lain di mesin yang sama.
+        let posisi = args
+            .iter()
+            .position(|arg| arg == "--pwfile")
+            .expect("--pwfile");
+        assert_eq!(args[posisi + 1], pwfile.to_string_lossy());
         assert!(args.contains(&"--encoding=UTF8".to_string()));
+    }
+
+    /// Klaster lama (tanpa berkas sandi, pg_hba bawaan trust) harus dianggap
+    /// perlu disetel sandinya; klaster yang sudah benar tidak.
+    #[test]
+    fn klaster_lama_perlu_setel_sandi() {
+        let hba_lama = "host all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n";
+        assert!(
+            perlu_setel_sandi(false, hba_lama),
+            "tanpa sandi berarti perlu"
+        );
+        assert!(
+            perlu_setel_sandi(true, hba_lama),
+            "pg_hba trust berarti perlu"
+        );
+        assert!(
+            !perlu_setel_sandi(true, &isi_pg_hba()),
+            "sudah benar berarti tidak perlu"
+        );
+        // Berkas sementara (trust untuk menyetel sandi) juga bukan keadaan
+        // akhir: kalau prosesnya terputus di tengah, ia ditutup pada start
+        // berikutnya.
+        assert!(perlu_setel_sandi(true, &isi_pg_hba_sementara()));
+    }
+
+    #[test]
+    fn pg_hba_hanya_loopback_dengan_scram() {
+        let isi = isi_pg_hba();
+        assert!(isi.contains("127.0.0.1/32  scram-sha-256"));
+        assert!(isi.contains("::1/128       scram-sha-256"));
+        assert!(!isi.contains("trust"), "tidak boleh ada trust: {}", isi);
+        assert!(
+            !isi.contains("0.0.0.0/0"),
+            "tidak boleh menerima semua alamat"
+        );
+        assert!(hba_sesuai(&isi));
+        // Berkas bawaan initdb (trust untuk loopback) tidak dianggap sesuai,
+        // supaya klaster lama ikut ditulis ulang.
+        let bawaan = "host all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n";
+        assert!(!hba_sesuai(bawaan));
     }
 }
