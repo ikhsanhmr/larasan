@@ -447,7 +447,22 @@
         error: null
       };
       if (cmd === "setup_progress") return { running: false, component: "", stage: "", downloaded: 0, total: null, finished: [], error: null };
-      if (cmd === "check_update") return { available: true, current_version: "0.1.3", version: "0.1.4", notes: "Fixed the port handling on non standard ports." };
+      if (cmd === "check_update") {
+        // Nomor versi tidak dikarang: versi sekarang diambil dari aplikasi
+        // sendiri, dan versi "baru" adalah satu tambahan patch di atasnya.
+        const versiKini = window.__APP_VERSION__;
+        if (!versiKini) {
+          throw new Error("mock Tauri: versi aplikasi tidak tersedia untuk check_update");
+        }
+        const bagian = versiKini.split(".").map((angka) => Number(angka));
+        const versiBaru = bagian[0] + "." + bagian[1] + "." + (bagian[2] + 1);
+        return {
+          available: true,
+          current_version: versiKini,
+          version: versiBaru,
+          notes: "Fixed the port handling on non standard ports."
+        };
+      }
       if (cmd === "update_status") {
         if (PARAMS.get("updateready") === "1") {
           return { stage: "ready", version: "0.1.4", notes: null, downloaded: 3145728, total: 3145728, error: null, ready: true, hold: null };
@@ -742,7 +757,12 @@
         if (PARAMS.get("openpathfail") === "1") throw "could not open C:\\larasan\\logs: access is denied";
         return null;
       }
-      return null;
+      // Perintah yang tidak dikenal TIDAK boleh diam. Mock yang mengembalikan
+      // null untuk perintah tak dikenal membuat alur yang belum pernah diuji
+      // tampak berhasil - persis bagaimana enam baris layanan yang tidak pernah
+      // ada sempat lolos ke pengukuran. Kegagalan keras memunculkan lubangnya
+      // pada render pertama.
+      throw new Error("mock Tauri: perintah tidak dikenal: " + cmd);
     }
   };
 })();

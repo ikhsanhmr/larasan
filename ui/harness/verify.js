@@ -25,6 +25,17 @@ import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
+// Versi aplikasi dibaca dari sumbernya (src/version.ts), bukan dikarang di
+// mock: spanduk pembaruan di harness harus memperlihatkan nomor yang sama
+// dengan aplikasi, bukan nomor karangan yang tidak pernah ada.
+const APP_VERSION = (() => {
+  const teks = readFileSync(join(here, "..", "src", "version.ts"), "utf8");
+  const cocok = /VERSION\s*=\s*"([^"]+)"/.exec(teks);
+  if (!cocok) {
+    throw new Error("src/version.ts tidak memuat VERSION");
+  }
+  return cocok[1];
+})();
 const dist = join(here, "..", "dist");
 const args = process.argv.slice(2);
 const flag = (name, fallback) => {
@@ -4170,8 +4181,9 @@ const catatGalat = (teks) => {
 addEventListener("error", (event) => catatGalat(event.message || event.error));
 addEventListener("unhandledrejection", (event) => catatGalat(event.reason));
 </script>`;
-const page = html
-  .replace(marker, `<pre id="out" style="display:none"></pre>${penangkapGalat}<script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
+const isiVersi = (teks) => teks.replaceAll("__APP_VERSION__", APP_VERSION);
+const page = isiVersi(html)
+  .replace(marker, `<pre id="out" style="display:none"></pre>${penangkapGalat}<script>window.__APP_VERSION__ = "__APP_VERSION__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)
   .replace("</body>", `<pre id="out" style="display:none"></pre></body>`);
 
 const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html; charset=utf-8" };
@@ -4179,7 +4191,7 @@ const server = createServer((request, response) => {
   const path = (request.url || "/").split("?")[0];
   if (path === "/" || path === "/index.html") {
     response.writeHead(200, { "content-type": types[".html"] });
-    response.end(html.replace(marker, `<pre id="out" style="display:none"></pre><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`));
+    response.end(isiVersi(html.replace(marker, `<pre id="out" style="display:none"></pre><script>window.__APP_VERSION__ = "__APP_VERSION__";</script><script src="/mock-tauri.js"></script><script src="/checks.js"></script>${marker}`)));
     return;
   }
   if (path === "/mock-tauri.js") {
