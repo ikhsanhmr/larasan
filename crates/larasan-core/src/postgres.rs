@@ -308,11 +308,44 @@ pub fn bersihkan_sandi_gagal(sandi_path: &Path, sandi_baru: bool) {
 /// yang bisa dilakukan pemilik. Klaster TIDAK ditinggalkan dengan sandi yang
 /// tidak diketahui siapa pun: sandi yang baru dibuat dibuang lagi oleh
 /// pemanggil, dan `pg_hba.conf` sudah ditutup kembali.
+pub fn galat_setel_sandi_keadaan(
+    datadir: &Path,
+    sebab: &str,
+    server_dihentikan: bool,
+    galat_pulih: Option<&str>,
+) -> Error {
+    // Kalimat tengahnya menyebut keadaan yang SEBENARNYA: apakah PostgreSQL
+    // kini berhenti (dan karena itu situsnya mati), atau hanya akses
+    // sementaranya yang ditutup.
+    let keadaan = if server_dihentikan {
+        " Larasan stopped the PostgreSQL server it had started with the temporary rules, and that server was running before this attempt, so PostgreSQL is stopped now; Start all starts it again."
+    } else {
+        " Larasan closed the temporary access again, so the database is not left open."
+    };
+    let pulih = match galat_pulih {
+        Some(galat) => format!(" {galat}."),
+        None => String::new(),
+    };
+    Error::config(format!(
+        "PostgreSQL in {} is still installed but its superuser password could not be set: {sebab}.{keadaan}{pulih} Larasan will try once more on the next Start all. If it keeps failing, open Components, press Repair on PostgreSQL, and start it again.",
+        datadir.display()
+    ))
+}
+
 pub fn galat_setel_sandi(datadir: &Path, sebab: &str) -> Error {
     Error::config(format!(
         "PostgreSQL in {} is still installed but its superuser password could not be set: {sebab}. Larasan closed the temporary access again, so the database is not left open, and it will try once more on the next Start all. If it keeps failing, open Components, press Repair on PostgreSQL, and start it again.",
         datadir.display()
     ))
+}
+
+/// Apakah `pg_hba.conf` masih memuat aturan trust SEMENTARA milik Larasan.
+///
+/// Berkas seperti itu hanya boleh ada selama Larasan menyetel kata sandi
+/// superuser. Kalau ia ditemukan saat start, proses Larasan sebelumnya mati di
+/// tengah jendela trust dan aturannya harus dikembalikan lebih dulu.
+pub fn hba_sementara_tertinggal(isi: &str) -> bool {
+    isi.contains("sementara oleh Larasan")
 }
 
 /// Apakah klaster yang sudah ada masih perlu diberi kata sandi.
@@ -588,6 +621,18 @@ mod tests {
 
     /// Klaster lama (tanpa berkas sandi, pg_hba bawaan trust) harus dianggap
     /// perlu disetel sandinya; klaster yang sudah benar tidak.
+    #[test]
+    fn penanda_trust_sementara_dikenali() {
+        assert!(hba_sementara_tertinggal(&isi_pg_hba_sementara()));
+        assert!(!hba_sementara_tertinggal(&isi_pg_hba()));
+        assert!(!hba_sementara_tertinggal(""));
+        // Aturan yang ditulis pemilik sendiri, tanpa penanda Larasan, bukan
+        // sisa jendela trust: tidak boleh ditimpa diam-diam.
+        assert!(!hba_sementara_tertinggal(
+            "host all all 127.0.0.1/32 trust\n"
+        ));
+    }
+
     #[test]
     fn klaster_lama_perlu_setel_sandi() {
         let hba_lama = "host all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n";
