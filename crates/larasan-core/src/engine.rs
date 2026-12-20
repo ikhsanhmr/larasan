@@ -1968,37 +1968,63 @@ impl Larasan {
                 baru
             }
         };
-        for sql in crate::postgres::pernyataan_contoh(&sandi) {
-            let mut command = std::process::Command::new(&psql);
-            command.args(crate::postgres::argumen_psql(port, &sql));
-            // Kata sandi superuser lewat lingkungan, tidak pernah lewat argumen.
-            command.envs(crate::postgres::psql_env(&self.layout));
-            command.stdin(std::process::Stdio::null());
-            crate::platform::hide_console(&mut command);
-            let output = command
-                .output()
-                .map_err(|err| Error::config(format!("psql could not be started: {err}")))?;
-            if output.status.success() {
-                continue;
+        // Server bisa menolak sandi superuser yang tersimpan (secrets dari
+        // cadangan lama, atau sandi diubah dengan tangan). Dulu di situ
+        // pengguna hanya diberi jalan keluar manual. Sekarang jalur setel
+        // sandi yang sudah ada dijalankan SEKALI, lalu perintahnya diulang
+        // sekali. Kalau masih ditolak, galatnya jujur dan tidak diulang lagi.
+        let mut sudah_setel_ulang = false;
+        loop {
+            let mut ditolak: Option<String> = None;
+            for sql in crate::postgres::pernyataan_contoh(&sandi) {
+                let mut command = std::process::Command::new(&psql);
+                command.args(crate::postgres::argumen_psql(port, &sql));
+                // Kata sandi superuser lewat lingkungan, tidak pernah lewat argumen.
+                command.envs(crate::postgres::psql_env(&self.layout));
+                command.stdin(std::process::Stdio::null());
+                crate::platform::hide_console(&mut command);
+                let output = command
+                    .output()
+                    .map_err(|err| Error::config(format!("psql could not be started: {err}")))?;
+                if output.status.success() {
+                    continue;
+                }
+                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                if crate::postgres::sudah_ada(&stderr) {
+                    continue;
+                }
+                // Sandi yang ditolak server adalah keadaan RUSAK, bukan "belum
+                // siap": klaster ada, server jalan, dan setiap sambungan gagal.
+                // Panel tidak boleh menampilkannya sebagai sehat.
+                if crate::postgres::galat_autentikasi(&stderr) {
+                    ditolak = Some(stderr.trim().to_string());
+                    break;
+                }
+                return Err(Error::config(format!(
+                    "PostgreSQL refused the sample database: {}",
+                    stderr.trim()
+                )));
             }
-            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-            if crate::postgres::sudah_ada(&stderr) {
-                continue;
+            let Some(stderr) = ditolak else {
+                break;
+            };
+            let pesan_asli = crate::postgres::galat_sandi_ditolak(
+                &crate::postgres::datadir(&self.layout),
+                &crate::postgres::superuser_password_path(&self.layout),
+                &stderr,
+            );
+            if sudah_setel_ulang {
+                return Err(pesan_asli);
             }
-            // Sandi yang ditolak server adalah keadaan RUSAK, bukan "belum
-            // siap": klaster ada, server jalan, dan setiap sambungan gagal.
-            // Panel tidak boleh menampilkannya sebagai sehat.
-            if crate::postgres::galat_autentikasi(&stderr) {
-                return Err(crate::postgres::galat_sandi_ditolak(
-                    &crate::postgres::datadir(&self.layout),
-                    &crate::postgres::superuser_password_path(&self.layout),
-                    stderr.trim(),
-                ));
+            sudah_setel_ulang = true;
+            if let Err(err) = self.setel_ulang_sandi_ditolak() {
+                return Err(Error::config(format!(
+                    "{}. Larasan tried once to set that password again and it failed too: {err}",
+                    pesan_asli
+                )));
             }
-            return Err(Error::config(format!(
-                "PostgreSQL refused the sample database: {}",
-                stderr.trim()
-            )));
+            // Setel ulang berhasil; perintah contoh diulang sekali dengan
+            // sandi yang sekarang dipegang server.
         }
         let marker = crate::postgres::marker_path(&self.layout);
         crate::paths::write_atomic(&marker, b"ok\n")?;
@@ -2459,13 +2485,38 @@ impl Larasan {
         // itu dianggap selesai: sandi tidak pernah disetel, dan setiap
         // pemakaian gagal autentikasi.
         let sandi_ada = crate::secret::read(&sandi_path).is_some();
-        if !crate::postgres::perlu_setel_sandi(sandi_ada, &isi) {
-            return Ok(());
-        }
+        let perlu = crate::postgres::perlu_setel_sandi(sandi_ada, &isi);
         let Some(base) = self.active_dir(crate::postgres::ID) else {
             return Ok(());
         };
         let psql = base.join("bin").join(crate::platform::exe_name("psql"));
+        let port = crate::port_aktif::baca_postgres(&self.layout)
+            .utama()
+            .unwrap_or(crate::postgres::DEFAULT_PORT);
+        let tadinya_menyala = self
+            .manager
+            .status(crate::postgres::ID)
+            .map(|status| status.running)
+            .unwrap_or(false);
+        // Berkas sandi yang ada BUKAN bukti sandi itu diterima klaster ini:
+        // berkas secrets bisa datang dari cadangan lama, atau sandinya diubah
+        // dengan tangan. Kalau server sedang menyala, tanyakan langsung.
+        // Tanpa pemeriksaan ini setiap start berhenti lebih awal dan sandi
+        // yang ditolak server tidak pernah diperbaiki.
+        let ditolak_server = if perlu || !tadinya_menyala || !psql.is_file() {
+            false
+        } else {
+            match crate::secret::read(&sandi_path) {
+                Some(sandi) => match sandi_diterima(&psql, port, &sandi) {
+                    Ok(diterima) => !diterima,
+                    Err(err) => return Err(crate::postgres::galat_siapkan(&data, err)),
+                },
+                None => false,
+            }
+        };
+        if !perlu && !ditolak_server {
+            return Ok(());
+        }
         if !psql.is_file() {
             return Err(crate::postgres::galat_siapkan(
                 &data,
@@ -2475,28 +2526,39 @@ impl Larasan {
                 ),
             ));
         }
-        let port = crate::port_aktif::baca_postgres(&self.layout)
-            .utama()
-            .unwrap_or(crate::postgres::DEFAULT_PORT);
-        let tadinya_menyala = self
-            .manager
-            .status(crate::postgres::ID)
-            .map(|status| status.running)
-            .unwrap_or(false);
-        let asing = crate::postgres::baris_aturan_asing(&isi);
 
         // Dua percobaan: yang pertama memakai sandi tersimpan (kalau ada).
         // Kalau server menolaknya, percobaan kedua menyetel sandi baru di
         // jendela yang sama. Sandi tersimpan yang ditolak server tidak pernah
         // diperbaiki dengan sendirinya: klaster terlihat siap padahal setiap
         // sambungan gagal autentikasi.
+        self.setel_sandi_dengan_percobaan(&data, &hba, &sandi_path, &psql, port, tadinya_menyala)
+    }
+
+    /// Dua percobaan menyetel sandi superuser, lalu galat yang jujur.
+    ///
+    /// Dipakai dua tempat: start biasa (klaster belum punya sandi atau
+    /// pg_hba.conf belum aturan Larasan), dan penyetelan ulang ketika server
+    /// menolak sandi tersimpan. Percobaan pertama memakai sandi tersimpan,
+    /// kedua selalu sandi baru; tidak ada pengulangan tanpa batas.
+    fn setel_sandi_dengan_percobaan(
+        &mut self,
+        data: &std::path::Path,
+        hba: &std::path::Path,
+        sandi_path: &std::path::Path,
+        psql: &std::path::Path,
+        port: u16,
+        tadinya_menyala: bool,
+    ) -> Result<()> {
+        let isi = std::fs::read_to_string(hba).unwrap_or_default();
+        let asing = crate::postgres::baris_aturan_asing(&isi);
         let mut sebab = String::new();
         let mut galat_pulih: Option<String> = None;
         for percobaan in 1..=2u8 {
             let (hasil, bersih) = self.setel_sandi_sekali(
-                &hba,
-                &sandi_path,
-                &psql,
+                hba,
+                sandi_path,
+                psql,
                 port,
                 tadinya_menyala,
                 percobaan == 2,
@@ -2535,11 +2597,47 @@ impl Larasan {
             .map(|status| status.running)
             .unwrap_or(false);
         Err(crate::postgres::galat_setel_sandi_keadaan(
-            &data,
+            data,
             &sebab,
             tadinya_menyala && !menyala_sekarang,
             galat_pulih.as_deref(),
         ))
+    }
+
+    /// Menyetel ulang sandi superuser saat server menolak sandi tersimpan.
+    ///
+    /// Hanya dipanggil ketika server SEDANG MENYALA dan sudah menolak sandi
+    /// itu; buktinya sambungan psql yang gagal dengan galat autentikasi, bukan
+    /// tebakan. Maksimal satu penyetelan ulang per kejadian: dua percobaan
+    /// psql di dalamnya, dan hasilnya diperiksa dengan sambungan percobaan.
+    fn setel_ulang_sandi_ditolak(&mut self) -> Result<()> {
+        let Some(base) = self.active_dir(crate::postgres::ID) else {
+            return Err(Error::config(
+                "PostgreSQL is not installed, so its password cannot be reset".to_string(),
+            ));
+        };
+        let data = crate::postgres::datadir(&self.layout);
+        if !crate::postgres::sudah_disiapkan(&data) {
+            return Err(Error::config(format!(
+                "{} is not a PostgreSQL cluster yet, so there is no password to reset",
+                data.display()
+            )));
+        }
+        let psql = base.join("bin").join(crate::platform::exe_name("psql"));
+        if !psql.is_file() {
+            return Err(Error::config(format!(
+                "{} is missing, so the superuser password cannot be reset",
+                psql.display()
+            )));
+        }
+        let port = crate::port_aktif::baca_postgres(&self.layout)
+            .utama()
+            .unwrap_or(crate::postgres::DEFAULT_PORT);
+        let hba = crate::postgres::hba_path(&data);
+        let sandi_path = crate::postgres::superuser_password_path(&self.layout);
+        // Server menyala saat fungsi ini dipanggil; jalur setel sandi
+        // menghentikan dan menyalakannya lagi, lalu memeriksa hasilnya.
+        self.setel_sandi_dengan_percobaan(&data, &hba, &sandi_path, &psql, port, true)
     }
 
     /// Satu percobaan menyetel sandi superuser, beserta pemeriksaannya.
@@ -15905,5 +16003,184 @@ mod tes_penunjuk_folder {
             .pilih_folder_data("data-lain")
             .expect_err("jalur relatif harus ditolak");
         assert!(err.to_string().contains("absolute"), "{err}");
+    }
+
+    /// Menyiapkan klaster tiruan yang sandinya DITOLAK server: pg_hba sudah
+    /// aturan Larasan, berkas sandi ada, dan "server" punya sandi lain.
+    /// Mengembalikan (data, psql, berkas sandi, berkas sandi aktif server).
+    #[cfg(unix)]
+    fn klaster_sandi_ditolak(
+        engine: &mut Larasan,
+        sandi_tersimpan: &str,
+        sandi_server: &str,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        // Klaster tiruan: penanda klaster siap, pg_hba lama, dan versi
+        // PostgreSQL yang terpasang. Dibuat di sini supaya modul uji ini
+        // tidak bergantung pada pembantu modul lain.
+        let data = crate::postgres::datadir(engine.layout());
+        std::fs::create_dir_all(&data).expect("datadir");
+        std::fs::write(data.join("PG_VERSION"), "17\n").expect("penanda");
+        let versi_awal = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi_awal.join("bin")).expect("bin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        std::fs::write(
+            crate::postgres::hba_path(&data),
+            crate::postgres::isi_pg_hba(),
+        )
+        .expect("hba larasan");
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        let pid_berkas = engine.layout().root().join("server-sandi.pid");
+        let server = versi
+            .join("bin")
+            .join(crate::platform::exe_name("postgres"));
+        std::fs::write(
+            &server,
+            format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 60\n",
+                pid_berkas.display()
+            ),
+        )
+        .expect("server");
+        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).expect("izin");
+
+        // "Sandi yang dipegang server" disimpan di berkas; ALTER ROLE
+        // mengubahnya, SELECT 1 membandingkannya dengan PGPASSWORD.
+        let sandi_aktif = engine.layout().root().join("sandi-server.txt");
+        std::fs::write(&sandi_aktif, sandi_server).expect("sandi server");
+        let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        let skrip = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do sql=\"$a\"; done\n\
+case \"$sql\" in\n\
+  \"ALTER ROLE\"*)\n\
+    s=\"${{sql#*PASSWORD \\'}}\"\n\
+    s=\"${{s%\\';}}\"\n\
+    printf '%s' \"$s\" > \"{aktif}\"\n\
+    exit 0\n\
+    ;;\n\
+esac\n\
+if [ \"$PGPASSWORD\" = \"$(cat \"{aktif}\")\" ]; then exit 0; fi\n\
+echo 'FATAL:  password authentication failed for user \"postgres\"' >&2\n\
+exit 1\n",
+            aktif = sandi_aktif.display()
+        );
+        std::fs::write(&psql, skrip).expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+
+        std::fs::create_dir_all(engine.layout().secrets()).expect("secrets");
+        let sandi_path = crate::postgres::superuser_password_path(engine.layout());
+        std::fs::write(&sandi_path, sandi_tersimpan).expect("sandi tersimpan");
+        engine.rebuild_specs();
+        (data, psql, sandi_path, sandi_aktif)
+    }
+
+    /// Server yang menolak sandi lama menerima sandi tersimpan sesudah jalur
+    /// setel sandi dijalankan, dan start berikutnya tidak lagi mengeluh.
+    #[cfg(unix)]
+    #[test]
+    fn sandi_ditolak_disetel_ulang_lalu_start_berhasil() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let (_data, psql, sandi_path, sandi_aktif) =
+            klaster_sandi_ditolak(&mut engine, "sandi-tersimpan", "sandi-lain");
+
+        // Keadaan awal memang rusak: sandi tersimpan ditolak server.
+        let sandi = crate::secret::read(&sandi_path).expect("sandi");
+        assert!(
+            !sandi_diterima(&psql, crate::postgres::DEFAULT_PORT, &sandi).expect("psql"),
+            "keadaan awal uji harus menolak sandi tersimpan"
+        );
+
+        engine
+            .setel_ulang_sandi_ditolak()
+            .expect("setel ulang harus berhasil");
+        let dipegang_server = std::fs::read_to_string(&sandi_aktif).expect("sandi aktif");
+        assert_eq!(
+            dipegang_server, "sandi-tersimpan",
+            "server harus memakai sandi yang tersimpan, bukan sandi ketiga"
+        );
+
+        // Bukti sambungan, bukan hanya ALTER ROLE yang keluar 0.
+        let sandi = crate::secret::read(&sandi_path).expect("sandi");
+        assert!(
+            sandi_diterima(&psql, crate::postgres::DEFAULT_PORT, &sandi).expect("psql"),
+            "sesudah setel ulang, sandi tersimpan harus diterima"
+        );
+
+        // Sandi diubah dengan tangan sesudah itu: server kembali menolak sandi
+        // tersimpan, dan server tetap menyala. Inilah keadaan yang dulu
+        // dibiarkan: berkas sandi ada, pg_hba sudah benar, jadi start berhenti
+        // lebih awal dan sandi yang ditolak tidak pernah diperbaiki.
+        std::fs::write(&sandi_aktif, "sandi-palsu").expect("sandi palsu");
+        let hasil = engine.pastikan_postgres_berkata_sandi();
+        assert!(
+            hasil.is_ok(),
+            "start berikutnya harus berhasil, bukan: {:?}",
+            hasil.err().map(|err| err.to_string())
+        );
+        // Bukti bahwa jalur setel sandi benar-benar jalan, bukan hanya tidak
+        // mengeluh: server sekarang memakai sandi tersimpan lagi.
+        assert_eq!(
+            std::fs::read_to_string(&sandi_aktif).expect("sandi aktif"),
+            "sandi-tersimpan",
+            "start harus menyetel ulang sandi yang ditolak server"
+        );
+        let sandi = crate::secret::read(&sandi_path).expect("sandi");
+        assert!(
+            sandi_diterima(&psql, crate::postgres::DEFAULT_PORT, &sandi).expect("psql"),
+            "sesudah start, sandi tersimpan harus diterima"
+        );
+    }
+
+    /// Server yang menolak semuanya: pesannya jujur, tidak mengaku sudah
+    /// diperbaiki, dan tidak diulang tanpa batas.
+    #[cfg(unix)]
+    #[test]
+    fn sandi_ditolak_semuanya_dilaporkan_jujur() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let (_data, _psql, _sandi_path, _aktif) =
+            klaster_sandi_ditolak(&mut engine, "sandi-tersimpan", "sandi-lain");
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        // psql yang menolak ALTER ROLE dan menolak SELECT 1: tidak ada sandi
+        // yang diterima server tiruan ini.
+        std::fs::write(
+            &psql,
+            "#!/bin/sh\necho 'FATAL:  password authentication failed for user \"postgres\"' >&2\nexit 1\n",
+        )
+        .expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+
+        let err = engine
+            .setel_ulang_sandi_ditolak()
+            .expect_err("server yang menolak semuanya harus dilaporkan");
+        let pesan = err.to_string();
+        assert!(
+            pesan.to_lowercase().contains("password") || pesan.to_lowercase().contains("sandi"),
+            "pesan harus menyebut sandi: {pesan}"
+        );
+        assert!(
+            !pesan.contains("has been reset") && !pesan.contains("was reset"),
+            "pesan tidak boleh mengaku sandi sudah diperbaiki: {pesan}"
+        );
+        assert!(
+            !pesan.contains("sandi-tersimpan"),
+            "sandi tidak boleh muncul di pesan: {pesan}"
+        );
     }
 }
