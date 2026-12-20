@@ -3682,9 +3682,17 @@ function openSiteDetail(name: string): void {
     }
     const httpsHint = document.createElement("p");
     httpsHint.className = "site-card-hint";
+    // Kalau backend melaporkan masalah sertifikat, kartu ini TIDAK boleh
+    // menulis "trusted": kalimat itu salah dan pengguna mempercayainya. Yang
+    // ditulis adalah masalahnya, apa adanya dari backend.
+    const tlsMasalah = tlsProblem(site);
     httpsHint.textContent = site.tls
-      ? "The local certificate is trusted by Windows."
+      ? (tlsMasalah ?? "The local certificate is trusted by Windows.")
       : "Turn it on to get a local certificate for this site.";
+    if (site.tls && tlsMasalah) {
+      httpsHint.classList.add("site-card-problem");
+      httpsHint.setAttribute("role", "alert");
+    }
     httpsBox.append(httpsLabel, httpsValue, httpsHint);
     if (!site.tls) {
       const enable = document.createElement("button");

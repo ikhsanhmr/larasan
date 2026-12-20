@@ -235,6 +235,7 @@ layar galat: kepala tabel situs tidak tampil
 layar galat: Search, Sync, dan New site tidak bisa dipakai
 layar galat: kotak Search yang nonaktif terlihat berbeda dari yang aktif
 pembaruan: versi sekarang di spanduk adalah versi aplikasi, versi barunya di atasnya
+detail situs: kartu HTTPS menyebut masalah sertifikat, bukan tepercaya
 layanan: keadaan bawaan memuat empat layanan terpasang dan baris ngrok yang belum terpasang
 layanan: yang tidak terpasang memakai penanda diam, bukan sakelar, dan keterangannya tidak diulang
 layanan: web server terpilih yang tidak terpasang punya baris dengan tombol pasang

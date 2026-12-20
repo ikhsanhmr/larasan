@@ -2694,6 +2694,29 @@ const openPath = async (doc, labels) => {
     nginxFrame.remove();
   }
 
+  // Kartu HTTPS tidak boleh menulis "trusted" saat backend melaporkan masalah
+  // sertifikat: kalimat itu salah dan pengguna mempercayainya.
+  {
+    const tlsFrame = await frame("tlsmasalah=1");
+    const tlsDoc = tlsFrame.contentWindow.document;
+    const namaTls = [...tlsDoc.querySelectorAll("#site-list .site-name")]
+      .find((node) => node.textContent.includes("laravel-app"));
+    if (namaTls) {
+      namaTls.click();
+      await wait(700);
+    }
+    const kartuTls = [...tlsDoc.querySelectorAll("#panel-body .site-cards .site-card")]
+      .find((box) => box.querySelector(".site-card-label")?.textContent === "HTTPS");
+    const hintTls = kartuTls ? kartuTls.querySelector(".site-card-hint") : null;
+    ok("detail situs: kartu HTTPS menyebut masalah sertifikat, bukan tepercaya",
+      !!hintTls && hintTls.textContent.includes("certificate") &&
+        hintTls.textContent.includes("missing") &&
+        !hintTls.textContent.includes("trusted by Windows") &&
+        hintTls.getAttribute("role") === "alert",
+      hintTls ? hintTls.textContent.slice(0, 80) : "tidak ada kartu HTTPS");
+    tlsFrame.remove();
+  }
+
   // F5: catatan yang belum disimpan harus terbaca sebagai belum tersimpan, dan
   // bertahan saat panel dibangun ulang (jendela kembali fokus, status layanan
   // diperbarui). Tanpa ini ketikan hilang tanpa peringatan.

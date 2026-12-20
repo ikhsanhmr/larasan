@@ -555,6 +555,10 @@ html, body {
 .toggle-none {
   flex: none; width: 34px; text-align: center; color: var(--muted); cursor: default;
 }
+/* Masalah yang dilaporkan backend pada kartu situs: warnanya memakai token
+   peringatan yang sudah ada, bukan warna baru. */
+.site-card-problem { color: var(--warn-fg); }
+
 /* Satu kolom tindakan per baris: lebarnya tetap supaya sejajar dari baris ke
    baris, dan isinya tidak pernah patah dua baris. */
 .svc-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
