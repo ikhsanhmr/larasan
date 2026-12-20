@@ -463,10 +463,10 @@ pub fn nginx_server(site: &Site, settings: &Settings, layout: &Layout) -> String
         // sama menyajikannya lewat index.php: halaman depan tampil, lalu
         // memuat ulang di /artikel/1 memberi 404.
         // Berkas berawalan titik tidak pernah disajikan (lihat catatan yang sama
-    // pada vhost Apache). .well-known dikecualikan karena dipakai penerbitan
-    // sertifikat.
-    out.push_str("    location ~ /\\.(?!well-known) { deny all; }\n");
-    out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
+        // pada vhost Apache). .well-known dikecualikan karena dipakai penerbitan
+        // sertifikat.
+        out.push_str("    location ~ /\\.(?!well-known) { deny all; }\n");
+        out.push_str("    location / { try_files $uri $uri/ /index.php?$query_string; }\n");
         out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
         if site.php {
             out.push_str("    location ~ \\.php(/|$) {\n");
@@ -538,6 +538,22 @@ pub fn write_vhosts(
     settings: &Settings,
     layout: &Layout,
 ) -> Result<(Vec<PathBuf>, bool, Vec<PathBuf>)> {
+    write_vhosts_kecuali(sites, settings, layout, &[])
+}
+
+/// `write_vhosts` dengan daftar situs yang berkasnya TIDAK boleh disentuh.
+///
+/// Dipakai saat akar dokumen sebuah situs tidak lagi sah: menulis vhost baru
+/// akan membuat web server menyajikan folder yang lebih luas (akar situs,
+/// lengkap dengan .env dan .git), dan menghapus berkasnya sama saja mematikan
+/// situs itu tanpa penjelasan. Berkas lama dipertahankan apa adanya, dan
+/// pemanggil melaporkan situs yang dilewati.
+pub fn write_vhosts_kecuali(
+    sites: &[Site],
+    settings: &Settings,
+    layout: &Layout,
+    lewati: &[String],
+) -> Result<(Vec<PathBuf>, bool, Vec<PathBuf>)> {
     let dir = layout.vhost_dir();
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
 
@@ -546,7 +562,11 @@ pub fn write_vhosts(
     // berbeda ditulis dan hanya yang situsnya hilang dihapus. Folder yang
     // sempat kosong membuat web server bisa restart tanpa satu pun vhost.
     let mut desired: BTreeMap<String, String> = BTreeMap::new();
-    for site in sites {
+    let jangan_sentuh: Vec<String> = lewati
+        .iter()
+        .flat_map(|nama| [format!("apache-{nama}.conf"), format!("nginx-{nama}.conf")])
+        .collect();
+    for site in sites.iter().filter(|site| !lewati.contains(&site.name)) {
         desired.insert(
             format!("apache-{}.conf", site.name),
             apache_vhost(site, settings, layout),
@@ -598,7 +618,7 @@ pub fn write_vhosts(
             if !(name.starts_with("apache-") || name.starts_with("nginx-")) {
                 continue;
             }
-            if desired.contains_key(&name) {
+            if desired.contains_key(&name) || jangan_sentuh.contains(&name) {
                 continue;
             }
             // B-24: folder vhost di-Include oleh httpd.conf, jadi pengguna

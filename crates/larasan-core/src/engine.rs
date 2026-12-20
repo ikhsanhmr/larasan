@@ -247,6 +247,11 @@ pub struct SyncReport {
     /// jaringan, dan sebabnya.
     #[serde(default)]
     pub listen_loopback_forced: bool,
+    /// Situs yang vhost-nya sengaja TIDAK ditulis ulang karena akar dokumen
+    /// tersimpannya tidak lagi ada. Berkas lama dipertahankan; daftar ini
+    /// menjelaskan mengapa.
+    #[serde(default)]
+    pub vhost_dilewati: Vec<String>,
 }
 
 /// Catatan berkas pendukung nginx yang pernah disalin Larasan: hash sumber
@@ -2545,11 +2550,31 @@ impl Larasan {
     pub fn sync_sites(&mut self) -> Result<SyncReport> {
         let discovery = vhost::discover_sites(&self.layout.www())?;
         let mut sites = Vec::new();
+        // Akar dokumen tersimpan yang tidak lagi sah: vhost situs itu tidak
+        // ditulis ulang dan tidak dihapus. Menulis ulang berarti web server
+        // menyajikan akar situs (dengan .env dan .git) tanpa catatan;
+        // menghapus berarti situsnya mati diam-diam.
+        let mut akar_tidak_sah: Vec<String> = Vec::new();
+        let mut catatan_docroot: Vec<String> = Vec::new();
         for mut site in discovery.sites {
             let stored = self.state.site_state(&site.name);
             site.paused = stored.paused;
             site.tls = stored.tls && ssl::cert_aktif(&self.layout, &site.name);
             site.php_version = stored.php_version.clone();
+            if let Some(rel) = stored
+                .document_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|rel| !rel.is_empty())
+            {
+                if vhost::validasi_akar_dokumen(&site.root, rel).is_err() {
+                    akar_tidak_sah.push(site.name.clone());
+                    catatan_docroot.push(format!(
+                        "{}: the document root \"{}\" is not there any more, so its web server configuration was left as it was. Fix the document root in the site panel, or create that folder again.",
+                        site.name, rel
+                    ));
+                }
+            }
             site.docroot = akar_dokumen_efektif(&site.root, stored.document_root.as_deref());
             // Situs tanpa versi sendiri memakai versi aktif, dan portnya juga
             // harus tercatat supaya vhost dan proses memakai angka yang sama.
@@ -2607,8 +2632,12 @@ impl Larasan {
                 ));
             }
         }
-        let (written, vhosts_changed, cadangan_vhost) =
-            vhost::write_vhosts(&sites, &self.state.settings, &self.layout)?;
+        let (written, vhosts_changed, cadangan_vhost) = vhost::write_vhosts_kecuali(
+            &sites,
+            &self.state.settings,
+            &self.layout,
+            &akar_tidak_sah,
+        )?;
         // Suntingan pengguna pada vhost buatan Larasan disalin lebih dulu, dan
         // jalur salinannya disebut supaya bisa diambil kembali.
         for salinan in &cadangan_vhost {
@@ -2696,6 +2725,12 @@ impl Larasan {
         for catatan in &catatan_phpmyadmin {
             crate::cleanup::catat(&self.layout, catatan);
         }
+        // Situs yang akar dokumennya tidak lagi sah: dilaporkan di tempat yang
+        // sama dengan catatan sinkronisasi lainnya, bukan dihilangkan diam-diam.
+        for catatan in &catatan_docroot {
+            catatan_phpmyadmin.push(catatan.clone());
+            crate::cleanup::catat(&self.layout, catatan);
+        }
         // Spec dibangun ulang di sini juga, bukan hanya di snapshot: spec
         // layanan Procfile berasal dari folder www, jadi situs yang dihapus
         // atau diganti namanya kehilangan spec-nya, dan prosesnya harus
@@ -2725,6 +2760,7 @@ impl Larasan {
             reload_skipped,
             hosts_conflicts,
             listen_loopback_forced: self.listen_dipaksa_loopback(),
+            vhost_dilewati: catatan_docroot.clone(),
         })
     }
 
@@ -14222,18 +14258,29 @@ mod tes_a1_a2 {
             "{conf}"
         );
 
-        // Folder akar dokumen dihapus: situs kembali ke akarnya, bukan vhost
-        // yang menunjuk folder kosong.
+        // Folder akar dokumen dihapus. Perilakunya BERUBAH dengan sengaja
+        // (audit keamanan 2026-12-20): vhost TIDAK ditulis ulang dan tidak
+        // dihapus. Jatuh ke akar situs berarti menyajikan .env dan .git;
+        // menghapus berkasnya berarti situs mati diam-diam. Yang lama
+        // dipertahankan, dan situsnya dilaporkan.
         std::fs::remove_dir_all(root.join("public")).expect("hapus");
-        engine.sync_sites().expect("sync ulang");
+        let laporan = engine.sync_sites().expect("sync ulang");
         let conf = std::fs::read_to_string(engine.layout().vhost_dir().join("apache-app.conf"))
             .expect("vhost");
         assert!(
             conf.contains(&format!(
                 "DocumentRoot \"{}\"",
-                engine.layout().config_path(&root)
+                engine.layout().config_path(&root.join("public"))
             )),
-            "akar dokumen yang hilang harus kembali ke folder situs: {conf}"
+            "vhost lama harus dipertahankan, bukan jatuh ke akar situs: {conf}"
+        );
+        assert!(
+            laporan
+                .vhost_dilewati
+                .iter()
+                .any(|catatan| catatan.contains("document root")),
+            "laporan sinkronisasi harus menyebut situs yang dilewati: {:?}",
+            laporan.vhost_dilewati
         );
     }
 }
