@@ -611,6 +611,30 @@ pub fn pernyataan_contoh(kata_sandi: &str) -> Vec<String> {
 ///
 /// Tanpa kata sandi di argumen: argumen proses terlihat oleh pengguna lain di
 /// mesin yang sama, dan server lokal memakai `--auth=trust` di loopback.
+/// Argumen psql yang membaca SQL dari stdin, bukan dari baris perintah.
+///
+/// SQL yang memuat kata sandi TIDAK boleh lewat argumen: daftar proses bisa
+/// dibaca pengguna lain di mesin yang sama, dan berkas log proses ikut
+/// menyimpannya. Lewat stdin, sandi hanya ada di memori dua proses.
+pub fn argumen_psql_stdin(port: u16) -> Vec<String> {
+    vec![
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        port.to_string(),
+        "--username".to_string(),
+        "postgres".to_string(),
+        "--dbname".to_string(),
+        "postgres".to_string(),
+        "--no-psqlrc".to_string(),
+        "--quiet".to_string(),
+        "--set".to_string(),
+        "ON_ERROR_STOP=1".to_string(),
+        "--file".to_string(),
+        "-".to_string(),
+    ]
+}
+
 pub fn argumen_psql(port: u16, sql: &str) -> Vec<String> {
     vec![
         "--host".to_string(),

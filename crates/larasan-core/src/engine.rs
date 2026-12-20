@@ -426,6 +426,75 @@ fn sandi_diterima(
     Ok(output.status.success())
 }
 
+/// Membersihkan keluaran galat psql sebelum ditampilkan atau dicatat.
+///
+/// psql mencetak potongan pernyataan yang gagal ("LINE 1: ALTER ROLE ...
+/// PASSWORD '...'"), dan potongan itu memuat sandi. Yang berguna bagi pembaca
+/// hanya kode galat dan kalimat sebabnya, jadi baris pernyataan dibuang dan
+/// sisa sandi diganti penanda.
+fn bersihkan_galat_psql(mentah: &str, sandi: &str) -> String {
+    let mut baris_bersih: Vec<String> = Vec::new();
+    for baris in mentah.lines() {
+        let diganti = baris.replace(sandi, "[hidden]");
+        let atas = diganti.trim_start().to_uppercase();
+        // Baris potongan pernyataan: tidak berguna dan asalnya memuat sandi.
+        if atas.starts_with("LINE ") || atas.starts_with("DETAIL:") {
+            continue;
+        }
+        baris_bersih.push(diganti.trim_end().to_string());
+    }
+    let hasil = baris_bersih.join("\n").trim().to_string();
+    if hasil.is_empty() {
+        "psql failed without a message Larasan can show".to_string()
+    } else {
+        hasil
+    }
+}
+
+/// Menjalankan psql dengan SQL lewat stdin, bukan lewat argumen.
+///
+/// Dipakai untuk SQL yang memuat kata sandi: `ALTER ROLE ... PASSWORD` dan
+/// pernyataan pembuatan pengguna contoh. Sandi di argumen terlihat di daftar
+/// proses; di stdin tidak.
+fn jalankan_psql_sql(
+    psql: &std::path::Path,
+    port: u16,
+    sql: &str,
+    envs: &[(String, String)],
+) -> std::io::Result<std::process::Output> {
+    use std::io::Write as _;
+    let mut sisa_ulang = 1;
+    loop {
+        let mut command = std::process::Command::new(psql);
+        command.args(crate::postgres::argumen_psql_stdin(port));
+        for (kunci, nilai) in envs {
+            command.env(kunci, nilai);
+        }
+        command.stdin(std::process::Stdio::piped());
+        // Tanpa ini, `wait_with_output` tidak menangkap apa pun: `spawn`
+        // mewarisi stdout/stderr induk, berbeda dari `output`.
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        crate::platform::hide_console(&mut command);
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(err) if err.raw_os_error() == Some(26) && sisa_ulang > 0 => {
+                // ETXTBSY: berkas yang baru ditulis masih dipakai proses lain.
+                sisa_ulang -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            // psql bisa berhenti lebih dulu; statusnya yang menentukan hasil,
+            // jadi galat tulis di sini bukan kegagalan tersendiri.
+            let _ = stdin.write_all(sql.as_bytes());
+        }
+        return child.wait_with_output();
+    }
+}
+
 /// Jalur program dan baris perintah sebuah proses, kalau bisa dibaca.
 ///
 /// Yang tidak terbaca dikembalikan `None`: bukti yang tidak ada tidak boleh
@@ -1977,15 +2046,13 @@ impl Larasan {
         loop {
             let mut ditolak: Option<String> = None;
             for sql in crate::postgres::pernyataan_contoh(&sandi) {
-                let mut command = std::process::Command::new(&psql);
-                command.args(crate::postgres::argumen_psql(port, &sql));
-                // Kata sandi superuser lewat lingkungan, tidak pernah lewat argumen.
-                command.envs(crate::postgres::psql_env(&self.layout));
-                command.stdin(std::process::Stdio::null());
-                crate::platform::hide_console(&mut command);
-                let output = command
-                    .output()
-                    .map_err(|err| Error::config(format!("psql could not be started: {err}")))?;
+                // SQL memuat sandi pengguna contoh, jadi lewat stdin. Sandi
+                // superuser untuk sambungannya lewat lingkungan.
+                let output =
+                    jalankan_psql_sql(&psql, port, &sql, &crate::postgres::psql_env(&self.layout))
+                        .map_err(|err| {
+                            Error::config(format!("psql could not be started: {err}"))
+                        })?;
                 if output.status.success() {
                     continue;
                 }
@@ -2687,15 +2754,16 @@ impl Larasan {
                     baru
                 }
             };
-            let sql = format!("ALTER ROLE postgres WITH PASSWORD '{sandi}';");
-            let mut command = std::process::Command::new(psql);
-            command.args(crate::postgres::argumen_psql(port, &sql));
-            command.stdin(std::process::Stdio::null());
-            crate::platform::hide_console(&mut command);
-            let output = crate::platform::jalankan_dengan_ulang_etxtbsy(&mut command)
+            // Tanda kutip tunggal di sandi dilipat, bukan dibiarkan memutus
+            // kalimat SQL: sandi yang memutus kalimat membuat psql mencetak
+            // pernyataannya sendiri, dan itu memuat sandi.
+            let sandi_sql = sandi.replace('\'', "''");
+            let sql = format!("ALTER ROLE postgres WITH PASSWORD '{sandi_sql}';");
+            let output = jalankan_psql_sql(psql, port, &sql, &[])
                 .map_err(|err| format!("psql could not be started: {err}"))?;
             if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+                let mentah = String::from_utf8_lossy(&output.stderr).to_string();
+                return Err(bersihkan_galat_psql(&mentah, &sandi));
             }
             // Server sudah memakai sandi ini: berkasnya tidak boleh dibuang
             // lagi walaupun langkah berikutnya gagal.
@@ -16062,12 +16130,16 @@ mod tes_penunjuk_folder {
         let sandi_aktif = engine.layout().root().join("sandi-server.txt");
         std::fs::write(&sandi_aktif, sandi_server).expect("sandi server");
         let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        // Argumen setiap pemanggilan dicatat, supaya uji bisa membuktikan
+        // sandi tidak pernah lewat baris perintah. SQL dibaca dari stdin.
+        let args_berkas = engine.layout().root().join("psql-args.txt");
         let skrip = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do sql=\"$a\"; done\n\
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"{args}\"\nsql=$(cat)\nprintf '%s\\n' \"$sql\" >> \"{sql_berkas}\"\n\
 case \"$sql\" in\n\
   \"ALTER ROLE\"*)\n\
     s=\"${{sql#*PASSWORD \\'}}\"\n\
     s=\"${{s%\\';}}\"\n\
+    s=$(printf '%s' \"$s\" | sed \"s/''/'/g\")\n\
     printf '%s' \"$s\" > \"{aktif}\"\n\
     exit 0\n\
     ;;\n\
@@ -16075,7 +16147,9 @@ esac\n\
 if [ \"$PGPASSWORD\" = \"$(cat \"{aktif}\")\" ]; then exit 0; fi\n\
 echo 'FATAL:  password authentication failed for user \"postgres\"' >&2\n\
 exit 1\n",
-            aktif = sandi_aktif.display()
+            aktif = sandi_aktif.display(),
+            args = args_berkas.display(),
+            sql_berkas = engine.layout().root().join("psql-sql.txt").display()
         );
         std::fs::write(&psql, skrip).expect("psql");
         std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
@@ -16142,6 +16216,94 @@ exit 1\n",
         assert!(
             sandi_diterima(&psql, crate::postgres::DEFAULT_PORT, &sandi).expect("psql"),
             "sesudah start, sandi tersimpan harus diterima"
+        );
+    }
+
+    /// Sandi yang memuat tanda kutip tunggal dilipat di SQL, bukan memutus
+    /// kalimatnya. Server tiruan membuka lipatannya lagi, jadi nilainya harus
+    /// kembali sama persis.
+    #[cfg(unix)]
+    #[test]
+    fn sandi_bertanda_kutip_tetap_tersimpan_utuh() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let (_data, psql, sandi_path, sandi_aktif) =
+            klaster_sandi_ditolak(&mut engine, "a'b", "sandi-lain");
+
+        engine
+            .setel_ulang_sandi_ditolak()
+            .expect("setel ulang harus berhasil");
+        assert_eq!(
+            std::fs::read_to_string(&sandi_aktif).expect("sandi aktif"),
+            "a'b",
+            "sandi bertanda kutip harus sampai utuh, bukan terpotong"
+        );
+        let sandi = crate::secret::read(&sandi_path).expect("sandi");
+        assert!(
+            sandi_diterima(&psql, crate::postgres::DEFAULT_PORT, &sandi).expect("psql"),
+            "sandi tersimpan harus diterima server sesudah setel ulang"
+        );
+        // SQL yang benar-benar dikirim harus melipat tanda kutipnya. Tanpa
+        // lipatan, kalimatnya putus di tengah sandi.
+        let sql = std::fs::read_to_string(engine.layout().root().join("psql-sql.txt"))
+            .expect("sql tercatat");
+        assert!(
+            sql.contains("PASSWORD 'a''b'"),
+            "tanda kutip di sandi harus dilipat: {sql}"
+        );
+    }
+
+    /// Sandi tidak boleh muncul di baris perintah psql maupun di pesan galat,
+    /// walaupun psql mengutip pernyataannya sendiri saat gagal.
+    #[cfg(unix)]
+    #[test]
+    fn sandi_tidak_muncul_di_argumen_atau_pesan() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let (_data, psql, _sandi_path, _aktif) =
+            klaster_sandi_ditolak(&mut engine, "a'b", "sandi-lain");
+        // psql yang mengutip pernyataannya sendiri (termasuk sandi) lalu gagal.
+        std::fs::write(
+            &psql,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args-leak.txt\"\nsql=$(cat)\necho \"ERROR:  syntax error\" >&2\necho \"LINE 1: $sql\" >&2\nexit 1\n",
+        )
+        .expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+
+        let err = engine
+            .setel_ulang_sandi_ditolak()
+            .expect_err("psql yang gagal harus dilaporkan");
+        let pesan = err.to_string();
+        // Sandi uji memuat tanda kutip tunggal: itu yang paling mungkin
+        // membuat psql mencetak pernyataannya sendiri saat gagal.
+        assert!(
+            !pesan.contains("a'b") && !pesan.contains("a''b"),
+            "sandi tidak boleh muncul di pesan galat: {pesan}"
+        );
+        assert!(
+            !pesan.to_uppercase().contains("LINE 1"),
+            "potongan pernyataan yang dicetak psql harus dibuang: {pesan}"
+        );
+        assert!(
+            pesan.contains("syntax error"),
+            "sebab galatnya tetap harus terbaca: {pesan}"
+        );
+
+        let args = std::fs::read_to_string(
+            engine
+                .layout()
+                .component_version_dir("postgres", "17.7")
+                .join("args-leak.txt"),
+        )
+        .unwrap_or_default();
+        assert!(
+            !args.contains("a'b") && !args.contains("a''b"),
+            "sandi tidak boleh ada di argumen psql (terlihat di daftar proses): {args}"
+        );
+        assert!(
+            !args.to_uppercase().contains("ALTER ROLE"),
+            "SQL tidak boleh lewat argumen: {args}"
         );
     }
 
