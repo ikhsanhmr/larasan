@@ -69,6 +69,10 @@
      daftar situs dan panel yang dibuka di atasnya sejajar. */
   --page-max: 1800px;
   --focus: #1a73e8;
+  /* Cincin fokus di atas latar --primary-bg (teal): biru hanya 1,21:1 di
+     tema terang dan 2,49:1 di gelap, putih 5,47:1. Token terpisah supaya
+     --focus yang dipakai di tempat lain tidak ikut berubah. */
+  --focus-on-primary: #ffffff;
 
   --banner-info-bg: #eef4fb;
   --banner-info-border: #c9dcf0;
@@ -155,6 +159,7 @@ html[data-theme="dark"] {
   --flag: #8aeee7;
   --help-accent: #ff8fa3;
   --focus: #6fb3ff;
+  --focus-on-primary: #ffffff;
 
   --banner-info-bg: #1f2b38;
   --banner-info-border: #35506a;
@@ -232,6 +237,7 @@ html[data-theme="blue"] {
   --flag: #0f766e;
   --help-accent: #c81e4a;
   --focus: #1a5fb4;
+  --focus-on-primary: #ffffff;
 
   --banner-info-bg: #dceaf9;
   --banner-info-border: #b9d3ef;
@@ -472,7 +478,7 @@ html, body {
 }
 .site-head {
   padding: 0 4px 6px;
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
@@ -1112,13 +1118,16 @@ select:focus-visible,
 .startup-matrix { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
 .startup-matrix th {
   padding: 0 10px 6px 0; text-align: left;
-  font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+  font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
 }
 .startup-matrix td { padding: 7px 10px 7px 0; border-top: 1px solid var(--border); color: var(--muted); vertical-align: top; }
 .startup-matrix td:first-child { color: var(--fg); font-weight: 600; }
 .startup-matrix td.current { background: var(--accent-soft); color: var(--accent-strong); }
 
 /* ---------- halaman detail situs ---------- */
+/* Cincin fokus di kepala panel situs: latarnya --primary-bg, jadi cincin
+   memakai putih (5,47:1). --focus tidak diubah karena dipakai di latar biasa. */
+.site-detail-head :focus-visible { outline: 2px solid var(--focus-on-primary); outline-offset: 2px; }
 .site-detail-head {
   display: flex;
   flex-wrap: wrap;
@@ -1161,7 +1170,7 @@ select:focus-visible,
 .site-detail-actions .panel-btn[disabled] { background: transparent; border-color: var(--primary-fg); color: var(--primary-fg); opacity: 0.65; }
 .site-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .site-card { display: grid; gap: 3px; align-content: start; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; }
-.site-card-label { margin: 0; font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.site-card-label { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .site-card-value { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .site-card-hint { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 .site-card .panel-btn { justify-self: start; margin-top: 6px; }

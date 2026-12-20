@@ -216,6 +216,29 @@ test("penanda diam layanan yang tidak terpasang selebar kolom sakelar", () => {
   assert.deepEqual(failures, [], failures.join("\n"));
 });
 
+// Cincin fokus di atas latar teal kepala panel situs. --focus (biru) hanya
+// 1,21:1 di tema terang dan 2,49:1 di gelap di atas --primary-bg, jadi cincin
+// di sana memakai token sendiri.
+test("cincin fokus di atas primary-bg kontras di ketiga tema", () => {
+  const rule = ruleBody(".site-detail-head :focus-visible");
+  assert.match(rule.outline ?? "", /var\(--focus-on-primary\)/);
+  const failures: string[] = [];
+  for (const [theme, vars] of Object.entries(themeVars())) {
+    const resolved = resolveVars(vars);
+    const ratio = contrast(resolved["--focus-on-primary"], resolved["--primary-bg"]);
+    if (ratio + 1e-9 < 3) {
+      failures.push(`${theme}: ${ratio.toFixed(2)} < 3`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join("\n"));
+});
+
+// Label huruf besar tidak lagi 10,5 px: ukuran ganjil membuat huruf tipis
+// pecah di layar 100%. Lima aturan naik ke 11 px.
+test("tidak ada label huruf besar berukuran 10,5 px", () => {
+  assert.ok(!readFileSync(new URL("../styles.css", import.meta.url), "utf8").includes("10.5px"));
+});
+
 test("warna komponen hanya lewat variabel tema", () => {
   const colourProperties = new Set([
     "color",
