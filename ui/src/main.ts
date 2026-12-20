@@ -5453,6 +5453,61 @@ function openDatabase(): void {
     backupRow.appendChild(backupActions);
     body.append(backupHeading, backupStatus, backupRow);
 
+    // PostgreSQL punya dump sendiri (pg_dump dari komponen yang terpasang).
+    // Tanpa baris ini panel Database menampilkan PostgreSQL seolah tidak bisa
+    // di-backup, padahal tahap 3 menjanjikannya.
+    if (pgAccess) {
+      const pgBackupStatus = document.createElement("p");
+      pgBackupStatus.className = "panel-note";
+      pgBackupStatus.textContent = pgAccess.ready
+        ? `Backs up ${pgAccess.database} with pg_dump to data/backups as a .sql file. ${rotasi}`
+        : "The PostgreSQL sample database has not been created yet, so there is nothing to back up. Create it above, then come back.";
+      const pgBackupRow = document.createElement("div");
+      pgBackupRow.className = "setup-row";
+      const pgBackupButton = actionButton("Back up PostgreSQL now", () => {
+        if (!pgAccess.ready) {
+          return;
+        }
+        void (async () => {
+          pgBackupButton.disabled = true;
+          pgBackupStatus.textContent = "Writing the PostgreSQL backup...";
+          try {
+            const path = await call<string>("backup_now", { engine: "postgres", database: pgAccess.database });
+            const berkas = path.split(/[\\/]/).pop() ?? path;
+            let ukuran = "";
+            try {
+              const daftar = await invoke<BackupEntry[]>("list_backups");
+              const entri = (Array.isArray(daftar) ? daftar : []).find((item) => item.file === berkas);
+              if (entri && typeof entri.byte_size === "number") {
+                ukuran = ` (${formatBytes(entri.byte_size)})`;
+              }
+            } catch {
+              // Daftar backup yang tidak terbaca tidak boleh menghapus kabar
+              // bahwa backup-nya sendiri berhasil.
+            }
+            const kabar = `PostgreSQL backup written: ${berkas}${ukuran}`;
+            banner(kabar, "success", path);
+            pgBackupStatus.textContent = `${kabar}. ${rotasi}`;
+            await load();
+          } catch {
+            // call() sudah menampilkan galat backend apa adanya; kalau pg_dump
+            // tidak ada, kalimatnya menyebut program yang tidak ditemukan.
+            pgBackupStatus.textContent = "The PostgreSQL backup was not written; see the message below.";
+          } finally {
+            pgBackupButton.disabled = false;
+          }
+        })();
+      });
+      if (!pgAccess.ready) {
+        pgBackupButton.disabled = true;
+        pgBackupButton.title = "Create the PostgreSQL sample database first";
+      } else {
+        pgBackupButton.title = `Write a .sql dump of ${pgAccess.database} with pg_dump to data/backups`;
+      }
+      pgBackupRow.appendChild(pgBackupButton);
+      body.append(pgBackupStatus, pgBackupRow);
+    }
+
     const heading = document.createElement("h3");
     heading.className = "help-heading";
     heading.textContent = "Restore from a backup";

@@ -559,14 +559,17 @@
           throw "Backup of database " + args.database +
             " failed: mysqldump could not read the database (exit status: 2). The exact message from mysqldump was saved to C:\\larasan\\logs\\backup.log.";
         }
+        // Mesin yang diminta ikut tercatat: dump PostgreSQL dan MySQL
+        // berbeda, dan panel harus bisa menyebut yang mana yang ditulis.
+        const mesin = args.engine === "postgres" ? "postgres" : "mysql";
         BARU_DIBUAT = {
-          file: "mysql-2026-12-18.sql",
-          engine: "mysql",
+          file: `${mesin}-2026-12-18.sql`,
+          engine: mesin,
           database: args.database,
           created_at: 1700000200,
           byte_size: 1048576,
         };
-        return "C:\\laragon\\data\\backups\\mysql-2026-12-18.sql";
+        return `C:\\laragon\\data\\backups\\${mesin}-2026-12-18.sql`;
       }
       if (cmd === "profiles") return PROFILES;
       if (cmd === "composer_run") {

@@ -328,3 +328,6 @@ komponen: versi preview Composer disebut preview dan checksum tidak perlu diketi
 komponen: daftar versi phpMyAdmin dibaca dari phpmyadmin.net
 komponen: memilih phpMyAdmin mengisi versi dan menyebut checksum diambil dari vendornya
 composer: versi terpasang disebut dari backend, bukan ditebak UI
+Database: tombol backup PostgreSQL ada dan mati saat database contohnya belum dibuat
+Database: tombol backup PostgreSQL meminta dump engine postgres
+Database: hasil backup PostgreSQL disebut dengan namanya
