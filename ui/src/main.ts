@@ -3671,7 +3671,15 @@ function openSiteDetail(name: string): void {
     httpsLabel.textContent = "HTTPS";
     const httpsValue = document.createElement("p");
     httpsValue.className = "site-card-value";
-    if (site.tls) {
+    // Keadaan bermasalah tidak boleh dimulai dengan kata "On" sendirian:
+    // pembaca menangkap "On" lebih dulu daripada masalahnya. Kalimat masalahnya
+    // yang memimpin, tanpa lencana "On" di sebelahnya.
+    const tlsMasalah = tlsProblem(site);
+    if (site.tls && tlsMasalah) {
+      httpsValue.classList.add("site-card-problem");
+      httpsValue.textContent = tlsMasalah;
+      httpsValue.setAttribute("role", "alert");
+    } else if (site.tls) {
       const badge = document.createElement("span");
       badge.className = "badge";
       badge.innerHTML = ICONS.lock;
@@ -3683,16 +3691,11 @@ function openSiteDetail(name: string): void {
     const httpsHint = document.createElement("p");
     httpsHint.className = "site-card-hint";
     // Kalau backend melaporkan masalah sertifikat, kartu ini TIDAK boleh
-    // menulis "trusted": kalimat itu salah dan pengguna mempercayainya. Yang
-    // ditulis adalah masalahnya, apa adanya dari backend.
-    const tlsMasalah = tlsProblem(site);
+    // menulis "trusted": kalimat itu salah dan pengguna mempercayainya. Kalimat
+    // masalahnya sudah memimpin di baris nilai, jadi keterangan di sini kosong.
     httpsHint.textContent = site.tls
-      ? (tlsMasalah ?? "The local certificate is trusted by Windows.")
+      ? (tlsMasalah ? "" : "The local certificate is trusted by Windows.")
       : "Turn it on to get a local certificate for this site.";
-    if (site.tls && tlsMasalah) {
-      httpsHint.classList.add("site-card-problem");
-      httpsHint.setAttribute("role", "alert");
-    }
     httpsBox.append(httpsLabel, httpsValue, httpsHint);
     if (!site.tls) {
       const enable = document.createElement("button");

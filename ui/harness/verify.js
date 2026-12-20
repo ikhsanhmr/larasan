@@ -2707,13 +2707,17 @@ const openPath = async (doc, labels) => {
     }
     const kartuTls = [...tlsDoc.querySelectorAll("#panel-body .site-cards .site-card")]
       .find((box) => box.querySelector(".site-card-label")?.textContent === "HTTPS");
+    const nilaiTls = kartuTls ? kartuTls.querySelector(".site-card-value") : null;
     const hintTls = kartuTls ? kartuTls.querySelector(".site-card-hint") : null;
-    ok("detail situs: kartu HTTPS menyebut masalah sertifikat, bukan tepercaya",
-      !!hintTls && hintTls.textContent.includes("certificate") &&
-        hintTls.textContent.includes("missing") &&
-        !hintTls.textContent.includes("trusted by Windows") &&
-        hintTls.getAttribute("role") === "alert",
-      hintTls ? hintTls.textContent.slice(0, 80) : "tidak ada kartu HTTPS");
+    ok("detail situs: kartu HTTPS dimulai dengan masalahnya, bukan kata On",
+      !!nilaiTls && nilaiTls.textContent.includes("certificate") &&
+        nilaiTls.textContent.includes("missing") &&
+        nilaiTls.textContent !== "On" &&
+        !nilaiTls.textContent.startsWith("On") &&
+        !(kartuTls.textContent.includes("trusted by Windows")) &&
+        nilaiTls.getAttribute("role") === "alert",
+      (nilaiTls ? nilaiTls.textContent.slice(0, 80) : "tidak ada nilai") +
+        " | hint " + (hintTls ? JSON.stringify(hintTls.textContent.slice(0, 40)) : "?"));
     tlsFrame.remove();
   }
 
