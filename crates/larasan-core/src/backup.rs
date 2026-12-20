@@ -571,13 +571,109 @@ pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>> {
 /// Dulu satu hitungan dipakai bersama, jadi aktivitas MariaDB bisa memangkas
 /// habis backup PostgreSQL (dan sebaliknya) walau pengguna mengira tiap mesin
 /// menyimpan jumlah yang sama.
+/// Mesin dan nama database yang dibaca dari nama berkas backup Larasan.
+///
+/// Bentuknya `<mesin>-<database>-<angka>[-<angka>...].sql`. `None` berarti nama
+/// itu bukan buatan Larasan, jadi berkasnya bukan milik Larasan.
+pub fn mesin_dan_database_dari_nama(name: &str) -> Option<(String, String)> {
+    let tanpa_ekstensi = name.strip_suffix(".sql")?;
+    let (mesin, sisa) = tanpa_ekstensi.split_once('-')?;
+    if mesin != ENGINE && mesin != ENGINE_POSTGRES {
+        return None;
+    }
+    let segmen: Vec<&str> = sisa.split('-').collect();
+    if segmen.iter().any(|segmen| segmen.is_empty()) {
+        return None;
+    }
+    let mut numerik = 0;
+    for segmen in segmen.iter().rev() {
+        if segmen.chars().all(|c| c.is_ascii_digit()) {
+            numerik += 1;
+        } else {
+            break;
+        }
+    }
+    if numerik == 0 || segmen.len() == numerik {
+        return None;
+    }
+    let database = segmen[..segmen.len() - numerik].join("-");
+    if validate_database(&database).is_err() {
+        return None;
+    }
+    Some((mesin.to_string(), database))
+}
+
+/// Mencatat berkas backup yang cocok pola nama Larasan tetapi belum ada di
+/// manifest, supaya rotasi punya sumber yang benar: manifest, bukan tebakan
+/// dari nama.
+///
+/// Berkas yang namanya tidak cocok pola tidak pernah diadopsi. Galatnya
+/// dikembalikan kalau manifest tidak bisa ditulis, dan pemanggil memakai itu
+/// sebagai alasan untuk tidak memangkas apa pun pada putaran itu.
+fn adopsi_berkas(dir: &Path, manifest: &mut BackupManifest) -> Result<usize> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(Error::io(dir, err)),
+    };
+    let mut jumlah = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io(dir, e))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some((mesin, database)) = mesin_dan_database_dari_nama(&name) else {
+            continue;
+        };
+        if manifest.entries.iter().any(|entry| entry.file == name) {
+            continue;
+        }
+        let created_at = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|waktu| waktu.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|durasi| durasi.as_secs())
+            .unwrap_or_else(|| now_parts().0);
+        manifest.entries.push(BackupEntry {
+            file: name,
+            engine: mesin,
+            database,
+            created_at,
+        });
+        jumlah += 1;
+    }
+    if jumlah > 0 {
+        manifest.version = manifest_version();
+        save_manifest(dir, manifest)?;
+    }
+    Ok(jumlah)
+}
+
+/// Rotasi per mesin, hanya dari catatan manifest.
+///
+/// Berkas yang cocok pola nama Larasan tetapi belum tercatat diadopsi lebih
+/// dulu; berkas yang tidak cocok pola tidak pernah disentuh. Kalau adopsi
+/// gagal (mis. manifest tidak bisa ditulis), tidak ada yang dipangkas pada
+/// putaran itu: menumpuk lebih baik daripada menghapus berkas yang tidak
+/// tercatat.
 pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(Error::io(dir, err)),
     };
-    let manifest = load_manifest(dir);
+    let (mut manifest, keadaan) = baca_manifest(dir);
+    if let ManifestState::Rusak(pesan) = keadaan {
+        // Manifest rusak berarti isinya tidak bisa dipercaya. Mengadopsi di
+        // atasnya akan menimpa catatan lama, jadi tidak ada yang disentuh.
+        return Err(Error::msg(format!(
+            "the backup manifest could not be read, so no backup was rotated this time: {pesan}"
+        )));
+    }
+    adopsi_berkas(dir, &mut manifest)?;
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| Error::io(dir, e))?;
@@ -601,20 +697,13 @@ pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>
             }
             continue;
         }
-        let milik_mesin_ini = name.starts_with(&format!("{engine}-"))
-            || manifest
-                .entries
-                .iter()
-                .any(|entry| entry.file == name && entry.engine == engine);
-        if !milik_mesin_ini {
-            continue;
-        }
-        let milik_kita = is_app_backup_name_mesin(&name, engine)
-            || manifest
-                .entries
-                .iter()
-                .any(|entry| entry.file == name && entry.engine == engine);
-        if !milik_kita {
+        // Hanya berkas yang TERCATAT di manifest untuk mesin ini yang ikut
+        // rotasi. Pola nama dipakai saat adopsi, bukan saat menghapus.
+        let tercatat = manifest
+            .entries
+            .iter()
+            .any(|entry| entry.file == name && entry.engine == engine);
+        if !tercatat {
             continue;
         }
         let modified = entry
@@ -631,11 +720,10 @@ pub fn prune_mesin(dir: &Path, keep: usize, engine: &str) -> Result<Vec<PathBuf>
         removed.push(path);
     }
     if !removed.is_empty() {
-        let mut manifest = manifest;
         manifest
             .entries
             .retain(|entry| !removed.iter().any(|path| path.ends_with(&entry.file)));
-        let _ = save_manifest(dir, &manifest);
+        save_manifest(dir, &manifest)?;
     }
     Ok(removed)
 }
@@ -1269,6 +1357,14 @@ mod tests {
             );
         }
 
+        // Berkas pola Larasan yang belum tercatat D I A D O P S I dulu, baru
+        // ikut rotasi. Dulu uji ini menuntut berkas tanpa catatan manifest
+        // dihapus langsung dari pola namanya; sekarang yang dibuktikan adalah
+        // adopsinya, dan berkas pengguna tetap tidak tersentuh.
+        assert!(
+            load_manifest(dir.path()).entries.is_empty(),
+            "awal uji: manifest harus kosong"
+        );
         let removed = prune(dir.path(), 1).expect("prune");
         for nama in ["catatan.sql", "manual.dump", "arsip.backup", "db-lama.sql"] {
             assert!(
@@ -1281,6 +1377,143 @@ mod tests {
             .file_name()
             .map(|name| name.to_string_lossy().starts_with("mysql-blog-"))
             .unwrap_or(false)));
+
+        let manifest = load_manifest(dir.path());
+        let sisa = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.file == "mysql-blog-1700000003.sql")
+            .expect("berkas yang tersisa harus tercatat di manifest sesudah adopsi");
+        assert_eq!(sisa.engine, ENGINE);
+        assert_eq!(sisa.database, "blog");
+        for nama in ["catatan.sql", "manual.dump", "arsip.backup", "db-lama.sql"] {
+            assert!(
+                !manifest.entries.iter().any(|entry| entry.file == nama),
+                "berkas pengguna {nama} tidak boleh diadopsi"
+            );
+        }
+    }
+
+    /// Adopsi mencatat mesin dan nama database yang dibaca dari nama berkas,
+    /// dan tidak menghapus apa pun.
+    #[test]
+    fn adopsi_mencatat_mesin_dan_database_dari_nama() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for nama in [
+            "mysql-blog-1700000000.sql",
+            "postgres-toko-1700000001.sql",
+            "mysql-toko_2026-1700000002.sql",
+        ] {
+            std::fs::write(dir.path().join(nama), "isi").expect("tulis");
+        }
+        let dihapus = prune_mesin(dir.path(), 10, ENGINE).expect("prune");
+        assert!(dihapus.is_empty(), "keep=10 tidak boleh menghapus apa pun");
+
+        let manifest = load_manifest(dir.path());
+        let cari = |nama: &str| {
+            manifest
+                .entries
+                .iter()
+                .find(|entry| entry.file == nama)
+                .unwrap_or_else(|| panic!("{nama} harus tercatat"))
+                .clone()
+        };
+        assert_eq!(cari("mysql-blog-1700000000.sql").engine, ENGINE);
+        assert_eq!(cari("mysql-blog-1700000000.sql").database, "blog");
+        assert_eq!(cari("postgres-toko-1700000001.sql").engine, ENGINE_POSTGRES);
+        assert_eq!(cari("postgres-toko-1700000001.sql").database, "toko");
+        assert_eq!(cari("mysql-toko_2026-1700000002.sql").database, "toko_2026");
+    }
+
+    /// Berkas yang namanya tidak cocok pola tidak pernah diadopsi dan tidak
+    /// pernah disentuh rotasi.
+    #[test]
+    fn berkas_tak_cocok_pola_tidak_pernah_diadopsi() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let asing = [
+            "catatan.sql",
+            "mysql-.sql",
+            "mysql-tanpa-angka.sql",
+            "mysql--1700000000.sql",
+            "mysql--1700000001.sql",
+            "mysql-blog-1700000000.sql.bak",
+            "lain-1700000000.sql",
+            "postgres-1700000000.sql",
+        ];
+        for nama in asing {
+            std::fs::write(dir.path().join(nama), "isi").expect("tulis");
+        }
+        let dihapus = prune_mesin(dir.path(), 0, ENGINE).expect("prune");
+        assert!(dihapus.is_empty(), "tidak ada yang boleh dihapus");
+        assert!(
+            load_manifest(dir.path()).entries.is_empty(),
+            "tidak ada yang boleh diadopsi: {:?}",
+            load_manifest(dir.path()).entries
+        );
+        for nama in asing {
+            assert!(
+                dir.path().join(nama).exists(),
+                "berkas {nama} tidak boleh disentuh"
+            );
+        }
+    }
+
+    /// Manifest yang rusak tidak boleh ditimpa dengan hasil adopsi, dan tidak
+    /// boleh ada yang dipangkas: isinya tidak bisa dipercaya.
+    #[test]
+    fn manifest_rusak_tidak_diadopsi_dan_tidak_memangkas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for detik in 0..3 {
+            berkas_backup(
+                dir.path(),
+                &format!("mysql-toko-17000000{detik:02}.sql"),
+                detik as u64,
+            );
+        }
+        std::fs::write(manifest_path(dir.path()), "{rusak").expect("manifest rusak");
+
+        let hasil = prune_mesin(dir.path(), 1, ENGINE);
+        assert!(hasil.is_err(), "manifest rusak harus dilaporkan");
+        assert_eq!(
+            std::fs::read_to_string(manifest_path(dir.path())).expect("manifest"),
+            "{rusak",
+            "manifest rusak tidak boleh ditimpa hasil adopsi"
+        );
+        for detik in 0..3 {
+            assert!(
+                dir.path()
+                    .join(format!("mysql-toko-17000000{detik:02}.sql"))
+                    .exists(),
+                "tidak satu pun boleh dihapus saat manifest rusak"
+            );
+        }
+    }
+
+    /// Kalau adopsi gagal (manifest tidak bisa ditulis), tidak ada yang
+    /// dipangkas pada putaran itu.
+    #[test]
+    fn adopsi_gagal_tidak_memangkas_apa_pun() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for detik in 0..3 {
+            berkas_backup(
+                dir.path(),
+                &format!("mysql-toko-17000000{detik:02}.sql"),
+                detik as u64,
+            );
+        }
+        // Manifest mustahil ditulis: ada folder di tempat berkasnya.
+        std::fs::create_dir(manifest_path(dir.path())).expect("folder manifest");
+
+        let hasil = prune_mesin(dir.path(), 1, ENGINE);
+        assert!(hasil.is_err(), "adopsi yang gagal harus dilaporkan");
+        for detik in 0..3 {
+            assert!(
+                dir.path()
+                    .join(format!("mysql-toko-17000000{detik:02}.sql"))
+                    .exists(),
+                "tidak satu pun boleh dihapus kalau adopsi gagal"
+            );
+        }
     }
 
     #[test]
