@@ -5373,18 +5373,26 @@ function openDatabase(): void {
     const keadaanMesin = ["mysql", "postgres"].map((mesin) => {
       const gagal = petaGagal[mesin];
       const terakhir = petaTerakhir[mesin];
-      const kapan = terakhir === undefined
-        ? "never"
-        : new Date(terakhir * 1000).toLocaleString();
       return gagal
         ? `${labelMesin(mesin)}: the last automatic backup failed: ${gagal}`
-        : `${labelMesin(mesin)}: the last automatic backup was ${kapan}.`;
+        : terakhir === undefined
+          ? `${labelMesin(mesin)}: no automatic backup has run yet.`
+          : `${labelMesin(mesin)}: the last automatic backup was ${new Date(terakhir * 1000).toLocaleString()}.`;
     });
     const jadwal = jamInterval === 0
       ? "Automatic backups are off."
       : `Automatic backups run every ${jamInterval} hour${jamInterval === 1 ? "" : "s"} for both MariaDB and PostgreSQL.`;
-    backupOtomatis.textContent = `${jadwal} ${keadaanMesin.join(" ")}`;
+    backupOtomatis.textContent = jadwal;
     body.appendChild(backupOtomatis);
+    // Satu baris per mesin: kalimat yang menyatu sulit dipindai. Barisnya tetap
+    // ada walau mesin itu belum pernah jalan atau gagal - justru itu yang
+    // perlu terlihat.
+    for (const baris of keadaanMesin) {
+      const mesin = document.createElement("p");
+      mesin.className = "panel-note backup-otomatis-mesin";
+      mesin.textContent = baris;
+      body.appendChild(mesin);
+    }
 
     const backupHeading = document.createElement("h3");
     backupHeading.className = "help-heading";
