@@ -175,7 +175,7 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan" || shoot === "jump" || shoot === "jump-bawah" || shoot === "php-ganti") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan" || shoot === "jump" || shoot === "jump-bawah" || shoot === "php-ganti" || shoot === "database-atas") {
     if (shoot === "php-ganti") {
       // Sesudah mengganti versi PHP situs: kepala kartu dan select harus sama.
       const namaSitus = [...document.querySelectorAll("#site-list .site-name")]
@@ -279,6 +279,19 @@ const openPath = async (doc, labels) => {
       await wait(600);
       const status = document.querySelector("#panel-body .backup-otomatis");
       status?.scrollIntoView({ block: "center" });
+      await wait(300);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
+    if (shoot === "database-atas") {
+      // Keadaan yang sama tanpa digulir: blok tiap mesin dan tombol SQLsan-nya
+      // harus terlihat sekaligus, bukan terpotong di atas daerah pandang.
+      await openPath(document, ["Tools", "Database..."]);
+      await wait(600);
+      const badan = document.getElementById("panel-body");
+      if (badan) {
+        badan.scrollTop = 0;
+      }
       await wait(300);
       document.getElementById("out").setAttribute("data-done", "1");
       return;
@@ -1504,8 +1517,10 @@ const openPath = async (doc, labels) => {
     await wait(400);
   }
   const dbText = document.getElementById("panel-body")?.textContent ?? "";
-  const pgRowPanel = [...document.querySelectorAll("#panel-body .panel-actions.full")]
-    .find((row) => row.textContent.includes("PostgreSQL"));
+  // Tombol PostgreSQL harus berada di blok PostgreSQL itu sendiri, bukan di
+  // baris aksi tersendiri sesudah kedua keterangan database.
+  const pgRowPanel = [...document.querySelectorAll("#panel-body .db-block")]
+    .find((row) => row.dataset.engine === "postgres");
   const pgSqlsan = pgRowPanel
     ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent.startsWith("Open in SQLsan"))
     : null;
@@ -4541,6 +4556,35 @@ const openPath = async (doc, labels) => {
       tombolSql[1] === "Open in SQLsan (PostgreSQL)" &&
       new Set(tombolSql).size === 2,
     tombolSql.join(" | "));
+
+  // Tiap tombol mesin harus duduk di blok databasenya sendiri, dan tidak ada
+  // tombol SQLsan yang tertinggal di luar blok.
+  const blokDb = [...backupDoc.querySelectorAll("#panel-body .db-block")];
+  const blokMesin = (mesin) => blokDb.find((node) => node.dataset.engine === mesin) ?? null;
+  const blokMaria = blokMesin("mysql");
+  const blokPg = blokMesin("postgres");
+  const sqlsanDi = (blok) => blok
+    ? [...blok.querySelectorAll(".panel-btn")].filter((b) => b.textContent.startsWith("Open in SQLsan"))
+    : [];
+  const semuaSqlsan = [...backupDoc.querySelectorAll("#panel-body .panel-btn")]
+    .filter((b) => b.textContent.startsWith("Open in SQLsan"));
+  ok("Database: tombol SQLsan MariaDB duduk di blok MariaDB",
+    blokDb.length === 2 && !!blokMaria &&
+      sqlsanDi(blokMaria).length === 1 &&
+      sqlsanDi(blokMaria)[0].textContent === "Open in SQLsan (MariaDB)" &&
+      (blokMaria.textContent ?? "").includes("MariaDB: ") &&
+      !(blokMaria.textContent ?? "").includes("PostgreSQL"),
+    blokMaria ? (blokMaria.textContent ?? "").slice(0, 90) : "tidak ada blok mysql");
+  ok("Database: tombol SQLsan PostgreSQL duduk di blok PostgreSQL",
+    !!blokPg &&
+      sqlsanDi(blokPg).length === 1 &&
+      sqlsanDi(blokPg)[0].textContent === "Open in SQLsan (PostgreSQL)" &&
+      (blokPg.textContent ?? "").includes("PostgreSQL: ") &&
+      !(blokPg.textContent ?? "").includes("MariaDB"),
+    blokPg ? (blokPg.textContent ?? "").slice(0, 90) : "tidak ada blok postgres");
+  ok("Database: tidak ada tombol SQLsan di luar blok databasenya",
+    semuaSqlsan.length === 2 && semuaSqlsan.every((b) => !!b.closest(".db-block")),
+    semuaSqlsan.map((b) => (b.closest(".db-block") ? "di blok" : "di luar blok")).join(" | "));
 
   const backupBanner = backupDoc.getElementById("banner-text").textContent;
   ok("database: galat backup tampil sebagai kalimat dari backend apa adanya",

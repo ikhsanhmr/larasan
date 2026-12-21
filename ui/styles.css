@@ -832,6 +832,14 @@ body.tanpa-situs .sites-block { display: none; }
   background: var(--banner-error-bg); border: 1px solid var(--banner-error-border);
 }
 .panel-body input[aria-invalid="true"] { border-color: var(--banner-error-border); }
+/* Satu blok per mesin database: keterangan dan tombol SQLsan-nya bersama,
+   supaya tombolnya tidak berjauhan dari database yang dibukanya. */
+.panel-body .db-block {
+  display: grid; gap: 8px; margin: 0 0 14px;
+  padding: 10px 12px; border: 1px solid var(--panel-border); border-radius: 8px;
+}
+.panel-body .db-block > pre { margin: 0; }
+.panel-body .db-block .panel-note { margin: 0; }
 .panel-body .panel-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .panel-body .panel-actions .spacer { flex: 1; }
 /* Baris ekstensi tetap satu baris (flex), bukan grid seperti label biasa. */

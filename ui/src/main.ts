@@ -5406,82 +5406,93 @@ function openDatabase(): void {
   );
   const databases = snapshot?.databases ?? [];
   openPanel("Database", (body) => {
-    const pre = document.createElement("pre");
-    pre.textContent = rows
-      .map((service) => {
-        const access = databases.find((item) => item.engine === service.id);
-        const state = `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`;
-        if (!access) {
-          return state;
-        }
-        const ready = access.ready
-          ? ""
-          : " (default database not created yet: start the service once)";
-        return `${state}\n  database ${access.database}, user ${access.user} at ${access.host}:${access.port}${ready}\n  password file: ${access.password_path}`;
-      })
-      .join("\n");
-    body.appendChild(pre);
-
-    // Membuat backup dari panel ini: nama database diambil dari akses yang
-    // dilaporkan engine, bukan diketik ulang oleh pengguna.
-    const access = databases.find((item) => item.engine === "mysql");
-    const sqlsanRow = document.createElement("div");
-    sqlsanRow.className = "panel-actions full";
-    const sqlsanNote = document.createElement("span");
-    sqlsanNote.className = "panel-note";
-    // Database bawaan baru dibuat saat MariaDB pertama kali dinyalakan. Selama
-    // itu `access` sudah ada tetapi `ready` masih false: membuka SQLsan ke
-    // database yang belum ada, atau menawarkan backup database yang belum ada,
-    // hanya menghasilkan galat. Kalimatnya menyebut keadaan yang sebenarnya.
-    sqlsanNote.textContent = access
-      ? access.ready
-        ? "SQLsan opens connected to this database. It asks for the password itself."
-        : "The default database is created the first time MariaDB starts."
-      : "Start MariaDB once so Larasan creates its database.";
-    sqlsanRow.append(
-      sqlsanAction(access, rows.some((service) => service.running), "mysql"),
-      sqlsanNote,
-    );
-    body.appendChild(sqlsanRow);
-
-    // PostgreSQL: database contoh dan penggunanya dibuat Larasan sendiri, dan
-    // tombol SQLsan-nya memakai koneksi yang dilaporkan engine - bukan angka
-    // yang diketik ulang di sini.
-    const pgAccess = databases.find((item) => item.engine === "postgres");
-    if (pgAccess) {
-      const pgRow = document.createElement("div");
-      pgRow.className = "panel-actions full";
-      const pgNote = document.createElement("span");
-      pgNote.className = "panel-note";
-      pgNote.textContent = pgAccess.ready
-        ? "SQLsan opens connected to the PostgreSQL sample database. It asks for the password itself."
-        : "The PostgreSQL sample database and user are created the first time it starts, or with the button here.";
-      const pgRunning = rows.some((service) => service.id === "postgres" && service.running);
-      pgRow.append(sqlsanAction(pgAccess, pgRunning, "postgres"), pgNote);
-      if (!pgAccess.ready) {
-        const buat = document.createElement("button");
-        buat.className = "link-btn panel-btn";
-        buat.textContent = "Create sample database";
-        buat.title = "Create the larasan database and user in PostgreSQL";
-        buat.addEventListener("click", () => {
-          void (async () => {
-            buat.disabled = true;
-            try {
-              const pesan = await call<string>("create_postgres_database");
-              banner(pesan, "success");
-              await refresh();
-              openDatabase();
-            } catch {
-              // call() sudah menampilkan galatnya apa adanya di banner.
-              buat.disabled = false;
-            }
-          })();
-        });
-        pgRow.appendChild(buat);
+    // Satu blok per mesin: keterangan database dan tombol SQLsan-nya duduk di
+    // blok yang sama. Sebelumnya kedua keterangan menumpuk di satu blok dan
+    // kedua tombolnya di blok lain sesudahnya, sehingga tombol PostgreSQL
+    // terpisah dari database yang dibukanya oleh keterangan MariaDB.
+    // Keadaan tombol MariaDB mengikuti layanan database mana pun yang menyala;
+    // itu perilaku yang sudah ada dan tidak diubah di sini.
+    const mariaJalan = rows.some((service) => service.running);
+    for (const id of ["mysql", "postgres"] as const) {
+      const service = rows.find((item) => item.id === id);
+      if (!service) {
+        continue;
       }
-      body.appendChild(pgRow);
+      // Akses database diambil dari yang dilaporkan engine, bukan diketik ulang
+      // oleh pengguna.
+      const access = databases.find((item) => item.engine === id);
+      const blok = document.createElement("section");
+      blok.className = "db-block";
+      // Mesinnya ditulis di atribut juga, bukan hanya di teks: uji dan pembaca
+      // layar bisa menunjuk blok ini tanpa menebak dari urutannya.
+      blok.dataset.engine = id;
+
+      const keadaan = `${service.display}: ${service.running ? "running" : "stopped"}, port ${service.ports.join("/")}`;
+      const keterangan = document.createElement("pre");
+      keterangan.textContent = access
+        ? `${keadaan}\n  database ${access.database}, user ${access.user} at ${access.host}:${access.port}${
+            access.ready
+              ? ""
+              : " (default database not created yet: start the service once)"
+          }\n  password file: ${access.password_path}`
+        : keadaan;
+      blok.appendChild(keterangan);
+
+      const aksi = document.createElement("div");
+      aksi.className = "panel-actions full";
+      const catatan = document.createElement("span");
+      catatan.className = "panel-note";
+      if (id === "mysql") {
+        // Database bawaan baru dibuat saat MariaDB pertama kali dinyalakan.
+        // Selama itu `access` sudah ada tetapi `ready` masih false: membuka
+        // SQLsan ke database yang belum ada, atau menawarkan backup database
+        // yang belum ada, hanya menghasilkan galat. Kalimatnya menyebut
+        // keadaan yang sebenarnya.
+        catatan.textContent = access
+          ? access.ready
+            ? "SQLsan opens connected to this database. It asks for the password itself."
+            : "The default database is created the first time MariaDB starts."
+          : "Start MariaDB once so Larasan creates its database.";
+        aksi.append(sqlsanAction(access, mariaJalan, "mysql"), catatan);
+      } else {
+        // PostgreSQL: database contoh dan penggunanya dibuat Larasan sendiri,
+        // dan tombol SQLsan-nya memakai koneksi yang dilaporkan engine - bukan
+        // angka yang diketik ulang di sini.
+        catatan.textContent = access?.ready
+          ? "SQLsan opens connected to the PostgreSQL sample database. It asks for the password itself."
+          : "The PostgreSQL sample database and user are created the first time it starts, or with the button here.";
+        const pgJalan = rows.some((item) => item.id === "postgres" && item.running);
+        aksi.append(sqlsanAction(access, pgJalan, "postgres"), catatan);
+        if (access && !access.ready) {
+          const buat = document.createElement("button");
+          buat.className = "link-btn panel-btn";
+          buat.textContent = "Create sample database";
+          buat.title = "Create the larasan database and user in PostgreSQL";
+          buat.addEventListener("click", () => {
+            void (async () => {
+              buat.disabled = true;
+              try {
+                const pesan = await call<string>("create_postgres_database");
+                banner(pesan, "success");
+                await refresh();
+                openDatabase();
+              } catch {
+                // call() sudah menampilkan galatnya apa adanya di banner.
+                buat.disabled = false;
+              }
+            })();
+          });
+          aksi.appendChild(buat);
+        }
+      }
+      blok.appendChild(aksi);
+      body.appendChild(blok);
     }
 
+    // Bagian backup dan pemulihan di bawah memakai akses yang sama dengan blok
+    // di atas.
+    const access = databases.find((item) => item.engine === "mysql");
+    const pgAccess = databases.find((item) => item.engine === "postgres");
     // Keadaan backup otomatis: keberhasilan terakhir dan kegagalan terakhir
     // sama-sama disebut, supaya percobaan yang gagal tidak tersembunyi di
     // balik keberhasilan lama.
