@@ -658,6 +658,57 @@ const openPath = async (doc, labels) => {
     freeDoc.getElementById("ports-status").textContent);
   freeFrame.remove();
 
+  // Backup PostgreSQL harus ditawarkan di daftar pulihkan, dan mesin yang
+  // dikirim ke backend harus benar. Ini menekan tombolnya, bukan membaca kode.
+  const pgRestoreFrame = await frame("pgrestore=1");
+  const pgRestoreDoc = pgRestoreFrame.contentWindow.document;
+  pgRestoreDoc.getElementById("menu-button").click();
+  await wait(200);
+  const pgTools = [...pgRestoreDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Tools",
+  );
+  if (pgTools) {
+    pgTools.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  }
+  await wait(200);
+  const pgDb = [...pgRestoreDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Database...",
+  );
+  if (pgDb) {
+    pgDb.click();
+    await wait(600);
+  }
+  const pgSelect = pgRestoreDoc.querySelector("#panel-body select");
+  const opsiPg = pgSelect ? [...pgSelect.options].map((option) => option.value) : [];
+  ok("Database: backup PostgreSQL ditawarkan di daftar pulihkan",
+    opsiPg.includes("postgres-larasan-1700000300.sql"),
+    opsiPg.join(","));
+  if (pgSelect) {
+    pgSelect.value = "postgres-larasan-1700000300.sql";
+    pgSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(150);
+  }
+  const pgRestoreBtn = [...pgRestoreDoc.querySelectorAll("#panel-body .link-btn")].find(
+    (b) => b.textContent === "Restore...",
+  );
+  if (pgRestoreBtn) {
+    pgRestoreBtn.click();
+    await wait(250);
+    const pgField = pgRestoreDoc.querySelector("#dialog-body input");
+    if (pgField) {
+      pgField.value = "larasan";
+      pgField.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    pgRestoreDoc.getElementById("dialog-form").requestSubmit();
+    await wait(600);
+  }
+  const pgRestoreCall = pgRestoreFrame.contentWindow.__CALLS__.filter((c) => c.cmd === "restore_database").pop();
+  ok("Database: tombol Restore mengirim mesin postgres untuk dump PostgreSQL",
+    !!pgRestoreCall && pgRestoreCall.args.engine === "postgres" && pgRestoreCall.args.database === "larasan" &&
+      String(pgRestoreCall.args.dump).endsWith("postgres-larasan-1700000300.sql") && pgRestoreCall.args.confirmed === true,
+    JSON.stringify(pgRestoreCall && pgRestoreCall.args));
+  pgRestoreFrame.remove();
+
   // Perintah gagal: pesan tampil apa adanya, tombol hidup lagi.
   const portFailFrame = await frame("norun=1&portfail=1");
   const portFailDoc = portFailFrame.contentWindow.document;
@@ -679,10 +730,11 @@ const openPath = async (doc, labels) => {
   await wait(450);
   const dbSelect = document.querySelector("#panel-body select");
   // Dua entri: satu berkasnya ada, satu berkasnya sudah dihapus (byte_size 0).
-  ok("Database: daftar backup dari manifest tampil",
-    !!dbSelect && dbSelect.options.length === 2 &&
-      dbSelect.options[0]?.value === "mysql-blog-1700000100.sql" &&
-      dbSelect.options[1]?.value === "mysql-blog-1699990000.sql",
+  // Berkas 0 byte TIDAK ditawarkan: memulihkannya selesai tanpa galat dan
+  // tidak mengubah apa pun, jadi pemakai akan mengira datanya kembali.
+  ok("Database: daftar backup dari manifest hanya menawarkan berkas berukuran",
+    !!dbSelect && dbSelect.options.length === 1 &&
+      dbSelect.options[0]?.value === "mysql-blog-1700000100.sql",
     dbSelect ? [...dbSelect.options].map((option) => option.value).join(",") : "tidak ada select");
   const dbTarget = document.querySelector("#panel-body .setup-state")?.textContent ?? "";
   ok("Database: nama database tujuan ditampilkan", dbTarget === "target database: blog (MariaDB)", dbTarget);
@@ -815,20 +867,15 @@ const openPath = async (doc, labels) => {
   ok("Database: ukuran backup kecil tampil dalam byte, bukan 0.0 MB",
     kecil.includes("512 bytes") && !kecil.includes("0.0 MB"), kecil);
   ok("Database: backup besar tetap tampil dalam MB", besar.includes("2.0 MB"), besar);
-  ok("Database: backup kosong tampil 0 bytes", kosong.includes("0 bytes"), kosong);
+  // Berkas 0 byte tidak ditawarkan sama sekali, dan sebabnya dikatakan.
+  ok("Database: backup kosong tidak ditawarkan untuk dipulihkan",
+    kosong === "", kosong || "(tidak ada di daftar)");
   if (backupSelect) {
-    backupSelect.value = "mysql-kosong-1700000050.sql";
-    backupSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    await wait(120);
-    const tombolRestore = [...ukuranDoc.querySelectorAll("#panel-body .link-btn")]
-      .find((b) => b.textContent === "Restore...");
     const catatan = [...ukuranDoc.querySelectorAll("#panel-body .panel-note")]
       .map((n) => n.textContent).join(" | ");
-    ok("Database: berkas kosong mematikan Restore dengan alasan yang terbaca",
-      !!tombolRestore && tombolRestore.disabled && /empty or missing/i.test(tombolRestore.title || ""),
-      tombolRestore ? tombolRestore.disabled + " " + tombolRestore.title : "tombol tidak ada");
     ok("Database: berkas kosong disebut di catatan panel",
-      /empty or missing/i.test(catatan), catatan.slice(0, 140));
+      /empty or missing/i.test(catatan) && catatan.includes("mysql-kosong-1700000050.sql"),
+      catatan.slice(0, 200));
   }
   ukuranFrame.remove();
 
@@ -2429,12 +2476,13 @@ const openPath = async (doc, labels) => {
     // Kalimat "backup dari mesin lain" menyebut nama mesin lewat engineLabel:
     // sebelum diperbaiki ia tercetak "postgres" huruf kecil, sesudahnya
     // "PostgreSQL".
-    const sebutMesin = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
-      .map((node) => node.textContent)
-      .find((text) => text.includes("cannot restore it yet")) ?? "";
+    // Sesudah pemulihan PostgreSQL didukung, entri itu muncul di daftar; nama
+    // mesinnya tetap harus tertulis "PostgreSQL", bukan "postgres".
+    const opsiMesin = [...pgDoc.querySelectorAll("#panel-body select option")].map((node) => node.textContent);
     ok("Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil",
-      sebutMesin.includes("(PostgreSQL)") && !sebutMesin.includes("(postgres)"),
-      sebutMesin.slice(0, 110));
+      opsiMesin.some((teks) => teks.includes("PostgreSQL")) &&
+        !opsiMesin.some((teks) => teks.includes("· postgres ·")),
+      opsiMesin.join(" | "));
     const pgStatus = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
       .map((node) => node.textContent)
       .find((text) => text.includes("PostgreSQL backup written")) ?? "";
@@ -2442,18 +2490,12 @@ const openPath = async (doc, labels) => {
       pgStatus.includes("pg_dump") && pgStatus.includes("PostgreSQL backup written"),
       pgStatus.slice(0, 110));
 
-    // Daftar pulihkan tidak boleh menawarkan dump PostgreSQL: pemulihannya
-    // belum didukung, dan menawarkannya berarti menawarkan sesuatu yang gagal
-    // sesudah diklik.
-    const opsiPulih = [...pgDoc.querySelectorAll("#panel-body select option")].map((node) => node.textContent);
-    const statusPulih = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
-      .map((node) => node.textContent)
-      .find((text) => text.includes("cannot restore it yet")) ?? "";
-    ok("Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan",
-      opsiPulih.every((teks) => !teks.includes("postgres")) &&
-        opsiPulih.every((teks) => teks.includes("MariaDB")) &&
-        statusPulih.length > 0,
-      opsiPulih.join(" | ") + " || " + statusPulih.slice(0, 90));
+    // Dulu daftar ini TIDAK menawarkan dump PostgreSQL karena pemulihannya
+    // belum ada. Sekarang pemulihan PostgreSQL didukung, jadi entri itu harus
+    // benar-benar muncul di daftar - bukan hanya dibaca dari kode.
+    ok("Database: dump PostgreSQL ditawarkan untuk dipulihkan",
+      opsiMesin.some((teks) => teks.includes("postgres-2026-12-18.sql") && teks.includes("PostgreSQL")),
+      opsiMesin.join(" | "));
     pgFrame.remove();
   }
 
@@ -3208,9 +3250,8 @@ const openPath = async (doc, labels) => {
   // Backup yang berkasnya sudah hilang: tetap terdaftar, tidak bisa dipulihkan.
   const backupOptions = [...sqlDoc.querySelectorAll("#panel-body select option")].map((o) => o.textContent);
   const missingOption = backupOptions.find((text) => text.includes("mysql-blog-1699990000.sql"));
-  ok("backup: entri yang berkasnya hilang tetap terdaftar dan diberi keterangan",
-    !!missingOption && missingOption.includes("0 bytes") &&
-      backupOptions.some((text) => text.includes("2.0 MB")),
+  ok("backup: entri yang berkasnya hilang tidak ditawarkan untuk dipulihkan",
+    !missingOption && backupOptions.some((text) => text.includes("2.0 MB")),
     backupOptions.join(" | "));
   const backupPick = sqlDoc.querySelector("#panel-body select");
   const backupRestore = [...sqlDoc.querySelectorAll("#panel-body .setup-actions button")]
@@ -3222,10 +3263,9 @@ const openPath = async (doc, labels) => {
   }
   const missingState = [...sqlDoc.querySelectorAll("#panel-body .panel-note")]
     .map((n) => n.textContent).join(" | ");
-  ok("backup: memilih entri yang hilang mematikan Restore dan menjelaskan sebabnya",
-    !!backupRestore && backupRestore.disabled === true &&
-      /empty or missing/i.test(missingState),
-    (backupRestore ? "disabled=" + backupRestore.disabled : "tidak ada tombol") + " / " + missingState);
+  ok("backup: sebab entri yang hilang tidak ditawarkan dikatakan di panel",
+    /empty or missing/i.test(missingState) && missingState.includes("mysql-blog-1699990000.sql"),
+    missingState.slice(0, 200));
   if (backupPick) {
     backupPick.value = "mysql-blog-1700000100.sql";
     backupPick.dispatchEvent(new Event("change", { bubbles: true }));

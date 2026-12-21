@@ -6009,10 +6009,23 @@ impl Larasan {
         // Perintah restore disusun lebih dulu: kalau komponennya belum
         // terpasang, itu penyebab yang harus dilaporkan, bukan kegagalan
         // cadangan pengaman.
-        let root = self
-            .active_dir("mariadb")
-            .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
-        let command = backup::mysql_restore(&self.layout, &root, &self.state.settings, &plan);
+        let command = match plan.engine.as_str() {
+            backup::ENGINE_POSTGRES => {
+                let root = self
+                    .active_dir(crate::postgres::ID)
+                    .ok_or_else(|| Error::process("PostgreSQL is not installed".to_string()))?;
+                let port = crate::port_aktif::baca_postgres(&self.layout)
+                    .utama()
+                    .unwrap_or(crate::postgres::DEFAULT_PORT);
+                backup::postgres_restore(&self.layout, &root, port, &plan)
+            }
+            _ => {
+                let root = self
+                    .active_dir("mariadb")
+                    .ok_or_else(|| Error::process("MariaDB is not installed".to_string()))?;
+                backup::mysql_restore(&self.layout, &root, &self.state.settings, &plan)
+            }
+        };
         // Cadangan pengaman wajib berhasil. Kalau gagal, restore dibatalkan:
         // menimpa isi database yang belum terselamatkan tidak bisa dibatalkan.
         let safety = self
@@ -16852,6 +16865,129 @@ exit 1\n",
         assert!(
             !pesan.contains("sandi-tersimpan"),
             "sandi tidak boleh muncul di pesan: {pesan}"
+        );
+    }
+    /// Penjalan dump tiruan untuk uji restore PostgreSQL: menulis berkas
+    /// cadangan pengaman sendiri, tanpa menjalankan program apa pun.
+    #[cfg(unix)]
+    struct DumpUjiPg {
+        isi: Option<&'static str>,
+    }
+
+    #[cfg(unix)]
+    impl PenjalanDump for DumpUjiPg {
+        fn jalankan(&self, command: &backup::BackupCommand) -> Result<std::path::PathBuf> {
+            let Some(isi) = self.isi else {
+                return Err(Error::process(
+                    "the dump program finished without writing the backup file".to_string(),
+                ));
+            };
+            if let Some(induk) = command.dest.parent() {
+                std::fs::create_dir_all(induk).map_err(|err| Error::io(induk, err))?;
+            }
+            std::fs::write(&command.dest, isi).map_err(|err| Error::io(&command.dest, err))?;
+            Ok(command.dest.clone())
+        }
+    }
+
+    /// Menyiapkan komponen PostgreSQL tiruan dengan psql yang membaca stdin.
+    #[cfg(unix)]
+    fn psql_pemulih(engine: &mut Larasan) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let versi = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        let psql = versi.join("bin").join(crate::platform::exe_name("psql"));
+        std::fs::write(&psql, "#!/bin/sh\ncat > \"$(dirname \"$0\")/masuk.sql\"\n").expect("psql");
+        std::fs::set_permissions(&psql, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        engine.rebuild_specs();
+        versi.join("bin").join("masuk.sql")
+    }
+
+    /// Restore PostgreSQL: dump dikirim ke psql lewat stdin, dan cadangan
+    /// pengaman dibuat lebih dulu.
+    #[cfg(unix)]
+    #[test]
+    fn restore_postgres_mengirim_dump_ke_psql() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let masuk = psql_pemulih(&mut engine);
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("backups");
+        let dump = backups.join("postgres-larasan-1700000000.sql");
+        let isi = "--\n-- PostgreSQL database dump complete\n--\nCREATE TABLE x (id int);\n";
+        std::fs::write(&dump, isi).expect("dump");
+        backup::record_backup(&dump, "larasan", backup::ENGINE_POSTGRES).expect("manifest");
+
+        let laporan = engine
+            .restore_backup_dengan(
+                backup::ENGINE_POSTGRES,
+                "larasan",
+                &dump,
+                true,
+                &DumpUjiPg {
+                    isi: Some("-- cadangan pengaman\n"),
+                },
+            )
+            .expect("restore PostgreSQL harus berhasil");
+        assert_eq!(laporan.engine, backup::ENGINE_POSTGRES);
+        assert!(
+            laporan.safety_backup.is_some(),
+            "cadangan pengaman harus dibuat lebih dulu"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&masuk).expect("berkas masuk"),
+            isi,
+            "dump harus sampai ke psql lewat stdin, utuh"
+        );
+    }
+
+    /// Tanpa psql, restore PostgreSQL berhenti dengan kalimat jujur dan tidak
+    /// ada isi database yang tertimpa.
+    #[cfg(unix)]
+    #[test]
+    fn restore_postgres_tanpa_psql_tidak_menimpa_apa_pun() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        let masuk = psql_pemulih(&mut engine);
+        let psql = masuk
+            .parent()
+            .expect("bin")
+            .join(crate::platform::exe_name("psql"));
+        std::fs::remove_file(&psql).expect("psql dihapus");
+        let backups = engine.layout().backups();
+        std::fs::create_dir_all(&backups).expect("backups");
+        let dump = backups.join("postgres-larasan-1700000000.sql");
+        std::fs::write(&dump, "--\n-- PostgreSQL database dump complete\n--\n").expect("dump");
+        backup::record_backup(&dump, "larasan", backup::ENGINE_POSTGRES).expect("manifest");
+
+        let pesan = engine
+            .restore_backup_dengan(
+                backup::ENGINE_POSTGRES,
+                "larasan",
+                &dump,
+                true,
+                &DumpUjiPg {
+                    isi: Some("-- cadangan pengaman\n"),
+                },
+            )
+            .expect_err("tanpa psql restore harus gagal")
+            .to_string();
+        assert!(
+            pesan.contains("psql") && pesan.contains("not found"),
+            "pesan harus menyebut psql yang tidak ada: {pesan}"
+        );
+        assert!(
+            !masuk.exists(),
+            "tidak ada yang boleh tertimpa kalau psql tidak ada"
         );
     }
 }

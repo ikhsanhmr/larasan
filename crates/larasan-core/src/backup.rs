@@ -27,7 +27,7 @@ pub const ENGINE_POSTGRES: &str = "postgres";
 /// Menolak nama mesin yang bukan MariaDB. Berkas manifest dan argumen UI masih
 /// membawa nama mesin, jadi nilainya diperiksa, bukan dipercaya.
 pub fn validate_engine(engine: &str) -> Result<()> {
-    if engine == ENGINE {
+    if engine == ENGINE || engine == ENGINE_POSTGRES {
         Ok(())
     } else {
         Err(Error::config(format!("unknown database engine: {engine}")))
@@ -863,19 +863,21 @@ pub fn plan_restore(
                 "{name} is not listed in the backup manifest, so Larasan cannot tell which database it belongs to"
             ))
         })?;
-    if entry.engine != ENGINE {
+    if entry.engine != engine {
         return Err(Error::config(format!(
-            "{name} is a {} backup, not {ENGINE}",
+            "{name} is a {} backup, not {engine}",
             entry.engine
         )));
     }
     // Lapis kedua: nama berkas Larasan selalu dimulai nama mesinnya. Manifest
     // yang salah mencatat (mis. dari versi sebelum perbaikan) tidak boleh
-    // membuat pg_dump dijalankan klien mysql.
-    if name.starts_with(&format!("{ENGINE_POSTGRES}-")) {
-        return Err(Error::config(format!(
-            "{name} is a PostgreSQL backup; Larasan can back PostgreSQL up but cannot restore it yet"
-        )));
+    // membuat dump PostgreSQL dipulihkan ke MariaDB, atau sebaliknya.
+    if let Some((mesin_nama, _)) = mesin_dan_database_dari_nama(&name) {
+        if mesin_nama != engine {
+            return Err(Error::config(format!(
+                "{name} is a {mesin_nama} backup, not {engine}"
+            )));
+        }
     }
     if entry.database != database {
         return Err(Error::config(format!(
@@ -883,10 +885,10 @@ pub fn plan_restore(
             entry.database
         )));
     }
-    verify_dump(&kanonik_dump)?;
+    verify_dump_mesin(&kanonik_dump, engine)?;
     Ok(RestorePlan {
         database,
-        engine: ENGINE.to_string(),
+        engine: engine.to_string(),
         dump: kanonik_dump,
     })
 }
@@ -976,6 +978,43 @@ pub fn mysql_restore(
             // tanda hubung bukan opsi.
             "--".to_string(),
             plan.database.clone(),
+        ],
+        database: plan.database.clone(),
+        dump: plan.dump.clone(),
+    }
+}
+
+/// Perintah pemulihan PostgreSQL: `psql` membaca dump dari stdin.
+///
+/// Dump Larasan untuk PostgreSQL adalah keluaran `pg_dump` biasa (teks SQL),
+/// jadi yang menjalankannya `psql`, bukan `pg_restore`. Sandi sambungan lewat
+/// `PGPASSWORD` di lingkungan, tidak pernah di argumen; nama database tujuan
+/// disebut di argumen karena itu bukan rahasia.
+pub fn postgres_restore(
+    layout: &Layout,
+    postgres_root: &Path,
+    port: u16,
+    plan: &RestorePlan,
+) -> RestoreCommand {
+    RestoreCommand {
+        env: crate::postgres::psql_env(layout),
+        program: postgres_root.join("bin").join(platform::exe_name("psql")),
+        args: vec![
+            "--host".to_string(),
+            "127.0.0.1".to_string(),
+            "--port".to_string(),
+            port.to_string(),
+            "--username".to_string(),
+            "postgres".to_string(),
+            "--dbname".to_string(),
+            plan.database.clone(),
+            "--no-psqlrc".to_string(),
+            "--quiet".to_string(),
+            "--set".to_string(),
+            "ON_ERROR_STOP=1".to_string(),
+            // Dump dibaca dari stdin, sama seperti jalur MariaDB.
+            "--file".to_string(),
+            "-".to_string(),
         ],
         database: plan.database.clone(),
         dump: plan.dump.clone(),
@@ -1734,8 +1773,11 @@ mod tests {
         // menghapusnya.
         assert!(!is_app_backup_name("postgres-toko-1700000000.sql"));
         assert!(is_app_backup_name("mysql-toko-1700000000.sql"));
-        assert!(validate_engine("postgres").is_err());
+        // Sejak PostgreSQL bisa dipulihkan, mesin itu sah. Yang tetap ditolak
+        // adalah mesin yang tidak dikenal.
+        assert!(validate_engine("postgres").is_ok());
         assert!(validate_engine("mysql").is_ok());
+        assert!(validate_engine("oracle").is_err());
     }
 
     #[test]
@@ -1931,9 +1973,18 @@ mod tests {
             mysql.args
         );
 
-        // Mesin selain MariaDB ditolak sebelum satu perintah pun disusun.
-        let ditolak = plan_restore(&layout, "postgres", "toko", &dump, true);
-        assert!(ditolak.is_err(), "mesin postgres harus ditolak");
+        // Mesin yang tidak dikenal tetap ditolak sebelum satu perintah pun
+        // disusun. Dulu baris ini menuntut mesin "postgres" ditolak; sekarang
+        // PostgreSQL bisa dipulihkan, jadi yang diperiksa adalah dump MariaDB
+        // yang dipilih untuk mesin PostgreSQL - dan itu harus ditolak.
+        let ditolak = plan_restore(&layout, "oracle", "toko", &dump, true);
+        assert!(ditolak.is_err(), "mesin yang tidak dikenal harus ditolak");
+        let silang = plan_restore(&layout, ENGINE_POSTGRES, "toko", &dump, true)
+            .expect_err("dump MariaDB tidak boleh dipulihkan ke PostgreSQL");
+        assert!(
+            silang.to_string().contains(ENGINE),
+            "penolakan harus menyebut mesin dump-nya: {silang}"
+        );
     }
 
     #[cfg(unix)]
@@ -2116,8 +2167,8 @@ mod tests {
         let pesan2 = plan_restore(&layout, ENGINE, "toko", &dump2, true)
             .expect_err("manifest yang salah mencatat tidak boleh meloloskan dump PostgreSQL");
         assert!(
-            pesan2.to_string().contains("PostgreSQL"),
-            "penolakan lapis kedua harus jelas: {pesan2}"
+            pesan2.to_string().contains("postgres"),
+            "penolakan lapis kedua harus menyebut mesin dump-nya: {pesan2}"
         );
     }
 
@@ -2216,5 +2267,102 @@ mod tests {
         );
         assert!(dir.path().join("postgres-toko-1700000002.sql").exists());
         assert!(dir.path().join("mysql-toko-1700000002.sql").exists());
+    }
+    /// Dump PostgreSQL diterima untuk mesin PostgreSQL, dan silang mesin
+    /// ditolak dengan kalimat yang menyebut mesin dump-nya.
+    #[test]
+    fn pulihkan_postgres_hanya_untuk_postgres() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let pg = siapkan_backup_mesin(
+            dir.path(),
+            "postgres-larasan-1700000000.sql",
+            "larasan",
+            ENGINE_POSTGRES,
+        );
+        // Isi dump harus lengkap dengan penanda selesai pg_dump, sama seperti
+        // berkas yang benar-benar ditulis pg_dump.
+        std::fs::write(&pg, "--\n-- PostgreSQL database dump complete\n--\n").expect("isi dump");
+        let plan = plan_restore(&layout, ENGINE_POSTGRES, "larasan", &pg, true)
+            .expect("dump PostgreSQL harus bisa dipulihkan ke PostgreSQL");
+        assert_eq!(plan.engine, ENGINE_POSTGRES);
+
+        // Tanpa konfirmasi tetap ditolak, sama seperti MariaDB.
+        assert!(
+            plan_restore(&layout, ENGINE_POSTGRES, "larasan", &pg, false).is_err(),
+            "konfirmasi wajib"
+        );
+        // Dump MariaDB tidak boleh masuk ke PostgreSQL.
+        let mysql = siapkan_backup(dir.path(), "mysql-toko-1700000001.sql", "toko");
+        let silang = plan_restore(&layout, ENGINE_POSTGRES, "toko", &mysql, true)
+            .expect_err("dump MariaDB harus ditolak untuk mesin PostgreSQL");
+        assert!(
+            silang.to_string().contains(ENGINE),
+            "penolakan menyebut mesin dump: {silang}"
+        );
+        // Dan sebaliknya.
+        let balik = plan_restore(&layout, ENGINE, "larasan", &pg, true)
+            .expect_err("dump PostgreSQL harus ditolak untuk mesin MariaDB");
+        assert!(
+            balik.to_string().contains(ENGINE_POSTGRES),
+            "penolakan menyebut mesin dump: {balik}"
+        );
+    }
+
+    /// Perintah psql untuk pemulihan: nama database di argumen, sandi tidak.
+    #[test]
+    fn perintah_restore_postgres_memakai_psql_dan_database_yang_benar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        std::fs::create_dir_all(layout.secrets()).expect("secrets");
+        std::fs::write(
+            crate::postgres::superuser_password_path(&layout),
+            "rahasia-sekali",
+        )
+        .expect("sandi");
+        let plan = RestorePlan {
+            database: "larasan".to_string(),
+            engine: ENGINE_POSTGRES.to_string(),
+            dump: layout.backups().join("postgres-larasan-1700000000.sql"),
+        };
+        let command = postgres_restore(&layout, dir.path(), 5433, &plan);
+
+        assert!(
+            command.program.ends_with(crate::platform::exe_name("psql")),
+            "program harus psql: {}",
+            command.program.display()
+        );
+        assert!(
+            command.args.iter().any(|arg| arg == "larasan"),
+            "nama database tujuan harus disebut: {:?}",
+            command.args
+        );
+        assert!(
+            command.args.iter().any(|arg| arg == "5433"),
+            "port harus dipakai: {:?}",
+            command.args
+        );
+        assert!(
+            !command.args.iter().any(|arg| arg.contains("rahasia")),
+            "sandi tidak boleh ada di argumen: {:?}",
+            command.args
+        );
+        assert!(
+            command
+                .env
+                .iter()
+                .any(|(nama, nilai)| nama == "PGPASSWORD" && nilai == "rahasia-sekali"),
+            "sandi harus lewat PGPASSWORD: {:?}",
+            command.env
+        );
+        let ekor: Vec<String> = command.args.iter().rev().take(2).cloned().collect();
+        assert_eq!(
+            ekor,
+            vec!["-".to_string(), "--file".to_string()],
+            "dump harus dibaca dari stdin: {:?}",
+            command.args
+        );
     }
 }

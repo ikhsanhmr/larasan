@@ -56,13 +56,15 @@ nilai Port HTTP di form ikut diperbarui tanpa menutup Preferences
 tombol pilih port pulih setelah selesai
 semua port kosong dilaporkan dengan jelas
 galat pilih port tampil apa adanya dan tombol hidup lagi
-Database: daftar backup dari manifest tampil
+Database: daftar backup dari manifest hanya menawarkan berkas berukuran
 Database: nama database tujuan ditampilkan
 Database: tombol Restore ada
 Database: konfirmasi menyebut data saat ini akan ditimpa
 Database: nama database yang salah menahan restore
 Database: restore_database menerima engine, database, berkas, dan konfirmasi
 Database: hasil restore menyebut cadangan pengaman
+Database: backup PostgreSQL ditawarkan di daftar pulihkan
+Database: tombol Restore mengirim mesin postgres untuk dump PostgreSQL
 ngrok: tanpa token barisnya tetap ada dengan tombol Set token
 ngrok: dengan token tersimpan barisnya muncul dan keadaan token terbaca
 ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
@@ -71,8 +73,7 @@ ngrok: URL publik tampil saat tunnel menyala
 hosts: pratinjau hosts bisa dibuka dari Preferences
 Database: ukuran backup kecil tampil dalam byte, bukan 0.0 MB
 Database: backup besar tetap tampil dalam MB
-Database: backup kosong tampil 0 bytes
-Database: berkas kosong mematikan Restore dengan alasan yang terbaca
+Database: backup kosong tidak ditawarkan untuk dipulihkan
 Database: berkas kosong disebut di catatan panel
 Database: restore yang gagal karena cadangan pengaman tampil apa adanya
 Database: tanpa daftar backup tidak ada tombol setengah jadi
@@ -210,8 +211,8 @@ tata letak 860x560: tombol kanan atas masih di dalam jendela
 tata letak 860x560: layar galat dan baris alasannya muat di jendela
 Database: tombol Open in SQLsan hidup saat MariaDB menyala
 Database: Open in SQLsan mengirim host, port, user dan database
-backup: entri yang berkasnya hilang tetap terdaftar dan diberi keterangan
-backup: memilih entri yang hilang mematikan Restore dan menjelaskan sebabnya
+backup: entri yang berkasnya hilang tidak ditawarkan untuk dipulihkan
+backup: sebab entri yang hilang tidak ditawarkan dikatakan di panel
 backup: entri yang berkasnya ada tetap bisa dipulihkan
 phpMyAdmin: tombol ada di panel Database dan tetap aktif
 phpMyAdmin: tombol memanggil open_phpmyadmin dan menyebut alamatnya
@@ -334,4 +335,4 @@ Database: tombol backup PostgreSQL meminta dump engine postgres
 Database: hasil backup PostgreSQL disebut dengan namanya
 Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil
 Database: penjelasan pg_dump tetap ada sesudah backup berhasil
-Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan
+Database: dump PostgreSQL ditawarkan untuk dipulihkan
