@@ -137,6 +137,11 @@ pub struct ComponentView {
     pub ports: std::collections::BTreeMap<String, u16>,
 }
 
+/// Jumlah catatan panel yang ditampilkan sekaligus. Catatan adalah keadaan
+/// yang masih berlaku, jadi ia bertahan - tetapi sesi panjang tidak boleh
+/// menumpuknya tanpa batas.
+const BATAS_CATATAN: usize = 20;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Snapshot {
     pub root: PathBuf,
@@ -6587,11 +6592,29 @@ impl Larasan {
         let mut notes = self.rebuild_specs();
         // Catatan saat memuat berkas ikut tampil di banner: cadangan yang
         // dipakai karena state.json rusak, atau TLD yang dijatuhkan ke "test".
-        // Catatan sekali-baca: dikirim sekali ke panel, lalu dihapus dari
-        // state. Tanpa ini, satu baris rotasi ikut terkirim di setiap
-        // snapshot selama aplikasi menyala, dan untuk rotasi tiap enam jam
-        // kalimat yang sama berulang sepanjang hari.
-        notes.append(&mut self.state.load_notes);
+        // Catatan TETAP terlihat, bukan sekali-baca: kebanyakan catatan ini
+        // keadaan yang masih berlaku (folder bernama tidak sah, backup yang
+        // tidak dipangkas, sandi yang tidak cocok), dan keadaan seperti itu
+        // harus tetap tampil sampai pemakainya memperbaiki. Supaya panel tidak
+        // membengkak: baris yang sama persis dibuang, dan hanya yang terbaru
+        // yang ditampilkan.
+        let mut unik: Vec<String> = Vec::new();
+        for baris in self.state.load_notes.iter() {
+            if !unik.contains(baris) {
+                unik.push(baris.clone());
+            }
+        }
+        notes.extend(unik);
+        // Batas berlaku untuk SELURUH catatan yang ditampilkan, termasuk yang
+        // lahir dari pemeriksaan saat itu: yang tertua terdorong keluar.
+        if notes.len() > BATAS_CATATAN {
+            notes.drain(..notes.len() - BATAS_CATATAN);
+        }
+        // State juga tidak boleh tumbuh tanpa batas dalam sesi panjang.
+        if self.state.load_notes.len() > BATAS_CATATAN {
+            let sisa = self.state.load_notes.len() - BATAS_CATATAN;
+            self.state.load_notes.drain(..sisa);
+        }
         // B-23: blok Larasan lama yang penutupnya tidak ada dibiarkan apa
         // adanya, tetapi pengguna diberi tahu baris mana yang tertinggal dan
         // tindakan mana yang memperbaikinya.
@@ -9377,33 +9400,94 @@ mod tests {
         );
     }
 
-    /// Catatan dikirim sekali, bukan diulang di setiap snapshot.
+    /// Catatan tetap terlihat di snapshot berikutnya, tidak berulang, dan
+    /// dibatasi jumlahnya.
     #[test]
-    fn catatan_terkirim_sekali_lalu_dihapus() {
+    fn catatan_tetap_tampil_tanpa_duplikat() {
         let dir = crate::testutil::tempdir_aman();
         let mut engine = engine_di(dir.path());
         engine
             .state_mut()
             .load_notes
-            .push("satu baris catatan".to_string());
+            .push("state.json rusak, cadangan dipakai".to_string());
+        for _ in 0..3 {
+            engine
+                .state_mut()
+                .load_notes
+                .push("baris yang sama".to_string());
+        }
+        for nomor in 0..5 {
+            engine
+                .state_mut()
+                .load_notes
+                .push(format!("catatan nomor {nomor}"));
+        }
 
         let pertama = engine.snapshot().notes;
+        let kedua = engine.snapshot().notes;
         assert!(
             pertama
                 .iter()
-                .any(|baris| baris.contains("satu baris catatan")),
-            "catatan harus terkirim di snapshot pertama: {pertama:?}"
+                .any(|baris| baris.contains("state.json rusak")),
+            "catatan keadaan harus tampil: {pertama:?}"
         );
-        let kedua = engine.snapshot().notes;
         assert!(
-            !kedua
+            kedua.iter().any(|baris| baris.contains("state.json rusak")),
+            "catatan keadaan harus TETAP tampil di snapshot berikutnya: {kedua:?}"
+        );
+        let mut unik = kedua.clone();
+        unik.sort();
+        unik.dedup();
+        assert_eq!(
+            unik.len(),
+            kedua.len(),
+            "catatan kembar harus dibuang: {kedua:?}"
+        );
+        assert_eq!(
+            kedua
                 .iter()
-                .any(|baris| baris.contains("satu baris catatan")),
-            "catatan tidak boleh berulang di snapshot berikutnya: {kedua:?}"
+                .filter(|baris| baris.contains("baris yang sama"))
+                .count(),
+            1,
+            "baris kembar hanya boleh muncul sekali: {kedua:?}"
+        );
+    }
+
+    /// Sesi panjang tidak menumpuk catatan tanpa batas: yang terbaru
+    /// dipertahankan, yang tertua terdorong keluar.
+    #[test]
+    fn catatan_dibatasi_dua_puluh_terbaru() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        for nomor in 0..30 {
+            engine
+                .state_mut()
+                .load_notes
+                .push(format!("catatan nomor {nomor}"));
+        }
+
+        let catatan = engine.snapshot().notes;
+        assert!(
+            catatan.len() <= 20,
+            "catatan harus dibatasi 20 baris, dapat {}",
+            catatan.len()
         );
         assert!(
-            engine.state.load_notes.is_empty(),
-            "catatan yang sudah terkirim harus dihapus dari state"
+            catatan
+                .iter()
+                .any(|baris| baris.contains("catatan nomor 29")),
+            "yang terbaru harus ikut tampil: {catatan:?}"
+        );
+        assert!(
+            !catatan
+                .iter()
+                .any(|baris| baris.contains("catatan nomor 0")),
+            "yang paling lama boleh terdorong keluar: {catatan:?}"
+        );
+        assert!(
+            engine.state.load_notes.len() <= 20,
+            "state juga tidak boleh tumbuh tanpa batas: {}",
+            engine.state.load_notes.len()
         );
     }
 
