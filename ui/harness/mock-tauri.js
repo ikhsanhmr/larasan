@@ -276,6 +276,7 @@
   };
   // snapshotfail=1 adalah nama yang diminta untuk memicu layar galat snapshot;
   // fail=1 sudah ada sebelumnya dan tetap berlaku.
+  let PHPSWITCHED = false;
   const FAIL = PARAMS.get("fail") === "1" || PARAMS.get("snapshotfail") === "1";
   const FAILDATA = PARAMS.get("faildata") === "1";
   const FAILONCE = PARAMS.get("failonce") === "1";
@@ -317,6 +318,13 @@
     invoke: async (cmd, args) => {
       window.__CALLS__.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
       if (cmd === "snapshot") {
+        // snapshotsetelahphp=1: sesudah set_site_php dipanggil, snapshot
+        // berikutnya gagal. Panel situs lalu TIDAK dibangun ulang, sehingga
+        // yang terlihat adalah pembaruan langsung dari pengendali perubahan -
+        // jalur tempat kepala kartu dulu tertinggal di versi global.
+        if (PARAMS.get("snapshotsetelahphp") === "1" && PHPSWITCHED) {
+          throw "Larasan could not refresh after switching PHP (uji jalur tanpa pembangunan ulang)";
+        }
         if (FAILONCE && SNAP_CALLS++ === 0) throw "Larasan could not open C:\\laragon: data/state.json is unreadable (invalid JSON at line 12)";
         if (FAIL) throw "Larasan could not open C:\\laragon: data/state.json is unreadable (invalid JSON at line 12)";
         if (FAILDATA) throw "Larasan could not open C:\\laragon: failed to access C:\\laragon\\data: Access is denied (os error 5)";
@@ -726,6 +734,7 @@
         };
       }
       if (cmd === "set_site_php") {
+        PHPSWITCHED = true;
         // Laporan sinkronisasi: vhost situs ini ditulis ulang dengan versi baru.
         return { sites: [{ name: args.name, url: `http://${args.name}.test`, php_version: args.version, paused: false, problem: null }], skipped: [], removed: [] };
       }
