@@ -5673,23 +5673,32 @@ function openDatabase(): void {
     // menawarkan sesuatu yang pasti gagal sesudah diklik bukan pilihan.
     const bisaDipulihkan = (entry: BackupEntry): boolean =>
       entry.engine === "mysql" || entry.engine === "postgres";
+    // Berkas kosong atau hilang tidak ditawarkan sama sekali: memulihkannya
+    // selesai tanpa galat, tidak mengubah apa pun, dan pemakai mengira datanya
+    // sudah kembali. Itu kebohongan yang baru ketahuan saat datanya dibutuhkan.
+    const berukuran = (entry: BackupEntry): boolean =>
+      typeof entry.byte_size === "number" && entry.byte_size > 0;
     const render = (entries: BackupEntry[]): void => {
       list.innerHTML = "";
-      const entriBisa = entries.filter(bisaDipulihkan);
+      const entriBisa = entries.filter((entry) => bisaDipulihkan(entry) && berukuran(entry));
       const entriLain = entries.filter((entry) => !bisaDipulihkan(entry));
+      const entriKosong = entries.filter((entry) => bisaDipulihkan(entry) && !berukuran(entry));
       const catatanMesinLain = entriLain.length === 0
         ? ""
         : ` ${entriLain.length} backup from an unknown database engine (${[...new Set(entriLain.map((entry) => engineLabel(entry.engine)))].join(", ")}) ${entriLain.length === 1 ? "is" : "are"} kept in data/backups but not offered here.`;
+      const catatanKosong = entriKosong.length === 0
+        ? ""
+        : ` ${entriKosong.length} backup file${entriKosong.length === 1 ? " is" : "s are"} empty or missing (${entriKosong.map((entry) => entry.file).join(", ")}), so ${entriKosong.length === 1 ? "it is" : "they are"} not offered: restoring an empty file would finish without restoring anything.`;
       if (entriBisa.length === 0) {
         status.textContent =
           (entries.length === 0
             ? "There are no backups in data/backups yet. Make one from MariaDB > Back up MariaDB now, then restore it here."
-            : "There is nothing here that Larasan can restore yet.") + catatanMesinLain;
+            : "There is nothing here that Larasan can restore yet.") + catatanMesinLain + catatanKosong;
         return;
       }
       status.textContent =
         "Restoring a backup overwrites the database it belongs to. Larasan saves the current contents to a new backup first." +
-        catatanMesinLain;
+        catatanMesinLain + catatanKosong;
       const sorted = [...entriBisa].sort((left, right) => right.created_at - left.created_at);
       const row = document.createElement("div");
       row.className = "setup-row";
