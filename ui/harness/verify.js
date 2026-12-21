@@ -2779,6 +2779,33 @@ const openPath = async (doc, labels) => {
         !statusKartu.includes(versiPendekLama),
       kepalaKartu + " / select " + phpPicker.value + " / status " + statusKartu);
   }
+  // Jalur tanpa pembangunan ulang: sesudah change, kepala kartu harus sudah
+  // menyebut versi baru SEBELUM panel dibangun ulang dari laporan sinkronisasi.
+  // Di sini snapshot berikutnya sengaja gagal, jadi yang terlihat hanya hasil
+  // pengendali perubahan.
+  const tanpaRefreshFrame = await frame("snapshotsetelahphp=1");
+  const trDoc = tanpaRefreshFrame.contentWindow.document;
+  const trNama = trDoc.querySelector("#site-list .site-name");
+  if (trNama) {
+    trNama.click();
+    await wait(900);
+  }
+  const trPicker = trDoc.querySelector("#panel-body .site-php-picker select");
+  if (trPicker && trPicker.options.length > 1) {
+    const trKartu = trPicker.closest(".site-card");
+    const trKepalaAwal = trKartu?.querySelector(".site-card-value")?.textContent ?? "";
+    const trPendek = (versi) => versi.split(".").slice(0, 2).join(".");
+    const trLain = [...trPicker.options].map((o) => o.value).find((v) => trPendek(v) !== trKepalaAwal);
+    trPicker.value = trLain;
+    trPicker.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(900);
+    const trKepala = trKartu?.querySelector(".site-card-value")?.textContent ?? "";
+    ok("detail situs: kepala kartu PHP berubah tanpa menunggu pembangunan ulang panel",
+      trKepala === trPendek(trLain) && trKepala !== trKepalaAwal,
+      trKepalaAwal + " -> " + trKepala + " (pilihan " + trLain + ")");
+  }
+  tanpaRefreshFrame.remove();
+
   const detailOpenBefore = window.__CALLS__.filter((call) => call.cmd === "open_url").length;
   const openBrowserBtn = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
     .find((b) => b.textContent === "Open in browser");
