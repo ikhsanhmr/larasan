@@ -2318,6 +2318,17 @@ impl Larasan {
                 for site in discovery.sites {
                     nama_situs.insert(site.name);
                 }
+                // Folder yang namanya tidak sah dilewati vhost, jadi lognya
+                // juga tidak diputar. Perilakunya tidak diubah; sebabnya
+                // dijelaskan supaya tidak tampak seperti log yang terlewat.
+                if !discovery.skipped.is_empty() {
+                    let mut dilewati = discovery.skipped.clone();
+                    dilewati.sort();
+                    catatan.push(format!(
+                        "these folders in www are not valid site names, so their logs are not rotated: {}. Use lowercase letters, digits and dashes, then start again",
+                        dilewati.join(", ")
+                    ));
+                }
             }
             Err(err) => catatan.push(format!(
                 "the sites folder could not be read, so only the sites Larasan has settings for had their logs rotated: {err}"
@@ -6576,7 +6587,11 @@ impl Larasan {
         let mut notes = self.rebuild_specs();
         // Catatan saat memuat berkas ikut tampil di banner: cadangan yang
         // dipakai karena state.json rusak, atau TLD yang dijatuhkan ke "test".
-        notes.extend(self.state.load_notes.iter().cloned());
+        // Catatan sekali-baca: dikirim sekali ke panel, lalu dihapus dari
+        // state. Tanpa ini, satu baris rotasi ikut terkirim di setiap
+        // snapshot selama aplikasi menyala, dan untuk rotasi tiap enam jam
+        // kalimat yang sama berulang sepanjang hari.
+        notes.append(&mut self.state.load_notes);
         // B-23: blok Larasan lama yang penutupnya tidak ada dibiarkan apa
         // adanya, tetapi pengguna diberi tahu baris mana yang tertinggal dan
         // tindakan mana yang memperbaikinya.
@@ -9262,7 +9277,7 @@ mod tests {
             .join(crate::platform::exe_name("mysqldump"));
         std::fs::write(
             &mysqldump,
-            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) printf '%s' \"$a\" | cut -d= -f2- > /tmp/.larasan-tujuan-maria ;; esac; done\nprintf '%s\\n' 'CREATE TABLE x();' > \"$(cat /tmp/.larasan-tujuan-maria)\"\n",
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) printf '%s' \"$a\" | cut -d= -f2- > \"$(dirname \"$0\")/tujuan.txt\" ;; esac; done\nprintf '%s\\n' 'CREATE TABLE x();' > \"$(cat \"$(dirname \"$0\")/tujuan.txt\")\"\n",
         )
         .expect("mysqldump");
         std::fs::set_permissions(&mysqldump, std::fs::Permissions::from_mode(0o755)).expect("izin");
@@ -9362,6 +9377,55 @@ mod tests {
         );
     }
 
+    /// Catatan dikirim sekali, bukan diulang di setiap snapshot.
+    #[test]
+    fn catatan_terkirim_sekali_lalu_dihapus() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine
+            .state_mut()
+            .load_notes
+            .push("satu baris catatan".to_string());
+
+        let pertama = engine.snapshot().notes;
+        assert!(
+            pertama
+                .iter()
+                .any(|baris| baris.contains("satu baris catatan")),
+            "catatan harus terkirim di snapshot pertama: {pertama:?}"
+        );
+        let kedua = engine.snapshot().notes;
+        assert!(
+            !kedua
+                .iter()
+                .any(|baris| baris.contains("satu baris catatan")),
+            "catatan tidak boleh berulang di snapshot berikutnya: {kedua:?}"
+        );
+        assert!(
+            engine.state.load_notes.is_empty(),
+            "catatan yang sudah terkirim harus dihapus dari state"
+        );
+    }
+
+    /// Folder yang namanya tidak sah dijelaskan, bukan diabaikan diam-diam.
+    #[test]
+    fn folder_tidak_sah_dijelaskan() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("Blog_Ku")).expect("folder");
+        let catatan = engine.putar_log_situs();
+        assert!(
+            catatan
+                .iter()
+                .any(|baris| baris.contains("Blog_Ku") && baris.contains("not valid site names")),
+            "folder yang dilewati harus disebut beserta sebabnya: {catatan:?}"
+        );
+        assert!(
+            engine.state.sites.is_empty(),
+            "perilakunya tidak berubah: tidak ada situs yang dibuat"
+        );
+    }
+
     /// Rotasi backup melaporkan berapa berkas yang dihapus, bukan membuang
     /// hasilnya diam-diam.
     #[cfg(unix)]
@@ -9390,7 +9454,7 @@ mod tests {
             .join(crate::platform::exe_name("mysqldump"));
         std::fs::write(
             &dump,
-            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) printf '%s' \"$a\" | cut -d= -f2- > /tmp/.larasan-tujuan-uji ;; esac; done\ntujuan=$(cat /tmp/.larasan-tujuan-uji)\nprintf '%s\\n' 'CREATE TABLE x();' > \"$tujuan\"\n",
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) printf '%s' \"$a\" | cut -d= -f2- > \"$(dirname \"$0\")/tujuan.txt\" ;; esac; done\ntujuan=$(cat \"$(dirname \"$0\")/tujuan.txt\")\nprintf '%s\\n' 'CREATE TABLE x();' > \"$tujuan\"\n",
         )
         .expect("mysqldump");
         std::fs::set_permissions(&dump, std::fs::Permissions::from_mode(0o755)).expect("izin");
