@@ -5355,10 +5355,16 @@ function fileName(path: string): string {
 // Satu tombol "Open in SQLsan" untuk panel Database dan halaman situs.
 // Pesan galat backend (belum terpasang, versi terlalu lama) dibiarkan apa
 // adanya di banner, tidak diganti dengan kalimat sendiri.
-function sqlsanAction(access: DatabaseAccess | undefined, running: boolean): HTMLButtonElement {
+function sqlsanAction(
+  access: DatabaseAccess | undefined,
+  running: boolean,
+  engine: "mysql" | "postgres" = "mysql",
+): HTMLButtonElement {
   const button = document.createElement("button");
   button.className = "link-btn panel-btn";
-  button.textContent = "Open in SQLsan";
+  // Label menyebut mesinnya. Dua baris database di panel yang sama memanggil
+  // aksi ini, dan dua tombol berlabel sama persis tidak bisa dibedakan.
+  button.textContent = `Open in SQLsan (${engine === "postgres" ? "PostgreSQL" : "MariaDB"})`;
   if (!access) {
     button.disabled = true;
     button.title = "Larasan has no database yet. Start MariaDB once.";
@@ -5432,7 +5438,10 @@ function openDatabase(): void {
         ? "SQLsan opens connected to this database. It asks for the password itself."
         : "The default database is created the first time MariaDB starts."
       : "Start MariaDB once so Larasan creates its database.";
-    sqlsanRow.append(sqlsanAction(access, rows.some((service) => service.running)), sqlsanNote);
+    sqlsanRow.append(
+      sqlsanAction(access, rows.some((service) => service.running), "mysql"),
+      sqlsanNote,
+    );
     body.appendChild(sqlsanRow);
 
     // PostgreSQL: database contoh dan penggunanya dibuat Larasan sendiri, dan
@@ -5448,7 +5457,7 @@ function openDatabase(): void {
         ? "SQLsan opens connected to the PostgreSQL sample database. It asks for the password itself."
         : "The PostgreSQL sample database and user are created the first time it starts, or with the button here.";
       const pgRunning = rows.some((service) => service.id === "postgres" && service.running);
-      pgRow.append(sqlsanAction(pgAccess, pgRunning), pgNote);
+      pgRow.append(sqlsanAction(pgAccess, pgRunning, "postgres"), pgNote);
       if (!pgAccess.ready) {
         const buat = document.createElement("button");
         buat.className = "link-btn panel-btn";

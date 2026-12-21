@@ -1507,7 +1507,7 @@ const openPath = async (doc, labels) => {
   const pgRowPanel = [...document.querySelectorAll("#panel-body .panel-actions.full")]
     .find((row) => row.textContent.includes("PostgreSQL"));
   const pgSqlsan = pgRowPanel
-    ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent === "Open in SQLsan")
+    ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent.startsWith("Open in SQLsan"))
     : null;
   const pgCreate = pgRowPanel
     ? [...pgRowPanel.querySelectorAll(".panel-btn")].find((b) => b.textContent === "Create sample database")
@@ -2819,7 +2819,7 @@ const openPath = async (doc, labels) => {
   ok("detail situs: SQLsan mati dengan alasan saat MariaDB berhenti",
     (() => {
       const sqlsan = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
-        .find((b) => b.textContent === "Open in SQLsan");
+        .find((b) => b.textContent.startsWith("Open in SQLsan"));
       return !!sqlsan && sqlsan.disabled === true && sqlsan.title.includes("Start MariaDB");
     })(),
     "");
@@ -3373,7 +3373,7 @@ const openPath = async (doc, labels) => {
   const sqlFrame = await frame("mysql=1");
   const sqlDoc = sqlFrame.contentWindow.document;
   await openPath(sqlDoc, ["Tools", "Database..."]);
-  const sqlBtn = [...sqlDoc.querySelectorAll("#panel-body .panel-btn")].find((b) => b.textContent === "Open in SQLsan");
+  const sqlBtn = [...sqlDoc.querySelectorAll("#panel-body .panel-btn")].find((b) => b.textContent.startsWith("Open in SQLsan (MariaDB)"));
   ok("Database: tombol Open in SQLsan hidup saat MariaDB menyala",
     !!sqlBtn && sqlBtn.disabled === false, sqlBtn ? sqlBtn.title : "tidak ada tombol");
   if (sqlBtn) {
@@ -4521,6 +4521,26 @@ const openPath = async (doc, labels) => {
       barisMesin[0].startsWith("MariaDB:") &&
       barisMesin[1].startsWith("PostgreSQL:"),
     JSON.stringify([teksOtomatis.slice(0, 80), barisMesin]));
+
+  // Panel adalah DIV di dalam .app, jadi peredupnya adalah bayangan panel itu
+  // sendiri; dialog::backdrop tidak pernah menjangkaunya.
+  const panelNode = backupDoc.getElementById("panel");
+  const gayaPanel = panelNode ? backupDoc.defaultView.getComputedStyle(panelNode) : null;
+  ok("panel: punya bayangan tegas sebagai peredup, bukan hanya ::backdrop",
+    !!gayaPanel && gayaPanel.boxShadow !== "none" &&
+      gayaPanel.boxShadow.includes("rgba(15, 23, 42, 0.28)"),
+    gayaPanel ? gayaPanel.boxShadow : "tidak ada panel");
+
+  // Dua tombol SQLsan di panel Database harus bisa dibedakan dari labelnya.
+  const tombolSql = [...backupDoc.querySelectorAll("#panel-body .link-btn")]
+    .map((node) => node.textContent)
+    .filter((teks) => teks.startsWith("Open in SQLsan"));
+  ok("Database: tombol Open in SQLsan menyebut mesinnya dan tidak kembar",
+    tombolSql.length === 2 &&
+      tombolSql[0] === "Open in SQLsan (MariaDB)" &&
+      tombolSql[1] === "Open in SQLsan (PostgreSQL)" &&
+      new Set(tombolSql).size === 2,
+    tombolSql.join(" | "));
 
   const backupBanner = backupDoc.getElementById("banner-text").textContent;
   ok("database: galat backup tampil sebagai kalimat dari backend apa adanya",
