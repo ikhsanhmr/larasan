@@ -2302,7 +2302,21 @@ impl Larasan {
     /// jelas. Log yang sedang ditulis tidak pernah dihapus - ia diputar.
     fn putar_log_situs(&mut self) -> Vec<String> {
         let mut catatan = Vec::new();
-        let nama_situs: Vec<String> = self.state.sites.keys().cloned().collect();
+        // Situs yang tidak pernah diatur (folder biasa di www) tidak punya
+        // entri di state, padahal Apache tetap menulis lognya. Daftar situs
+        // diambil dari folder www, digabung dengan situs yang tercatat.
+        let mut nama_situs: std::collections::BTreeSet<String> =
+            self.state.sites.keys().cloned().collect();
+        match crate::vhost::discover_sites(&self.layout.www()) {
+            Ok(discovery) => {
+                for site in discovery.sites {
+                    nama_situs.insert(site.name);
+                }
+            }
+            Err(err) => catatan.push(format!(
+                "the sites folder could not be read, so only the sites Larasan has settings for had their logs rotated: {err}"
+            )),
+        }
         for nama in nama_situs {
             for jenis in ["access", "error"] {
                 let path = self.layout.logs().join(format!("{nama}-{jenis}.log"));
@@ -5746,13 +5760,30 @@ impl Larasan {
         let command = self.dump_command(engine, database)?;
         let path = backup::run(&command)?;
         // Rotasi per mesin: backup MariaDB tidak boleh memangkas backup
-        // PostgreSQL, dan sebaliknya.
-        let _ = backup::prune_mesin(
-            &self.layout.backups(),
-            self.state.settings.backup_keep,
-            engine,
-        );
+        // PostgreSQL, dan sebaliknya. Hasilnya DICATAT, bukan dibuang:
+        // kebijakan "simpan N terbaru" memang tertulis di panel, tetapi
+        // pengguna tetap harus tahu berapa berkas yang hilang pada putaran itu.
+        self.catat_rotasi_backup(engine);
         Ok(path)
+    }
+
+    /// Menjalankan rotasi backup untuk satu mesin dan mencatat hasilnya.
+    ///
+    /// Kegagalan rotasi juga dicatat: kalau manifest tidak bisa ditulis atau
+    /// berkas tidak bisa dihapus, pengguna harus tahu bahwa folder backup
+    /// tidak dipangkas, bukan mengira semuanya beres.
+    fn catat_rotasi_backup(&mut self, engine: &str) {
+        let simpan = self.state.settings.backup_keep.max(1);
+        match backup::prune_mesin(&self.layout.backups(), simpan, engine) {
+            Ok(dihapus) if dihapus.is_empty() => {}
+            Ok(dihapus) => self.state.load_notes.push(format!(
+                "{engine}: {} old backup file(s) were removed by rotation; the {simpan} newest are kept",
+                dihapus.len()
+            )),
+            Err(err) => self.state.load_notes.push(format!(
+                "{engine}: old backups were not rotated this time, so the backup folder keeps every file: {err}"
+            )),
+        }
     }
 
     /// Backup otomatis, kalau jadwalnya sudah tiba.
@@ -9073,6 +9104,113 @@ mod tests {
                 .len(),
             BATAS_LOG_SITUS + 1,
             "isi log lama harus utuh"
+        );
+    }
+
+    /// Situs yang tidak pernah diatur (folder biasa di www, tanpa entri di
+    /// state) tetap harus diputar lognya. Dulu hanya nama di state yang
+    /// diputar, jadi kasus paling umum - folder ditaruh di www tanpa diatur -
+    /// tidak pernah diputar sama sekali.
+    #[test]
+    fn log_situs_tanpa_pengaturan_tetap_diputar() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().www().join("toko")).expect("folder situs");
+        std::fs::create_dir_all(engine.layout().logs()).expect("folder logs");
+        let log = engine.layout().logs().join("toko-access.log");
+        std::fs::write(&log, vec![b'x'; (BATAS_LOG_SITUS + 1) as usize]).expect("log besar");
+        assert!(
+            engine.state.sites.is_empty(),
+            "situs ini tidak boleh punya pengaturan"
+        );
+
+        let catatan = engine.putar_log_situs();
+        assert!(
+            catatan.iter().any(|baris| baris.contains("toko")),
+            "pemutaran harus dilaporkan: {catatan:?}"
+        );
+        assert!(
+            !log.exists(),
+            "log situs tanpa pengaturan harus diputar, bukan dibiarkan"
+        );
+        assert!(
+            engine.layout().logs().join("toko-access.log.1").exists(),
+            "salinan .1 harus ada"
+        );
+    }
+
+    /// Rotasi backup melaporkan berapa berkas yang dihapus, bukan membuang
+    /// hasilnya diam-diam.
+    #[cfg(unix)]
+    #[test]
+    fn rotasi_backup_melaporkan_berapa_berkas_dihapus() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().backups()).expect("folder backup");
+        for detik in 0..10u64 {
+            std::fs::write(
+                engine
+                    .layout()
+                    .backups()
+                    .join(format!("mysql-toko-17000000{detik:02}.sql")),
+                "CREATE TABLE x();\n",
+            )
+            .expect("backup lama");
+        }
+        engine.state_mut().settings.backup_keep = 7;
+        // mysqldump tiruan: menulis dump ke --result-file.
+        let versi = engine.layout().component_version_dir("mariadb", "10.11.9");
+        std::fs::create_dir_all(versi.join("bin")).expect("bin");
+        let dump = versi
+            .join("bin")
+            .join(crate::platform::exe_name("mysqldump"));
+        std::fs::write(
+            &dump,
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) printf '%s' \"$a\" | cut -d= -f2- > /tmp/.larasan-tujuan-uji ;; esac; done\ntujuan=$(cat /tmp/.larasan-tujuan-uji)\nprintf '%s\\n' 'CREATE TABLE x();' > \"$tujuan\"\n",
+        )
+        .expect("mysqldump");
+        std::fs::set_permissions(&dump, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["10.11.9".to_string()];
+            component.active = Some("10.11.9".to_string());
+        }
+        engine.rebuild_specs();
+
+        engine
+            .backup_now(backup::ENGINE, "toko")
+            .expect("backup harus berhasil");
+        let catatan = engine.state.load_notes.join("\n");
+        assert!(
+            catatan.contains("4 old backup file(s) were removed by rotation"),
+            "rotasi harus melaporkan jumlah yang dihapus: {catatan}"
+        );
+        assert!(
+            catatan.contains("the 7 newest are kept"),
+            "kebijakan yang berlaku disebut: {catatan}"
+        );
+    }
+
+    /// Kalau rotasi gagal, itu juga dicatat: pengguna tidak boleh mengira
+    /// folder backup sudah dipangkas.
+    #[test]
+    fn rotasi_backup_yang_gagal_dicatat() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        std::fs::create_dir_all(engine.layout().backups()).expect("folder backup");
+        std::fs::write(backup::manifest_path(&engine.layout().backups()), "{rusak")
+            .expect("manifest rusak");
+
+        engine.catat_rotasi_backup(backup::ENGINE);
+        let catatan = engine.state.load_notes.join("\n");
+        assert!(
+            catatan.contains("old backups were not rotated"),
+            "kegagalan rotasi harus tercatat: {catatan}"
         );
     }
 
