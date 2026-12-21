@@ -63,6 +63,8 @@ Database: konfirmasi menyebut data saat ini akan ditimpa
 Database: nama database yang salah menahan restore
 Database: restore_database menerima engine, database, berkas, dan konfirmasi
 Database: hasil restore menyebut cadangan pengaman
+Database: backup PostgreSQL ditawarkan di daftar pulihkan
+Database: tombol Restore mengirim mesin postgres untuk dump PostgreSQL
 ngrok: tanpa token barisnya tetap ada dengan tombol Set token
 ngrok: dengan token tersimpan barisnya muncul dan keadaan token terbaca
 ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
@@ -334,4 +336,4 @@ Database: tombol backup PostgreSQL meminta dump engine postgres
 Database: hasil backup PostgreSQL disebut dengan namanya
 Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil
 Database: penjelasan pg_dump tetap ada sesudah backup berhasil
-Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan
+Database: dump PostgreSQL ditawarkan untuk dipulihkan

@@ -726,7 +726,12 @@
         if (NOBACKUPS) return [];
         // Backup yang baru dibuat ikut masuk manifest, seperti backend yang
         // mencatatnya; tanpa itu panel tidak bisa menyebut ukurannya.
-        const dasar = PARAMS.get("banyak") === "1" ? BACKUPS_BANYAK : BACKUPS;
+        // ?pgrestore=1 menambahkan satu backup PostgreSQL: entri itu harus
+        // ditawarkan di daftar pulihkan, dengan mesin yang benar-benar dikirim.
+        const denganPg = PARAMS.get("pgrestore") === "1"
+          ? [...BACKUPS, { file: "postgres-larasan-1700000300.sql", path: "C:\\larasan\\data\\backups\\postgres-larasan-1700000300.sql", engine: "postgres", database: "larasan", created_at: 1700000300, byte_size: 4096 }]
+          : BACKUPS;
+        const dasar = PARAMS.get("banyak") === "1" ? BACKUPS_BANYAK : denganPg;
         return BARU_DIBUAT === null ? dasar : [...dasar, BARU_DIBUAT];
       }
       if (cmd === "restore_database") {

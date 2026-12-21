@@ -658,6 +658,57 @@ const openPath = async (doc, labels) => {
     freeDoc.getElementById("ports-status").textContent);
   freeFrame.remove();
 
+  // Backup PostgreSQL harus ditawarkan di daftar pulihkan, dan mesin yang
+  // dikirim ke backend harus benar. Ini menekan tombolnya, bukan membaca kode.
+  const pgRestoreFrame = await frame("pgrestore=1");
+  const pgRestoreDoc = pgRestoreFrame.contentWindow.document;
+  pgRestoreDoc.getElementById("menu-button").click();
+  await wait(200);
+  const pgTools = [...pgRestoreDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Tools",
+  );
+  if (pgTools) {
+    pgTools.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
+  }
+  await wait(200);
+  const pgDb = [...pgRestoreDoc.querySelectorAll("#menu .menu-item")].find(
+    (node) => node.querySelector(".label")?.textContent === "Database...",
+  );
+  if (pgDb) {
+    pgDb.click();
+    await wait(600);
+  }
+  const pgSelect = pgRestoreDoc.querySelector("#panel-body select");
+  const opsiPg = pgSelect ? [...pgSelect.options].map((option) => option.value) : [];
+  ok("Database: backup PostgreSQL ditawarkan di daftar pulihkan",
+    opsiPg.includes("postgres-larasan-1700000300.sql"),
+    opsiPg.join(","));
+  if (pgSelect) {
+    pgSelect.value = "postgres-larasan-1700000300.sql";
+    pgSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(150);
+  }
+  const pgRestoreBtn = [...pgRestoreDoc.querySelectorAll("#panel-body .link-btn")].find(
+    (b) => b.textContent === "Restore...",
+  );
+  if (pgRestoreBtn) {
+    pgRestoreBtn.click();
+    await wait(250);
+    const pgField = pgRestoreDoc.querySelector("#dialog-body input");
+    if (pgField) {
+      pgField.value = "larasan";
+      pgField.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    pgRestoreDoc.getElementById("dialog-form").requestSubmit();
+    await wait(600);
+  }
+  const pgRestoreCall = pgRestoreFrame.contentWindow.__CALLS__.filter((c) => c.cmd === "restore_database").pop();
+  ok("Database: tombol Restore mengirim mesin postgres untuk dump PostgreSQL",
+    !!pgRestoreCall && pgRestoreCall.args.engine === "postgres" && pgRestoreCall.args.database === "larasan" &&
+      String(pgRestoreCall.args.dump).endsWith("postgres-larasan-1700000300.sql") && pgRestoreCall.args.confirmed === true,
+    JSON.stringify(pgRestoreCall && pgRestoreCall.args));
+  pgRestoreFrame.remove();
+
   // Perintah gagal: pesan tampil apa adanya, tombol hidup lagi.
   const portFailFrame = await frame("norun=1&portfail=1");
   const portFailDoc = portFailFrame.contentWindow.document;
@@ -2429,12 +2480,13 @@ const openPath = async (doc, labels) => {
     // Kalimat "backup dari mesin lain" menyebut nama mesin lewat engineLabel:
     // sebelum diperbaiki ia tercetak "postgres" huruf kecil, sesudahnya
     // "PostgreSQL".
-    const sebutMesin = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
-      .map((node) => node.textContent)
-      .find((text) => text.includes("cannot restore it yet")) ?? "";
+    // Sesudah pemulihan PostgreSQL didukung, entri itu muncul di daftar; nama
+    // mesinnya tetap harus tertulis "PostgreSQL", bukan "postgres".
+    const opsiMesin = [...pgDoc.querySelectorAll("#panel-body select option")].map((node) => node.textContent);
     ok("Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil",
-      sebutMesin.includes("(PostgreSQL)") && !sebutMesin.includes("(postgres)"),
-      sebutMesin.slice(0, 110));
+      opsiMesin.some((teks) => teks.includes("PostgreSQL")) &&
+        !opsiMesin.some((teks) => teks.includes("· postgres ·")),
+      opsiMesin.join(" | "));
     const pgStatus = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
       .map((node) => node.textContent)
       .find((text) => text.includes("PostgreSQL backup written")) ?? "";
@@ -2442,18 +2494,12 @@ const openPath = async (doc, labels) => {
       pgStatus.includes("pg_dump") && pgStatus.includes("PostgreSQL backup written"),
       pgStatus.slice(0, 110));
 
-    // Daftar pulihkan tidak boleh menawarkan dump PostgreSQL: pemulihannya
-    // belum didukung, dan menawarkannya berarti menawarkan sesuatu yang gagal
-    // sesudah diklik.
-    const opsiPulih = [...pgDoc.querySelectorAll("#panel-body select option")].map((node) => node.textContent);
-    const statusPulih = [...pgDoc.querySelectorAll("#panel-body .panel-note")]
-      .map((node) => node.textContent)
-      .find((text) => text.includes("cannot restore it yet")) ?? "";
-    ok("Database: dump PostgreSQL tidak ditawarkan untuk dipulihkan, dan sebabnya dikatakan",
-      opsiPulih.every((teks) => !teks.includes("postgres")) &&
-        opsiPulih.every((teks) => teks.includes("MariaDB")) &&
-        statusPulih.length > 0,
-      opsiPulih.join(" | ") + " || " + statusPulih.slice(0, 90));
+    // Dulu daftar ini TIDAK menawarkan dump PostgreSQL karena pemulihannya
+    // belum ada. Sekarang pemulihan PostgreSQL didukung, jadi entri itu harus
+    // benar-benar muncul di daftar - bukan hanya dibaca dari kode.
+    ok("Database: dump PostgreSQL ditawarkan untuk dipulihkan",
+      opsiMesin.some((teks) => teks.includes("postgres-2026-12-18.sql") && teks.includes("PostgreSQL")),
+      opsiMesin.join(" | "));
     pgFrame.remove();
   }
 

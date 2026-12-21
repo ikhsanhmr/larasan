@@ -5668,18 +5668,18 @@ function openDatabase(): void {
       }
     };
 
-    // Pemulihan hanya didukung untuk MariaDB: mesinnya diperiksa backend dan
-    // dump PostgreSQL tidak bisa dipulihkan lewat jalur ini. Menawarkannya di
-    // daftar berarti menawarkan sesuatu yang gagal sesudah diklik, jadi entri
-    // mesin lain dikeluarkan dan sebabnya dikatakan di layar.
-    const bisaDipulihkan = (entry: BackupEntry): boolean => entry.engine === "mysql";
+    // Pemulihan didukung untuk MariaDB dan PostgreSQL. Mesin yang tidak
+    // dikenal tetap dikeluarkan dari daftar, dan sebabnya dikatakan di layar:
+    // menawarkan sesuatu yang pasti gagal sesudah diklik bukan pilihan.
+    const bisaDipulihkan = (entry: BackupEntry): boolean =>
+      entry.engine === "mysql" || entry.engine === "postgres";
     const render = (entries: BackupEntry[]): void => {
       list.innerHTML = "";
       const entriBisa = entries.filter(bisaDipulihkan);
       const entriLain = entries.filter((entry) => !bisaDipulihkan(entry));
       const catatanMesinLain = entriLain.length === 0
         ? ""
-        : ` ${entriLain.length} backup from another database engine (${[...new Set(entriLain.map((entry) => engineLabel(entry.engine)))].join(", ")}) ${entriLain.length === 1 ? "is" : "are"} kept in data/backups but not offered here: Larasan can back up PostgreSQL but cannot restore it yet.`;
+        : ` ${entriLain.length} backup from an unknown database engine (${[...new Set(entriLain.map((entry) => engineLabel(entry.engine)))].join(", ")}) ${entriLain.length === 1 ? "is" : "are"} kept in data/backups but not offered here.`;
       if (entriBisa.length === 0) {
         status.textContent =
           (entries.length === 0
@@ -5720,7 +5720,7 @@ function openDatabase(): void {
           // Penjaga kedua: daftar sudah menyaring, tetapi jalur ini tidak boleh
           // pernah mengirim mesin yang tidak didukung, apa pun yang terjadi di
           // layar.
-          if (entry.engine !== "mysql") {
+          if (entry.engine !== "mysql" && entry.engine !== "postgres") {
             return;
           }
           if (!(typeof entry.byte_size === "number" && entry.byte_size > 0)) {
