@@ -204,6 +204,18 @@ pub struct State {
     /// keberhasilan lama.
     #[serde(default)]
     pub backup_gagal_terakhir: Option<String>,
+    /// Waktu backup otomatis terakhir yang berhasil, per mesin (detik epoch).
+    ///
+    /// Dulu hanya ada satu nilai untuk semua mesin, sehingga jadwal PostgreSQL
+    /// tidak punya tempat dan backup otomatis berhenti di MariaDB.
+    #[serde(default)]
+    pub backup_terakhir_per_mesin: BTreeMap<String, u64>,
+    /// Waktu percobaan terakhir per mesin, berhasil maupun gagal.
+    #[serde(default)]
+    pub backup_coba_per_mesin: BTreeMap<String, u64>,
+    /// Kegagalan terakhir per mesin.
+    #[serde(default)]
+    pub backup_gagal_per_mesin: BTreeMap<String, String>,
     /// Service yang diminta menyala; dipakai untuk memulihkan kondisi setelah
     /// aplikasi dibuka lagi. Berkas lama belum punya field ini, dan tanpa
     /// `serde(default)` seluruh state ditolak hanya karena field yang belum
@@ -250,6 +262,9 @@ impl Default for State {
             backup_terakhir_coba_detik: None,
             backup_terakhir_detik: None,
             backup_gagal_terakhir: None,
+            backup_terakhir_per_mesin: BTreeMap::new(),
+            backup_coba_per_mesin: BTreeMap::new(),
+            backup_gagal_per_mesin: BTreeMap::new(),
             desired_running: BTreeMap::new(),
             hosts_identitas: None,
             mkcert_ca: None,
@@ -548,7 +563,26 @@ impl State {
 
     /// TLD yang tidak sah tidak boleh membuat aplikasi tidak bisa dibuka.
     /// Nilainya dijatuhkan ke "test" dan alasannya dicatat untuk banner.
-    fn sanitize(&mut self) {
+    pub(crate) fn sanitize(&mut self) {
+        // Migrasi jadwal lama: nilai tunggal itu milik MariaDB. Tanpa ini,
+        // pemakai yang backup-nya berjalan tiap 6 jam akan melihat jadwalnya
+        // mundur satu putaran penuh setelah pembaruan.
+        if let Some(detik) = self.backup_terakhir_detik {
+            self.backup_terakhir_per_mesin
+                .entry("mysql".to_string())
+                .or_insert(detik);
+        }
+        if let Some(detik) = self.backup_terakhir_coba_detik {
+            self.backup_coba_per_mesin
+                .entry("mysql".to_string())
+                .or_insert(detik);
+        }
+        if let Some(pesan) = self.backup_gagal_terakhir.clone() {
+            self.backup_gagal_per_mesin
+                .entry("mysql".to_string())
+                .or_insert(pesan);
+        }
+
         if let Err(err) = crate::engine::validate_tld(&self.settings.tld) {
             self.load_notes.push(format!(
                 "the TLD {:?} in the saved state cannot be used ({err}), so Larasan runs with \"test\" until you set another one in Preferences",

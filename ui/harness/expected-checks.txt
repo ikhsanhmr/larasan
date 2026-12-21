@@ -290,6 +290,7 @@ menu: ada item Quit yang menjalankan aksi tutup jendela
 log: panel Log punya tombol Open logs folder yang membuka folder logs
 composer: catatan yang gagal ditulis tidak menunjuk berkas log
 database: galat backup tampil sebagai kalimat dari backend apa adanya
+database: jadwal otomatis menyebut MariaDB dan PostgreSQL
 penutup: seluruh pemeriksaan dijalankan sampai akhir
 Preferences: semua isian angka sama lebar
 layar galat: jalur buka menyatakan tidak ada yang berubah
