@@ -341,3 +341,5 @@ detail situs: mengganti PHP memanggil set_site_php dengan versi yang dipilih
 detail situs: kepala kartu PHP memakai versi situs sesudah ganti
 detail situs: kepala kartu PHP berubah tanpa menunggu pembangunan ulang panel
 layar galat: snapshotfail menampilkan panel galat dengan pesan dan tombol
+Database: tombol Open in SQLsan menyebut mesinnya dan tidak kembar
+panel: punya bayangan tegas sebagai peredup, bukan hanya ::backdrop
