@@ -138,6 +138,8 @@ type Snapshot = {
   // terakhir, kalau ada. Panel Database menyebut keduanya.
   backup_terakhir_detik?: number | null;
   backup_gagal_terakhir?: string | null;
+  backup_terakhir_per_mesin?: Record<string, number>;
+  backup_gagal_per_mesin?: Record<string, string>;
   www_path?: string;
   peringatan_lokasi?: string | null;
   migrasi_gagal?: string | null;
@@ -5362,17 +5364,26 @@ function openDatabase(): void {
     const backupOtomatis = document.createElement("p");
     backupOtomatis.className = "panel-note backup-otomatis";
     const jamInterval = Number(snapshot?.settings.backup_interval_hours ?? 0);
-    const terakhir = snapshot?.backup_terakhir_detik ?? null;
-    const gagal = snapshot?.backup_gagal_terakhir ?? null;
-    const kapan = terakhir === null
-      ? "never"
-      : new Date(terakhir * 1000).toLocaleString();
+    // Jadwal berlaku untuk kedua mesin. Menyebut satu jadwal tanpa menyebut
+    // mesinnya membuat pemakai PostgreSQL tidak tahu apakah databasenya ikut
+    // dijadwalkan atau tidak.
+    const petaTerakhir = snapshot?.backup_terakhir_per_mesin ?? {};
+    const petaGagal = snapshot?.backup_gagal_per_mesin ?? {};
+    const labelMesin = (mesin: string) => mesin === "postgres" ? "PostgreSQL" : "MariaDB";
+    const keadaanMesin = ["mysql", "postgres"].map((mesin) => {
+      const gagal = petaGagal[mesin];
+      const terakhir = petaTerakhir[mesin];
+      const kapan = terakhir === undefined
+        ? "never"
+        : new Date(terakhir * 1000).toLocaleString();
+      return gagal
+        ? `${labelMesin(mesin)}: the last automatic backup failed: ${gagal}`
+        : `${labelMesin(mesin)}: the last automatic backup was ${kapan}.`;
+    });
     const jadwal = jamInterval === 0
       ? "Automatic backups are off."
-      : `Automatic backups run every ${jamInterval} hour${jamInterval === 1 ? "" : "s"}.`;
-    backupOtomatis.textContent = gagal
-      ? `${jadwal} The last automatic backup failed: ${gagal}`
-      : `${jadwal} The last automatic backup was ${kapan}.`;
+      : `Automatic backups run every ${jamInterval} hour${jamInterval === 1 ? "" : "s"} for both MariaDB and PostgreSQL.`;
+    backupOtomatis.textContent = `${jadwal} ${keadaanMesin.join(" ")}`;
     body.appendChild(backupOtomatis);
 
     const backupHeading = document.createElement("h3");

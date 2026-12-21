@@ -4327,6 +4327,15 @@ const openPath = async (doc, labels) => {
     dbBackupButton.click();
     await wait(700);
   }
+  // Jadwal otomatis berlaku untuk kedua mesin, dan panelnya harus menyebut
+  // keduanya. Satu kalimat tanpa mesin membuat pemakai PostgreSQL tidak tahu
+  // apakah databasenya ikut dijadwalkan.
+  const backupOtomatis = backupDoc.querySelector("#panel-body .backup-otomatis");
+  const teksOtomatis = backupOtomatis ? backupOtomatis.textContent : "";
+  ok("database: jadwal otomatis menyebut MariaDB dan PostgreSQL",
+    teksOtomatis.includes("MariaDB:") && teksOtomatis.includes("PostgreSQL:"),
+    teksOtomatis.slice(0, 160));
+
   const backupBanner = backupDoc.getElementById("banner-text").textContent;
   ok("database: galat backup tampil sebagai kalimat dari backend apa adanya",
     backupBanner.includes("Backup of database larasan failed") &&

@@ -155,6 +155,12 @@ pub struct Snapshot {
     /// Kegagalan backup otomatis terakhir, kalau ada.
     #[serde(default)]
     pub backup_gagal_terakhir: Option<String>,
+    /// Waktu backup otomatis terakhir per mesin, untuk panel.
+    #[serde(default)]
+    pub backup_terakhir_per_mesin: std::collections::BTreeMap<String, u64>,
+    /// Kegagalan backup otomatis terakhir per mesin.
+    #[serde(default)]
+    pub backup_gagal_per_mesin: std::collections::BTreeMap<String, String>,
     /// Folder proyek pengguna (`Documents\Larasan\www` pada pemasangan biasa).
     pub www_path: PathBuf,
     /// Peringatan tetap: folder proyek masih di dalam folder pemasangan, jadi
@@ -5800,41 +5806,82 @@ impl Larasan {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|durasi| durasi.as_secs())
             .unwrap_or(0);
-        if !backup::perlu_otomatis(
-            sekarang,
-            self.state.backup_terakhir_coba_detik,
-            self.state.settings.backup_interval_hours,
-        ) {
-            return Ok(None);
-        }
-        if self.sibuk.is_some() {
-            // Restore atau backup lain sedang berjalan: lewati putaran ini,
-            // jangan antre di belakangnya.
-            return Ok(None);
-        }
-        let database = self
-            .database_akses()
-            .into_iter()
-            .find(|akses| akses.engine == backup::ENGINE)
-            .map(|akses| akses.database)
-            .unwrap_or_else(|| "larasan".to_string());
-        let hasil = self.backup_now(backup::ENGINE, &database);
-        // Waktu percobaan dicatat untuk berhasil maupun gagal: percobaan yang
-        // gagal tidak boleh diulang setiap putaran, dan jadwal berikutnya
-        // dihitung dari percobaan terakhir - satu kali, lalu maju.
-        self.state.backup_terakhir_coba_detik = Some(sekarang);
-        match hasil {
-            Ok(path) => {
-                self.state.backup_terakhir_detik = Some(sekarang);
-                self.state.backup_gagal_terakhir = None;
-                self.save()?;
-                Ok(Some(path))
+        // Jadwal berlaku untuk SETIAP mesin yang Larasan urus, bukan hanya
+        // MariaDB: dulu PostgreSQL tidak pernah ikut dan tidak ada yang
+        // memberitahu pemakainya.
+        let mut mesin: Vec<(String, String)> = Vec::new();
+        for akses in self.database_akses() {
+            if akses.engine != backup::ENGINE && akses.engine != backup::ENGINE_POSTGRES {
+                continue;
             }
-            Err(err) => {
-                self.state.backup_gagal_terakhir = Some(err.to_string());
-                self.save()?;
-                Err(err)
+            if self.active_dir(crate::postgres::ID).is_none()
+                && akses.engine == backup::ENGINE_POSTGRES
+            {
+                continue;
             }
+            mesin.push((akses.engine, akses.database));
+        }
+        if mesin.is_empty() {
+            mesin.push((
+                backup::ENGINE.to_string(),
+                self.database_akses()
+                    .into_iter()
+                    .find(|akses| akses.engine == backup::ENGINE)
+                    .map(|akses| akses.database)
+                    .unwrap_or_else(|| "larasan".to_string()),
+            ));
+        }
+
+        let mut terakhir_sukses: Option<PathBuf> = None;
+        let mut galat_pertama: Option<Error> = None;
+        for (engine, database) in mesin {
+            let coba_terakhir = self.state.backup_coba_per_mesin.get(&engine).copied();
+            if !backup::perlu_otomatis(
+                sekarang,
+                coba_terakhir,
+                self.state.settings.backup_interval_hours,
+            ) {
+                continue;
+            }
+            if self.sibuk.is_some() {
+                // Restore atau backup lain sedang berjalan: lewati putaran ini,
+                // jangan antre di belakangnya.
+                continue;
+            }
+            let hasil = self.backup_now(&engine, &database);
+            // Waktu percobaan dicatat untuk berhasil maupun gagal: percobaan
+            // yang gagal tidak boleh diulang setiap putaran, dan jadwal
+            // berikutnya dihitung dari percobaan terakhir - satu kali, lalu
+            // maju. Dicatat PER MESIN, jadi kegagalan PostgreSQL tidak
+            // menunda jadwal MariaDB.
+            self.state
+                .backup_coba_per_mesin
+                .insert(engine.clone(), sekarang);
+            match hasil {
+                Ok(path) => {
+                    self.state
+                        .backup_terakhir_per_mesin
+                        .insert(engine.clone(), sekarang);
+                    self.state.backup_gagal_per_mesin.remove(&engine);
+                    terakhir_sukses = Some(path);
+                }
+                Err(err) => {
+                    // Satu mesin gagal tidak menghentikan mesin lain: putaran
+                    // tetap lanjut, dan galatnya disimpan per mesin.
+                    self.state
+                        .backup_gagal_per_mesin
+                        .insert(engine.clone(), err.to_string());
+                    if galat_pertama.is_none() {
+                        galat_pertama = Some(err);
+                    }
+                }
+            }
+        }
+        self.save()?;
+        match (terakhir_sukses, galat_pertama) {
+            (Some(path), _) => Ok(Some(path)),
+            (None, Some(err)) => Err(err),
+            (None, None) => Ok(None),
         }
     }
 
@@ -6547,8 +6594,20 @@ impl Larasan {
             hosts_path: self.hosts_path.clone(),
             notes,
             databases: self.database_akses(),
-            backup_terakhir_detik: self.state.backup_terakhir_detik,
-            backup_gagal_terakhir: self.state.backup_gagal_terakhir.clone(),
+            backup_terakhir_detik: self
+                .state
+                .backup_terakhir_per_mesin
+                .get(backup::ENGINE)
+                .copied()
+                .or(self.state.backup_terakhir_detik),
+            backup_gagal_terakhir: self
+                .state
+                .backup_gagal_per_mesin
+                .get(backup::ENGINE)
+                .cloned()
+                .or_else(|| self.state.backup_gagal_terakhir.clone()),
+            backup_terakhir_per_mesin: self.state.backup_terakhir_per_mesin.clone(),
+            backup_gagal_per_mesin: self.state.backup_gagal_per_mesin.clone(),
             www_path: self.layout.www(),
             peringatan_lokasi: self.peringatan_lokasi(),
             migrasi_gagal: self.migrasi_gagal.clone(),
@@ -9136,6 +9195,170 @@ mod tests {
         assert!(
             engine.layout().logs().join("toko-access.log.1").exists(),
             "salinan .1 harus ada"
+        );
+    }
+
+    /// Migrasi: state lama menyimpan satu jadwal. Nilai itu milik MariaDB,
+    /// jadi jadwalnya tidak boleh mundur setelah pembaruan.
+    #[test]
+    fn migrasi_jadwal_lama_menjadi_milik_mariadb() {
+        let dir = crate::testutil::tempdir_aman();
+        let mut state = crate::state::State {
+            backup_terakhir_detik: Some(1_700_000_000),
+            backup_terakhir_coba_detik: Some(1_700_000_500),
+            backup_gagal_terakhir: Some("psql tidak ada".to_string()),
+            ..Default::default()
+        };
+        state.settings.backup_interval_hours = 6;
+
+        state.sanitize();
+
+        assert_eq!(
+            state.backup_terakhir_per_mesin.get("mysql").copied(),
+            Some(1_700_000_000),
+            "jadwal lama harus jadi milik MariaDB"
+        );
+        assert_eq!(
+            state.backup_coba_per_mesin.get("mysql").copied(),
+            Some(1_700_000_500)
+        );
+        assert_eq!(
+            state
+                .backup_gagal_per_mesin
+                .get("mysql")
+                .map(String::as_str),
+            Some("psql tidak ada")
+        );
+        assert!(
+            !state.backup_terakhir_per_mesin.contains_key("postgres"),
+            "PostgreSQL belum pernah jalan, jadi belum punya waktu"
+        );
+        // Bukti jadwalnya tidak mundur: percobaan 1 jam lalu dengan interval 6
+        // jam berarti belum waktunya, bukan langsung jalan lagi.
+        assert!(
+            !crate::backup::perlu_otomatis(
+                1_700_000_500 + 60 * 60,
+                state.backup_coba_per_mesin.get("mysql").copied(),
+                state.settings.backup_interval_hours,
+            ),
+            "migrasi tidak boleh membuat jadwal MariaDB mundur"
+        );
+        let _ = dir;
+    }
+
+    /// Backup otomatis mencakup PostgreSQL, bukan hanya MariaDB.
+    #[cfg(unix)]
+    #[test]
+    fn backup_otomatis_mencakup_postgres() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine.state_mut().settings.backup_interval_hours = 6;
+        // MariaDB: mysqldump tiruan.
+        let maria = engine.layout().component_version_dir("mariadb", "10.11.9");
+        std::fs::create_dir_all(maria.join("bin")).expect("bin");
+        let mysqldump = maria
+            .join("bin")
+            .join(crate::platform::exe_name("mysqldump"));
+        std::fs::write(
+            &mysqldump,
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --result-file=*) printf '%s' \"$a\" | cut -d= -f2- > /tmp/.larasan-tujuan-maria ;; esac; done\nprintf '%s\\n' 'CREATE TABLE x();' > \"$(cat /tmp/.larasan-tujuan-maria)\"\n",
+        )
+        .expect("mysqldump");
+        std::fs::set_permissions(&mysqldump, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        // PostgreSQL: pg_dump tiruan yang menulis penanda selesai.
+        let pg = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(pg.join("bin")).expect("bin");
+        let pgdump = pg.join("bin").join(crate::platform::exe_name("pg_dump"));
+        std::fs::write(
+            &pgdump,
+            "#!/bin/sh\ntujuan=\"\"\nfor a in \"$@\"; do case \"$a\" in --file=*) tujuan=$(printf '%s' \"$a\" | cut -d= -f2-) ;; esac; done\nprintf '%s\\n' '-- PostgreSQL database dump complete' > \"$tujuan\"\n",
+        )
+        .expect("pg_dump");
+        std::fs::set_permissions(&pgdump, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["10.11.9".to_string()];
+            component.active = Some("10.11.9".to_string());
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        engine.rebuild_specs();
+
+        let hasil = engine.backup_otomatis().expect("putaran harus jalan");
+        assert!(hasil.is_some(), "harus ada backup yang dibuat");
+        let terakhir = engine.state.backup_terakhir_per_mesin.clone();
+        assert!(
+            terakhir.contains_key("mysql"),
+            "MariaDB harus ikut dijadwalkan: {terakhir:?}"
+        );
+        assert!(
+            terakhir.contains_key("postgres"),
+            "PostgreSQL harus ikut dijadwalkan: {terakhir:?}"
+        );
+    }
+
+    /// Satu mesin gagal tidak menghalangi mesin lain.
+    #[cfg(unix)]
+    #[test]
+    fn satu_mesin_gagal_tidak_menghalangi_yang_lain() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::tempdir_aman();
+        let mut engine = engine_di(dir.path());
+        engine.state_mut().settings.backup_interval_hours = 6;
+        // MariaDB terpasang tetapi mysqldump tidak ada: mesin ini gagal, dan
+        // ia yang PERTAMA di jalur database_akses.
+        let maria = engine.layout().component_version_dir("mariadb", "10.11.9");
+        std::fs::create_dir_all(maria.join("bin")).expect("bin");
+        // PostgreSQL: pg_dump tiruan yang menulis penanda selesai.
+        let pg = engine.layout().component_version_dir("postgres", "17.7");
+        std::fs::create_dir_all(pg.join("bin")).expect("bin");
+        let pgdump = pg.join("bin").join(crate::platform::exe_name("pg_dump"));
+        std::fs::write(
+            &pgdump,
+            "#!/bin/sh\ntujuan=\"\"\nfor a in \"$@\"; do case \"$a\" in --file=*) tujuan=$(printf '%s' \"$a\" | cut -d= -f2-) ;; esac; done\nprintf '%s\\n' '-- PostgreSQL database dump complete' > \"$tujuan\"\n",
+        )
+        .expect("pg_dump");
+        std::fs::set_permissions(&pgdump, std::fs::Permissions::from_mode(0o755)).expect("izin");
+        {
+            let component = engine
+                .state_mut()
+                .components
+                .entry("mariadb".to_string())
+                .or_default();
+            component.versions = vec!["10.11.9".to_string()];
+            component.active = Some("10.11.9".to_string());
+            let component = engine
+                .state_mut()
+                .components
+                .entry("postgres".to_string())
+                .or_default();
+            component.versions = vec!["17.7".to_string()];
+            component.active = Some("17.7".to_string());
+        }
+        engine.rebuild_specs();
+
+        let _ = engine.backup_otomatis();
+        assert!(
+            engine.state.backup_gagal_per_mesin.contains_key("mysql"),
+            "kegagalan MariaDB harus dicatat per mesin: {:?}",
+            engine.state.backup_gagal_per_mesin
+        );
+        assert!(
+            engine
+                .state
+                .backup_terakhir_per_mesin
+                .contains_key("postgres"),
+            "PostgreSQL harus tetap berjalan walau MariaDB gagal lebih dulu"
         );
     }
 
