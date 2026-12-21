@@ -221,7 +221,9 @@
       {
         id: "php",
         display: "PHP",
-        installed: ["8.3.14"],
+        // Dua versi terpasang: pengalih versi PHP per situs hanya bisa diuji
+        // kalau ada versi lain untuk dipilih.
+        installed: ["8.3.14", "8.2.27"],
         active: "8.3.14",
         // Checksum yang ditanam di aplikasi untuk PHP 8.3.14: UI harus mengisi
         // kolom checksum dari nilai ini supaya Repair cukup satu klik.
@@ -272,7 +274,9 @@
     if (SYNC === "legacy") return { sites: [], files_written: 3, hosts_changed: false };
     return { sites: [], files_written: 3, hosts_changed: true, skipped_folders: [], reloaded: "apache", reload_skipped: null };
   };
-  const FAIL = PARAMS.get("fail") === "1";
+  // snapshotfail=1 adalah nama yang diminta untuk memicu layar galat snapshot;
+  // fail=1 sudah ada sebelumnya dan tetap berlaku.
+  const FAIL = PARAMS.get("fail") === "1" || PARAMS.get("snapshotfail") === "1";
   const FAILDATA = PARAMS.get("faildata") === "1";
   const FAILONCE = PARAMS.get("failonce") === "1";
   const SAVEAPPLY = PARAMS.get("nosaveapply") !== "1"; // snapshot memakai pengaturan yang terakhir disimpan
@@ -720,6 +724,10 @@
           safety_backup: "C:\\laragon\\data\\backups\\mysql-blog-1700000400.sql",
           safety_bytes: 3072,
         };
+      }
+      if (cmd === "set_site_php") {
+        // Laporan sinkronisasi: vhost situs ini ditulis ulang dengan versi baru.
+        return { sites: [{ name: args.name, url: `http://${args.name}.test`, php_version: args.version, paused: false, problem: null }], skipped: [], removed: [] };
       }
       if (cmd === "list_backups") {
         if (NOLIST) throw "command list_backups not found";

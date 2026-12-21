@@ -61,6 +61,8 @@ type SiteView = {
   paused: boolean;
   tls: boolean;
   php: boolean;
+  /** Versi PHP situs ini; null berarti mengikuti versi aktif. */
+  php_version?: string | null;
   php_masalah?: string | null;
   /** Satu kalimat kalau sertifikat situs ini sudah kedaluwarsa. */
   tls_masalah?: string | null;
@@ -2305,6 +2307,59 @@ function openSettings(): void {
     sisaRow.append(sisaButton, sisaStatus);
     careSection.append(sisaHeading, sisaNote, sisaRow);
 
+    // --- Jump to: satu kontrol berisi sebelas bagian, pola dan gayanya ikut
+    // jendela Log (select di baris panel-actions di kepala panel). Memilih satu
+    // bagian menggulir daerah gulir Preferences ke judulnya dan memindahkan
+    // fokus ke kontrol pertama di bagian itu, supaya pengguna papan tunas tidak
+    // tersesat. Tata letak panel tidak berubah: hanya satu baris di kepala.
+    const lompat = document.createElement("div");
+    lompat.className = "panel-actions full settings-jump";
+    const labelLompat = document.createElement("label");
+    labelLompat.textContent = "Jump to";
+    const pilihLompat = document.createElement("select");
+    pilihLompat.className = "settings-jump-select";
+    pilihLompat.setAttribute("aria-label", "Jump to a Preferences section");
+    const JUDUL_BAGIAN = [
+      "Hosts file",
+      "Web server",
+      "PHP",
+      "Database",
+      "Ports",
+      "Startup",
+      "Backups",
+      "Updates",
+      "Appearance",
+      "Maintenance",
+      "PostgreSQL leftovers",
+    ];
+    for (const judul of JUDUL_BAGIAN) {
+      const opsi = document.createElement("option");
+      opsi.value = judul;
+      opsi.textContent = judul;
+      pilihLompat.appendChild(opsi);
+    }
+    const cariJudul = (nama: string): HTMLElement | null => {
+      const semua = [...body.querySelectorAll<HTMLElement>("h3")];
+      return (
+        semua.find((node) => node.textContent?.trim() === nama) ??
+        (nama === "Hosts file"
+          ? semua.find((node) => (node.textContent ?? "").startsWith("The hosts file")) ?? null
+          : null)
+      );
+    };
+    pilihLompat.addEventListener("change", () => {
+      const target = cariJudul(pilihLompat.value);
+      if (!target) {
+        return;
+      }
+      body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      const bagian = target.closest("section") ?? target.parentElement;
+      const kontrol = bagian?.querySelector<HTMLElement>("input, select, textarea, button");
+      kontrol?.focus();
+    });
+    lompat.append(labelLompat, pilihLompat);
+    body.insertBefore(lompat, body.firstChild);
+
     const actions = document.createElement("div");
     actions.className = "panel-actions full settings-footer";
     body.appendChild(actions);
@@ -3563,10 +3618,54 @@ function openSiteDetail(name: string): void {
     }
     composerBox.appendChild(composerStatus);
 
-    // Kalimat ini harus tetap benar sebelum dan sesudah versi PHP per situs
-    // ada: tidak mengklaim apa pun tentang ketersediaan versi. Kalau nanti
-    // pemilih versi benar-benar aktif, cukup tambahkan kontrolnya di sini.
+    // Pengalih versi PHP per situs. Daftar versinya dari backend (komponen PHP
+    // yang terpasang), bukan dikarang di UI. Perintahnya `set_site_php` yang
+    // sudah ada: ia menulis ulang vhost situs ini, lalu mengembalikan laporan
+    // sinkronisasi. Sesudah berhasil, kartu langsung menyebut versi barunya.
+    const phpPickerBox = document.createElement("div");
+    phpPickerBox.className = "site-php-picker";
+    const phpPickerLabel = document.createElement("label");
+    phpPickerLabel.textContent = "PHP version";
+    const phpPicker = document.createElement("select");
+    phpPicker.setAttribute("aria-label", `PHP version for ${site.name}`);
+    const phpTerpasang = snapshot?.components.find((component) => component.id === "php")?.installed ?? [];
+    for (const versi of phpTerpasang) {
+      const opsi = document.createElement("option");
+      opsi.value = versi;
+      opsi.textContent = `PHP ${versi}`;
+      phpPicker.appendChild(opsi);
+    }
+    const phpSekarang = site.php_version ?? shortPhpVersion();
+    if (phpTerpasang.includes(phpSekarang)) {
+      phpPicker.value = phpSekarang;
+    }
+    const phpPickerStatus = document.createElement("p");
+    phpPickerStatus.className = "site-card-hint php-picker-status";
+    phpPickerStatus.textContent = `This site runs PHP ${phpSekarang}.`;
+    phpPicker.disabled = phpTerpasang.length === 0;
+    phpPicker.addEventListener("change", () => {
+      const versiBaru = phpPicker.value;
+      phpPicker.disabled = true;
+      phpPickerStatus.textContent = `Switching ${site.name} to PHP ${versiBaru}...`;
+      void (async () => {
+        try {
+          await call("set_site_php", { name: site.name, version: versiBaru });
+          phpPickerStatus.textContent = `This site now runs PHP ${versiBaru}. The vhost for ${site.name} was rewritten to use it.`;
+          banner(`${site.name} now runs PHP ${versiBaru}.`, "success");
+        } catch {
+          // call() sudah menampilkan alasan penolakan di banner; pilihan
+          // dikembalikan ke versi yang masih berlaku supaya layar tidak
+          // menjanjikan versi yang tidak terpasang.
+          phpPicker.value = phpSekarang;
+          phpPickerStatus.textContent = `This site still runs PHP ${phpSekarang}.`;
+        } finally {
+          phpPicker.disabled = phpTerpasang.length === 0;
+        }
+      })();
+    });
+    phpPickerBox.append(phpPickerLabel, phpPicker, phpPickerStatus);
     card("PHP", shortPhpVersion(), "PHP version for this site.", composerBox);
+    composerBox.insertBefore(phpPickerBox, composerBox.firstChild);
 
     // Tautan publik per situs. Satu tunnel ngrok hanya menunjuk satu situs,
     // jadi kartu ini menjawab dua hal sekaligus: situs ini yang bisa diakses
