@@ -175,7 +175,36 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan" || shoot === "jump" || shoot === "jump-bawah") {
+    if (shoot === "jump-bawah") {
+      // Sesudah memilih bagian paling bawah: judulnya harus benar-benar
+      // berada di daerah pandang, bukan hanya tergulir sebagian.
+      await openPath(document, ["Tools", "Preferences..."]);
+      await wait(700);
+      const pilih = document.querySelector("#panel-body select.settings-jump-select");
+      if (pilih) {
+        pilih.value = "PostgreSQL leftovers";
+        pilih.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      await wait(500);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
+    if (shoot === "jump") {
+      // Daftar "Jump to" dibuka lebar (size=11) supaya kesebelas bagiannya
+      // terlihat di tangkapan layar. Ini keadaan bantuan render: dropdown asli
+      // digambar sistem, bukan halaman.
+      await openPath(document, ["Tools", "Preferences..."]);
+      await wait(700);
+      const pilih = document.querySelector("#panel-body select.settings-jump-select");
+      if (pilih) {
+        pilih.size = 11;
+        pilih.focus();
+      }
+      await wait(400);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
     if (shoot === "galat") {
       // Layar gagal buka apa adanya: tidak ada yang perlu diklik, halamannya
       // sudah menampilkan kartu galat sejak snapshot pertama.
@@ -340,7 +369,20 @@ const openPath = async (doc, labels) => {
     !!choosePorts && (choosePorts.title || "").includes("Stop Apache, PHP first"),
     choosePorts ? choosePorts.title : "");
 
-  const theme = [...document.querySelectorAll("#panel-body select")][1];
+  // Cari lewat labelnya, bukan urutan: kepala panel sekarang punya select
+  // "Jump to" di urutan pertama.
+  // Butir 7: satu kontrol "Jump to" berisi sebelas bagian, dan memilih satu
+  // bagian menggulir daerah gulir Preferences ke judulnya.
+  const pilihLompat = document.querySelector("#panel-body select.settings-jump-select");
+  const isiLompat = pilihLompat ? [...pilihLompat.options].map((o) => o.textContent) : [];
+  ok("Preferences: Jump to berisi sebelas bagian",
+    isiLompat.length === 11 &&
+      isiLompat[0] === "Hosts file" && isiLompat[10] === "PostgreSQL leftovers",
+    isiLompat.join(" | "));
+
+  const theme = [...document.querySelectorAll("#panel-body label")]
+    .find((node) => node.textContent.startsWith("Theme"))
+    ?.querySelector("select") ?? null;
   theme.value = "dark";
   theme.dispatchEvent(new Event("change", { bubbles: true }));
   await wait(400);
@@ -2678,9 +2720,25 @@ const openPath = async (doc, labels) => {
   ok("detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs",
     phpHint === "PHP version for this site.",
     phpHint);
-  ok("detail situs: PHP ditampilkan sebagai teks, bukan pemilih",
-    !document.querySelector("#panel-body .site-cards select"),
-    String(!!document.querySelector("#panel-body .site-cards select")));
+  // Dulu kartu PHP hanya teks baca-saja. Sekarang pengalih versi per situs
+  // ada, dan daftar versinya harus berasal dari backend (komponen PHP yang
+  // terpasang), bukan dikarang di UI.
+  const phpPicker = document.querySelector("#panel-body .site-cards .site-php-picker select");
+  const phpPickerOptions = phpPicker ? [...phpPicker.options].map((o) => o.value) : [];
+  ok("detail situs: PHP punya pengalih versi dengan daftar dari backend",
+    !!phpPicker && phpPickerOptions.length > 0 &&
+      phpPickerOptions.every((versi) => /^\d+\.\d+/.test(versi)),
+    phpPickerOptions.join(","));
+  if (phpPicker && phpPickerOptions.length > 1) {
+    const versiLain = phpPickerOptions.find((versi) => versi !== phpPicker.value) ?? phpPickerOptions[0];
+    phpPicker.value = versiLain;
+    phpPicker.dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(500);
+    const panggilanPhp = window.__CALLS__.filter((c) => c.cmd === "set_site_php").pop();
+    ok("detail situs: mengganti PHP memanggil set_site_php dengan versi yang dipilih",
+      !!panggilanPhp && panggilanPhp.args.version === versiLain && !!panggilanPhp.args.name,
+      JSON.stringify(panggilanPhp && panggilanPhp.args));
+  }
   const detailOpenBefore = window.__CALLS__.filter((call) => call.cmd === "open_url").length;
   const openBrowserBtn = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
     .find((b) => b.textContent === "Open in browser");
@@ -3230,6 +3288,19 @@ const openPath = async (doc, labels) => {
       kgDoc.documentElement.scrollWidth + ", alasan " +
       (kgAlasan && !kgAlasan.hidden ? Math.round(kgAlasan.getBoundingClientRect().right) : "tidak ada"));
   kecilGalat.remove();
+
+  // Layar galat yang dipicu langsung dari snapshot: pesan dan tombol aksinya
+  // harus ada, bukan dasbor kosong.
+  const snapFailFrame = await frame("snapshotfail=1");
+  await wait(900);
+  const sfDoc = snapFailFrame.contentWindow.document;
+  const sfPanel = sfDoc.getElementById("dashboard-error");
+  const sfTombol = [...(sfPanel?.querySelectorAll(".dash-error-actions button") ?? [])].map((n) => n.textContent);
+  ok("layar galat: snapshotfail menampilkan panel galat dengan pesan dan tombol",
+    !!sfPanel && !sfPanel.classList.contains("hidden") &&
+      (sfPanel.textContent ?? "").trim().length > 20 && sfTombol.length >= 2,
+    (sfPanel ? sfPanel.textContent.slice(0, 80) : "tidak ada panel") + " | " + sfTombol.join(","));
+  snapFailFrame.remove();
 
   // SQLsan dari panel Database saat MariaDB menyala.
   const sqlFrame = await frame("mysql=1");
@@ -4522,7 +4593,7 @@ server.listen(port, "127.0.0.1", () => {
     "--no-sandbox",
     "--disable-gpu",
     "--hide-scrollbars",
-    "--window-size=1024,700",
+    `--window-size=${process.env.SHOOT_SIZE || "1024,700"}`,
     // Anggaran waktu maya harus cukup untuk seluruh pemeriksaan. Nilai lama
     // 90000 habis sebelum bagian terakhir, dan bagian yang belum sempat jalan
     // hilang tanpa galat: hasilnya tampak lulus padahal beberapa pemeriksaan

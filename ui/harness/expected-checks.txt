@@ -178,7 +178,6 @@ tombol maximize berubah menjadi Restore saat maximize dan kembali saat normal
 bilah judul menggeser jendela dan tombolnya tidak ikut menyeret
 permukaan kerangka memakai token yang sama dengan dua aplikasi lain
 detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs
-detail situs: PHP ditampilkan sebagai teks, bukan pemilih
 detail situs: Open in browser membuka alamat situs
 detail situs: SQLsan mati dengan alasan saat MariaDB berhenti
 Berkas: daftar satu tingkat dari list_site_files, urut seperti dikirim backend
@@ -336,3 +335,7 @@ Database: hasil backup PostgreSQL disebut dengan namanya
 Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil
 Database: penjelasan pg_dump tetap ada sesudah backup berhasil
 Database: dump PostgreSQL ditawarkan untuk dipulihkan
+Preferences: Jump to berisi sebelas bagian
+detail situs: PHP punya pengalih versi dengan daftar dari backend
+detail situs: mengganti PHP memanggil set_site_php dengan versi yang dipilih
+layar galat: snapshotfail menampilkan panel galat dengan pesan dan tombol
