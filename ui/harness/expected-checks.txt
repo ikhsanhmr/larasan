@@ -338,4 +338,5 @@ Database: dump PostgreSQL ditawarkan untuk dipulihkan
 Preferences: Jump to berisi sebelas bagian
 detail situs: PHP punya pengalih versi dengan daftar dari backend
 detail situs: mengganti PHP memanggil set_site_php dengan versi yang dipilih
+detail situs: kepala kartu PHP memakai versi situs sesudah ganti
 layar galat: snapshotfail menampilkan panel galat dengan pesan dan tombol

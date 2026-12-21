@@ -2548,8 +2548,8 @@ let lastSyncAt: Date | null = null;
 
 // Versi PHP yang dipakai semua situs, dipendekkan ke major.minor seperti di
 // daftar situs.
-function shortPhpVersion(): string {
-  const active = snapshot?.components.find((item) => item.id === "php")?.active ?? "";
+function shortPhpVersion(versi?: string): string {
+  const active = versi ?? snapshot?.components.find((item) => item.id === "php")?.active ?? "";
   const match = /^(\d+\.\d+)/.exec(active);
   return match ? match[1] : active || "-";
 }
@@ -3357,7 +3357,7 @@ function openSiteDetail(name: string): void {
     const cards = document.createElement("div");
     cards.className = "site-cards";
 
-    const card = (heading: string, value: string, hint: string, extra?: HTMLElement): void => {
+    const card = (heading: string, value: string, hint: string, extra?: HTMLElement): HTMLDivElement => {
       const box = document.createElement("div");
       box.className = "site-card";
       const label = document.createElement("p");
@@ -3374,6 +3374,7 @@ function openSiteDetail(name: string): void {
         box.appendChild(extra);
       }
       cards.appendChild(box);
+      return box;
     };
 
     card("Folder", folderLabel(site), site.root);
@@ -3650,6 +3651,9 @@ function openSiteDetail(name: string): void {
       void (async () => {
         try {
           await call("set_site_php", { name: site.name, version: versiBaru });
+          if (phpCardValue) {
+            phpCardValue.textContent = shortPhpVersion(versiBaru);
+          }
           phpPickerStatus.textContent = `This site now runs PHP ${versiBaru}. The vhost for ${site.name} was rewritten to use it.`;
           banner(`${site.name} now runs PHP ${versiBaru}.`, "success");
         } catch {
@@ -3657,6 +3661,9 @@ function openSiteDetail(name: string): void {
           // dikembalikan ke versi yang masih berlaku supaya layar tidak
           // menjanjikan versi yang tidak terpasang.
           phpPicker.value = phpSekarang;
+          if (phpCardValue) {
+            phpCardValue.textContent = shortPhpVersion(phpSekarang);
+          }
           phpPickerStatus.textContent = `This site still runs PHP ${phpSekarang}.`;
         } finally {
           phpPicker.disabled = phpTerpasang.length === 0;
@@ -3664,7 +3671,16 @@ function openSiteDetail(name: string): void {
       })();
     });
     phpPickerBox.append(phpPickerLabel, phpPicker, phpPickerStatus);
-    card("PHP", shortPhpVersion(), "PHP version for this site.", composerBox);
+    // Kepala kartu memakai versi yang berlaku untuk SITUS INI, bukan versi
+    // global: dulu angka besar tetap "8.3" sesudah situs diganti ke 8.2, jadi
+    // satu kartu menyebut dua versi berbeda.
+    const phpCard = card(
+      "PHP",
+      shortPhpVersion(phpSekarang),
+      "PHP version for this site.",
+      composerBox,
+    );
+    const phpCardValue = phpCard.querySelector(".site-card-value");
     composerBox.insertBefore(phpPickerBox, composerBox.firstChild);
 
     // Tautan publik per situs. Satu tunnel ngrok hanya menunjuk satu situs,

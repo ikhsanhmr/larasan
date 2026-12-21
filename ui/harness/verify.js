@@ -175,7 +175,25 @@ const openPath = async (doc, labels) => {
   // gambarnya sendiri sesudah anggaran waktu maya habis, jadi halaman harus
   // dibiarkan di keadaan yang ingin dilihat - bukan ditutup lagi.
   const shoot = new URLSearchParams(location.search).get("shoot");
-  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan" || shoot === "jump" || shoot === "jump-bawah") {
+  if (shoot === "proses" || shoot === "kartu" || shoot === "tunnel" || shoot === "preferensi" || shoot === "database" || shoot === "layanan" || shoot === "galat" || shoot === "catatan" || shoot === "jump" || shoot === "jump-bawah" || shoot === "php-ganti") {
+    if (shoot === "php-ganti") {
+      // Sesudah mengganti versi PHP situs: kepala kartu dan select harus sama.
+      const namaSitus = [...document.querySelectorAll("#site-list .site-name")]
+        .find((node) => node.textContent.includes("laravel-app"));
+      namaSitus?.click();
+      await wait(900);
+      const pilihPhp = document.querySelector("#panel-body .site-php-picker select");
+      if (pilihPhp && pilihPhp.options.length > 1) {
+        const lain = [...pilihPhp.options].map((o) => o.value).find((v) => v !== pilihPhp.value);
+        pilihPhp.value = lain;
+        pilihPhp.dispatchEvent(new Event("change", { bubbles: true }));
+        await wait(700);
+      }
+      document.querySelector("#panel-body .site-php-picker")?.scrollIntoView({ block: "center" });
+      await wait(400);
+      document.getElementById("out").setAttribute("data-done", "1");
+      return;
+    }
     if (shoot === "jump-bawah") {
       // Sesudah memilih bagian paling bawah: judulnya harus benar-benar
       // berada di daerah pandang, bukan hanya tergulir sebagian.
@@ -2730,7 +2748,12 @@ const openPath = async (doc, labels) => {
       phpPickerOptions.every((versi) => /^\d+\.\d+/.test(versi)),
     phpPickerOptions.join(","));
   if (phpPicker && phpPickerOptions.length > 1) {
-    const versiLain = phpPickerOptions.find((versi) => versi !== phpPicker.value) ?? phpPickerOptions[0];
+    // Pilih versi yang BERBEDA dari yang tertulis di kepala kartu sekarang.
+    // Tanpa ini, mengganti ke versi yang kebetulan sama pendeknya dengan versi
+    // global membuat pemeriksaan lolos walau kepalanya memakai versi global.
+    const kepalaAwal = phpPicker.closest(".site-card")?.querySelector(".site-card-value")?.textContent ?? "";
+    const pendek = (versi) => versi.split(".").slice(0, 2).join(".");
+    const versiLain = phpPickerOptions.find((versi) => pendek(versi) !== kepalaAwal) ?? phpPickerOptions[0];
     phpPicker.value = versiLain;
     phpPicker.dispatchEvent(new Event("change", { bubbles: true }));
     await wait(500);
@@ -2738,6 +2761,23 @@ const openPath = async (doc, labels) => {
     ok("detail situs: mengganti PHP memanggil set_site_php dengan versi yang dipilih",
       !!panggilanPhp && panggilanPhp.args.version === versiLain && !!panggilanPhp.args.name,
       JSON.stringify(panggilanPhp && panggilanPhp.args));
+    // Kepala kartu dan select harus menyebut versi yang sama. Dulu kepala kartu
+    // memakai versi global, jadi satu kartu bisa menyebut 8.3 di atas dan
+    // 8.2.27 di bawah.
+    const kartuPhp = phpPicker.closest(".site-card");
+    const kepalaKartu = kartuPhp?.querySelector(".site-card-value")?.textContent ?? "";
+    const statusKartu = kartuPhp?.querySelector(".php-picker-status")?.textContent ?? "";
+    const versiPendekBaru = versiLain.split(".").slice(0, 2).join(".");
+    const versiLama = phpPickerOptions.find((versi) => versi !== versiLain) ?? "";
+    const versiPendekLama = versiLama.split(".").slice(0, 2).join(".");
+    // Kepala kartu dan keterangannya tidak boleh lagi menyebut versi lama.
+    // Daftar pilihan di select memang memuat semua versi terpasang, jadi
+    // select-nya tidak ikut diperiksa.
+    ok("detail situs: kepala kartu PHP memakai versi situs sesudah ganti",
+      kepalaKartu === versiPendekBaru &&
+        statusKartu.includes(versiLain) &&
+        !statusKartu.includes(versiPendekLama),
+      kepalaKartu + " / select " + phpPicker.value + " / status " + statusKartu);
   }
   const detailOpenBefore = window.__CALLS__.filter((call) => call.cmd === "open_url").length;
   const openBrowserBtn = [...document.querySelectorAll("#panel-body .site-detail-actions .panel-btn")]
