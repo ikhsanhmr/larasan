@@ -1,0 +1,117 @@
+name: Uji nyala Windows (Apache + MySQL)
+
+# Bukti yang tidak bisa diberikan di Linux: Apache dan MySQL/MariaDB bawaan
+# benar-benar dinyalakan di Windows, port 80 dan 3306 benar-benar listen, dan
+# prosesnya masih hidup beberapa detik kemudian. Ini meniru bug yang dilaporkan
+# pemilik 22 Des (Apache berhenti sebelum port 80 siap, MySQL diam saja saat
+# Start diklik).
+#
+# Aturan: kalau runner menolak menjalankan salah satu langkah, job ini MERAH.
+# Uji tidak boleh dilunakkan atau dilewati supaya terbaca hijau.
+
+on:
+  push:
+    branches: [main, "fix/**", "perbaikan/**", "review/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nyala:
+    name: Apache dan MySQL benar-benar menyala
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Port 80 dan 3306 harus bebas sebelum uji: IIS atau sisa proses lain di
+      # runner akan membuat uji gagal karena alasan yang salah.
+      - name: Bebaskan port 80 dan 3306
+        shell: pwsh
+        run: |
+          Get-Service W3SVC -ErrorAction SilentlyContinue | Stop-Service -Force -ErrorAction SilentlyContinue
+          foreach ($port in 80, 3306) {
+            $pemilik = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+            if ($pemilik) {
+              $pemilik | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+            }
+          }
+          Start-Sleep -Seconds 2
+          foreach ($port in 80, 3306) {
+            if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+              throw "port $port masih dipakai sebelum uji dimulai"
+            }
+          }
+
+      - name: Bangun
+        run: cargo build --workspace --all-targets
+
+      # Tes ini mengunduh Apache Lounge dan MariaDB dari manifes resmi vendor,
+      # memasangnya di folder sementara, menyalakan keduanya lewat engine, lalu
+      # memeriksa soket - bukan sekadar nilai balik start_service.
+      - name: Nyalakan Apache dan MySQL, periksa port 80 dan 3306
+        shell: pwsh
+        run: |
+          cargo test -p larasan-core --test windows_nyala -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\uji-nyala.log"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Apache/MySQL tidak menyala bersih di Windows. Log ada di artefak."
+            exit $LASTEXITCODE
+          }
+          $isi = Get-Content "$env:RUNNER_TEMP\uji-nyala.log" -Raw
+          if ($isi -notmatch "test apache_dan_mysql_bawaan_benar_benar_menyala \.\.\. ok") {
+            Write-Host "::error::baris hasil uji nyala tidak ada di log; ujinya mungkin tidak dijalankan."
+            exit 1
+          }
+
+      # Sisa proses setelah uji: log Apache dan MySQL ikut diunggah supaya
+      # kegagalan berikutnya bisa dibaca tanpa mengulang unduhan.
+      - name: Kumpulkan log komponen
+        if: always()
+        shell: pwsh
+        run: |
+          $keluar = Join-Path $env:RUNNER_TEMP "log-komponen"
+          New-Item -ItemType Directory -Path $keluar -Force | Out-Null
+          if (Test-Path "$env:RUNNER_TEMP\uji-nyala.log") {
+            Copy-Item "$env:RUNNER_TEMP\uji-nyala.log" $keluar
+          }
+          Get-ChildItem -Path $env:RUNNER_TEMP -Recurse -Filter "*.err" -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName $keluar -ErrorAction SilentlyContinue }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uji-nyala-windows
+          path: ${{ runner.temp }}/log-komponen
+          if-no-files-found: warn
+
+  bangun-aplikasi:
+    name: Aplikasi Larasan terbangun di Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build aplikasi (lapisan Tauri)
+        run: cargo build --manifest-path src-tauri/Cargo.toml
