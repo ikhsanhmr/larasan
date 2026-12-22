@@ -1745,25 +1745,11 @@ impl Larasan {
             specs.push(entry);
         }
 
-        if ngrok::has_token(&self.layout) {
-            if let Some(exe) = self.component_exe("ngrok", "ngrok.exe") {
-                if let Ok(command) = ngrok::command(&self.layout, &exe, settings.http_port, None) {
-                    let mut spec = ServiceSpec::new(
-                        "ngrok",
-                        "ngrok tunnel",
-                        &command.program,
-                        self.layout.root(),
-                    );
-                    for arg in &command.args {
-                        spec = spec.arg(arg.clone());
-                    }
-                    for (key, value) in &command.env {
-                        spec = spec.env(key.clone(), value.clone());
-                    }
-                    specs.push(spec);
-                }
-            }
-        }
+        // Ngrok sengaja TIDAK didaftarkan sebagai service di panel. Panel hanya
+        // menampilkan Apache dan MySQL/MariaDB; tunnel tetap bisa dinyalakan
+        // lewat jalurnya sendiri (`ngrok_start_situs`), jadi fungsinya tidak
+        // hilang, hanya tidak lagi muncul sebagai baris service yang bisa
+        // dinyalakan terpisah dari situsnya.
 
         notes.extend(self.manager.replace_specs(specs));
         if self.state.php_fpm_ports != port_sebelum {
@@ -1925,6 +1911,27 @@ impl Larasan {
         self.pastikan_port_bebas(id)?;
         self.ensure_database_initialised(id)?;
         let mut status = self.manager.start(id)?;
+        // Jalur "masih menyala, belum siap" (database yang lambat siap)
+        // dilaporkan sebagai berhasil tanpa pernah memastikan prosesnya
+        // bertahan. Kalau mysqld mati beberapa detik kemudian, layar tetap
+        // menampilkan "menyala" dan pemilik tidak pernah melihat sebabnya.
+        // Beri satu kesempatan singkat, lalu laporkan sebagai galat dengan
+        // ekor log - jalur pesan yang sudah dipakai UI untuk galat start.
+        if status.detail.starts_with("still starting") {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if !self.manager.is_running(id) {
+                let log = self.manager.log_path_of(id);
+                let ekor = crate::logs::tail(&log, 20)
+                    .map(|baris| format!(" | {}", baris.join(" | ")))
+                    .unwrap_or_default();
+                return Err(Error::process(format!(
+                    "{} stopped while it was still starting, before it listened on its port. Check the log at {}{}",
+                    status.display,
+                    log.display(),
+                    ekor
+                )));
+            }
+        }
         if let Some(result) = self.prepare_database_access(id) {
             match result {
                 Ok(note) => status.detail = format!("{}; {note}", status.detail),
