@@ -1,0 +1,64 @@
+name: Bump versi
+
+# Menaikkan versi aplikasi di semua tempat dengan alat yang asli: npm untuk
+# package.json dan package-lock.json, Cargo untuk kedua Cargo.lock, dan
+# ui/scripts/write-version.mjs untuk ui/src/version.ts. Sesudah itu
+# scripts/check-versions.mjs harus hijau sebelum commit dibuat, jadi tidak ada
+# lagi lockfile atau berkas versi yang disunting tangan.
+
+on:
+  workflow_dispatch:
+    inputs:
+      versi:
+        description: "Versi baru, mis. 0.1.25"
+        required: true
+      lama:
+        description: "Versi sekarang, mis. 0.1.24"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    name: Naikkan versi lalu commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Naikkan versi di semua tempat
+        run: |
+          set -euo pipefail
+          V="${{ inputs.versi }}"
+          LAMA="${{ inputs.lama }}"
+          sed -i "s/^version = \"$LAMA\"\$/version = \"$V\"/" Cargo.toml
+          sed -i "0,/^version = \"$LAMA\"\$/s//version = \"$V\"/" src-tauri/Cargo.toml
+          sed -i "s/\"version\": \"$LAMA\"/\"version\": \"$V\"/" src-tauri/tauri.conf.json
+          ( cd ui && npm version "$V" --no-git-tag-version --allow-same-version )
+          node ui/scripts/write-version.mjs
+          cargo metadata --format-version 1 > /dev/null
+          ( cd src-tauri && cargo metadata --format-version 1 > /dev/null )
+
+      - name: Versi harus sama di semua tempat
+        run: node scripts/check-versions.mjs
+
+      - name: Commit dan push
+        run: |
+          set -euo pipefail
+          V="${{ inputs.versi }}"
+          if git diff --quiet; then
+            echo "::error::tidak ada yang berubah; berkas versi mungkin sudah $V"
+            exit 1
+          fi
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Rilis $V"
+          git push
