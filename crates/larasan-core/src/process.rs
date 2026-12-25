@@ -373,11 +373,11 @@ impl ServiceManager {
     fn write_pid_record(&self, id: &str, pid: u32, spec: &ServiceSpec) {
         let record = PidRecord {
             pid,
-            exe: spec
-                .program
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_default(),
+            // Jalur lengkap, bukan nama berkas: `cleanup_orphans` hanya bisa
+            // membedakan PID yang dipakai ulang program lain kalau jalurnya
+            // absolut. Nama berkas saja membuat pemeriksaan itu selalu
+            // dilewati, sehingga proses lain bernama sama bisa ikut dimatikan.
+            exe: spec.program.display().to_string(),
             started_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|delta| delta.as_secs())
@@ -831,7 +831,11 @@ impl ServiceManager {
             } else {
                 record.ports.clone()
             };
-            let still_holds_port = recorded_ports.iter().any(|port| !ports::is_free(*port));
+            // Port harus dipegang PID ini sendiri. Port yang sibuk karena
+            // program lain bukan bukti bahwa prosesnya milik komponen kita.
+            let still_holds_port = recorded_ports
+                .iter()
+                .any(|port| ports::port_owner(*port) == Some(record.pid));
             if actual.is_none() {
                 // Prosesnya sudah tidak ada: berkas PID hanya sisa, aman
                 // dihapus.
@@ -888,6 +892,35 @@ mod tests {
         assert!(!ServiceManager::putuskan_pembersihan(true, Some(true), false).0);
         // Semua cocok: dibersihkan.
         assert!(ServiceManager::putuskan_pembersihan(true, Some(true), true).0);
+    }
+
+    /// Berkas PID harus menyimpan jalur lengkap program, bukan nama berkasnya.
+    /// Tanpa jalur lengkap, pemeriksaan PID yang dipakai ulang di
+    /// `cleanup_orphans` tidak pernah bisa dijalankan, karena cabang itu hanya
+    /// aktif untuk `record.exe` yang absolut.
+    #[test]
+    fn berkas_pid_menyimpan_jalur_lengkap_program() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = Layout::new(dir.path());
+        layout.ensure().expect("ensure");
+        let manager = ServiceManager::new(layout.clone());
+        let program = layout.root().join("bin").join("apache").join("httpd.exe");
+        let spec = ServiceSpec::new("uji-pid", "uji", program.clone(), layout.root());
+        manager.write_pid_record("uji-pid", 4242, &spec);
+
+        let text = std::fs::read_to_string(manager.pid_path("uji-pid")).expect("baca berkas pid");
+        let record: PidRecord = serde_json::from_str(text.trim()).expect("urai berkas pid");
+        assert!(
+            std::path::Path::new(&record.exe).is_absolute(),
+            "exe harus jalur lengkap, bukan nama berkas: {}",
+            record.exe
+        );
+        assert!(
+            crate::testutil::sama_path(std::path::Path::new(&record.exe), &program),
+            "exe harus program yang didaftarkan: {} vs {}",
+            record.exe,
+            program.display()
+        );
     }
 
     #[cfg(unix)]
