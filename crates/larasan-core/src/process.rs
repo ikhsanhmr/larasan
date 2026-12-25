@@ -1479,54 +1479,99 @@ mod tests {
         layout.ensure().expect("ensure");
         let mut manager = ServiceManager::new(layout.clone());
 
-        // Prosesnya dipanggil langsung, bukan lewat shell: `/bin/sh -c
-        // "sleep 30"` bisa berubah menjadi proses bernama "sleep" karena sh
-        // mengeksekusi perintah terakhirnya sendiri. Nama proses itulah yang
-        // dibandingkan pembersihan, jadi uji ini merah sesekali hanya karena
-        // shell memilih untuk exec. Program langsung membuat namanya tetap.
-        #[cfg(unix)]
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("30")
+        // Port dipilih lebih dulu, karena proses uji harus benar-benar
+        // mendengarkan di port itu. Pembersih menuntut PID yang dicatat
+        // adalah pemilik port, bukan sekadar ada sesuatu yang sibuk di sana,
+        // jadi proses yang tidak membuka port tidak akan pernah dibersihkan.
+        let port = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+
+        // Programnya dipanggil langsung, bukan lewat shell: `/bin/sh -c ...`
+        // bisa berubah menjadi proses lain karena sh mengeksekusi perintah
+        // terakhirnya sendiri. Nama proses itulah yang dibandingkan pembersih.
+        let program = program_pendengar_port();
+        let mut child = std::process::Command::new(&program)
+            .args(argumen_pendengar_port(port))
             .spawn()
             .expect("spawn");
-        #[cfg(windows)]
-        let mut child = spawn_sleeper();
         let pid = child.id();
-        // Tunggu sampai prosesnya benar-benar sudah menjalankan programnya.
-        // Sesaat setelah spawn, nama proses masih milik induknya (sebelum
-        // exec), dan pembersihan membandingkan nama itu. Tanpa penantian ini
-        // ujinya merah sesekali hanya karena pembacaan terjadi terlalu cepat,
-        // terutama saat uji lain di crate ini berjalan paralel.
-        let nama_harapan = if cfg!(windows) { "cmd.exe" } else { "sleep" };
-        let batas = std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+        // Tunggu sampai prosesnya benar-benar menjalankan programnya dan
+        // benar-benar memegang portnya. Sesaat setelah spawn, nama proses
+        // masih milik induknya (sebelum exec) dan port belum terbuka, jadi
+        // tanpa penantian ini ujinya merah sesekali saja.
+        let nama_harapan = nama_pendengar_port();
+        let batas = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             let nama = crate::platform::process_name(pid).unwrap_or_default();
-            if nama.eq_ignore_ascii_case(nama_harapan) {
+            let pemilik = crate::ports::port_owner(port);
+            if nama.eq_ignore_ascii_case(nama_harapan) && pemilik == Some(pid) {
                 break;
             }
             assert!(
                 std::time::Instant::now() < batas,
-                "proses uji tidak pernah bernama {nama_harapan}, nama terakhir: {nama:?}"
+                "proses uji tidak pernah bernama {nama_harapan} dan memegang port {port}, nama terakhir: {nama:?}, pemilik port: {pemilik:?}"
             );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        // Port yang benar-benar terpakai, supaya syarat "masih memegang port"
-        // terpenuhi seperti pada kasus nyata.
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
-        let port = listener.local_addr().expect("addr").port();
-        #[cfg(unix)]
-        let program = "/bin/sleep";
-        #[cfg(windows)]
-        let program = windows_shell();
+
         let spec = ServiceSpec::new("uji", "Uji", program, layout.root()).port(port);
         manager.register(spec);
 
+        // `exe` sengaja bukan jalur absolut: catatan lama seperti ini tidak
+        // membuktikan apa pun soal jalur exe, dan uji ini memang menguji
+        // syarat nama program + pemilik port.
         let record = format!("{{\"pid\":{pid},\"exe\":\"sh\",\"started_at\":0,\"ports\":[]}}");
         std::fs::write(layout.run_dir().join("uji.pid"), record).expect("tulis pid");
 
         let cleaned = manager.cleanup_orphans();
         assert_eq!(cleaned.len(), 1, "proses dengan nama yang cocok dihentikan");
         let _ = child.wait();
+    }
+
+    /// Program yang membuka port lalu menunggu, tersedia di OS tempat tes jalan.
+    #[cfg(unix)]
+    fn program_pendengar_port() -> String {
+        "python3".to_string()
+    }
+
+    #[cfg(windows)]
+    fn program_pendengar_port() -> String {
+        "powershell.exe".to_string()
+    }
+
+    /// Nama proses yang dilaporkan OS untuk program di atas.
+    #[cfg(unix)]
+    fn nama_pendengar_port() -> &'static str {
+        "python3"
+    }
+
+    #[cfg(windows)]
+    fn nama_pendengar_port() -> &'static str {
+        "powershell.exe"
+    }
+
+    #[cfg(unix)]
+    fn argumen_pendengar_port(port: u16) -> Vec<String> {
+        vec![
+            "-c".to_string(),
+            format!(
+                "import socket,time;s=socket.socket();s.bind((\"127.0.0.1\",{port}));s.listen(1);time.sleep(30)"
+            ),
+        ]
+    }
+
+    #[cfg(windows)]
+    fn argumen_pendengar_port(port: u16) -> Vec<String> {
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            format!(
+                "$l=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,{port});$l.Start();Start-Sleep -Seconds 30"
+            ),
+        ]
     }
 
     #[test]
