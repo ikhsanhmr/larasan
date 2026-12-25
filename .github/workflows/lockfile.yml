@@ -1,0 +1,62 @@
+name: Segarkan lockfile
+
+# Cargo.lock tidak boleh lagi disunting dengan tangan. Workflow ini menjalankan
+# cargo yang asli di runner, membiarkan Cargo sendiri yang memperbarui lockfile,
+# lalu mengomit hasilnya kalau memang berubah.
+#
+# Dipakai setelah versi dinaikkan di Cargo.toml: tab Actions -> Segarkan
+# lockfile -> Run workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      fmt:
+        description: "Sekalian jalankan cargo fmt --all"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  segarkan:
+    name: Segarkan Cargo.lock dengan cargo asli
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: cargo fmt (kalau diminta)
+        if: ${{ inputs.fmt }}
+        run: cargo fmt --all
+
+      # Setiap lockfile yang dilacak git disegarkan di direktori manifestnya
+      # sendiri: workspace akar dan lapisan Tauri punya lockfile terpisah.
+      # Tidak ada satu baris pun yang disunting tangan di sini.
+      - name: Cargo memperbarui lockfile
+        run: |
+          set -euo pipefail
+          for lock in $(git ls-files -- '*Cargo.lock'); do
+            d=$(dirname "$lock")
+            echo "== $d"
+            ( cd "$d" && cargo metadata --format-version 1 > /dev/null )
+          done
+
+      - name: Ringkas perubahan
+        run: git diff --stat
+
+      - name: Commit dan push kalau ada yang berubah
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "Tidak ada yang berubah: lockfile sudah mutakhir." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore: segarkan Cargo.lock dengan cargo asli"
+          git push
