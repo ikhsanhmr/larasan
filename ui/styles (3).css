@@ -1,0 +1,1618 @@
+/* Tampilan mengikuti tata letak Laragon: jendela terang, daftar service di
+   kiri dengan port di kanan, baris tombol di bawah, dan menu popup.
+
+   Semua warna di berkas ini datang dari variabel di blok tema di bawah.
+   Aturan komponen tidak boleh memuat warna sendiri, supaya tema gelap dan
+   biru cukup menimpa variabel dan kontrasnya bisa diuji (lihat
+   src/contrast.test.ts). */
+
+:root {
+  --logo-bg: #0e8c82;
+  color-scheme: light;
+
+  --bg: #f9f9f9;
+  --fg: #000000;
+  --muted: #4b5563;
+  /* C10: warna teks "loaded" pada lencana ekstensi. Nilainya dulu hanya
+     tertulis sebagai fallback di aturannya, jadi tema gelap memakai hijau
+     gelap di atas latar gelap dan kontrasnya jauh di bawah 4,5:1. */
+  --berhasil: #167a43;
+  /* Permukaan kerangka (bilah judul dan bilah status) memakai satu token yang
+     sama dengan SQLsan dan Pentest-san: terang #ffffff, gelap #1c1f24. Dulu
+     Larasan satu langkah lebih abu-abu, sehingga berdampingan terlihat sebagai
+     abu-abu lawan hitam. Aksen tiap aplikasi tidak ikut diubah. */
+  --surface-frame: #ffffff;
+  --titlebar-bg: var(--surface-frame);
+  --border: #e5e5e5;
+  --hover-bg: #eef1f4;
+  --chip-bg: #ffffff;
+
+  --panel-bg: #ffffff;
+  --panel-fg: #000000;
+  --panel-border: #e5e5e5;
+  --shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+
+  --menu-bg: #f9f9f9;
+  --menu-fg: #000000;
+  --menu-border: #d0d0d0;
+  --menu-hover-bg: #95cdfb;
+  --menu-hover-fg: #000000;
+  --menu-sep: #e5e5e5;
+
+  --input-bg: #ffffff;
+  /* Latar kolom isian yang dinonaktifkan. Dibedakan dari --input-bg
+     supaya keadaan mati terbaca dari warna, bukan hanya dari atribut. */
+  --input-off-bg: #e5e5e5;
+  --control-border: #d0d0d0;
+
+  --btn-bg: #fdfdfd;
+  --btn-fg: #000000;
+  --btn-border: #d0d0d0;
+  --btn-hover-bg: #f2f2f2;
+
+  --bottombar-bg: transparent;
+  --link: #0000ff;
+  --primary-bg: #0f766e;
+  --primary-fg: #ffffff;
+
+  --toggle-track: #767e88;
+  --toggle-knob: #ffffff;
+  --toggle-track-on: #0f766e;
+  --toggle-knob-on: #ffffff;
+
+  --accent: #0f766e;
+  --accent-soft: #e6f4f2;
+  --accent-strong: #0b5d56;
+  --flag: #0f766e;
+  --help-accent: #c81e4a;
+  /* Lebar isi halaman dan panel: keduanya memakai batas yang sama supaya
+     daftar situs dan panel yang dibuka di atasnya sejajar. */
+  --page-max: 1800px;
+  --focus: #1a73e8;
+  /* Cincin fokus di atas latar --primary-bg (teal): biru hanya 1,21:1 di
+     tema terang dan 2,49:1 di gelap, putih 5,47:1. Token terpisah supaya
+     --focus yang dipakai di tempat lain tidak ikut berubah. */
+  --focus-on-primary: #ffffff;
+
+  --banner-info-bg: #eef4fb;
+  --banner-info-border: #c9dcf0;
+  --banner-info-fg: #10365c;
+  --banner-success-bg: #eef7f1;
+  --banner-success-border: #bfe3cd;
+  --banner-success-fg: #1d5c39;
+  --banner-error-bg: #fdecec;
+  --banner-error-border: #f3c9c9;
+  --banner-error-fg: #7a1f1f;
+  /* Latar lencana galat kecil (mis. "not loaded" pada ekstensi). Teks di
+     atasnya --banner-error-fg; pasangan ini 9,0:1 di tema terang. */
+  --galat-latar: #fdecec;
+
+  /* Peringatan (misalnya PHP satu situs gagal): latar lembut, teks gelap
+     yang lolos kontras di latar itu. */
+  --warn-bg: #fff4dd;
+  --warn-border: #e0b463;
+  --warn-fg: #6b4400;
+
+  /* Keadaan service: warna hanya penguat, teksnya tetap ada di baris. */
+  /* Hijau status untuk latar terang: #1f8a55 hanya 4,35:1 di atas putih
+     pada teks 11,5 px, di bawah ambang 4,5:1. #1e8149 = 4,89:1. */
+  --status-ok: #1e8149;
+  --status-failed: #c42b1c;
+  --status-idle: #9aa2ad;
+
+  --overlay: rgba(15, 23, 42, 0.25);
+  --danger-bg: #c42b1c;
+  --on-danger: #ffffff;
+
+  /* Tinggi banner dipakai panel supaya panel tidak pernah menutupinya;
+     diisi oleh main.ts setiap kali banner berubah. */
+  --banner-space: 0px;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #1b1d21;
+  --surface-frame: #1c1f24;
+  --fg: #e6e8ea;
+  --muted: #9aa2ad;
+  --berhasil: #7bd8a0;
+  --titlebar-bg: var(--surface-frame);
+  --border: #33373d;
+  --hover-bg: #33383f;
+  --chip-bg: #2b2f35;
+
+  --panel-bg: #23262b;
+  --panel-fg: #e6e8ea;
+  --panel-border: #3c4149;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+
+  --menu-bg: #23262b;
+  --menu-fg: #e6e8ea;
+  --menu-border: #3c4149;
+  --menu-hover-bg: #2f3a45;
+  --menu-hover-fg: #ffffff;
+  --menu-sep: #3c4149;
+
+  --input-bg: #2b2f35;
+  --input-off-bg: #1c1f24;
+  --control-border: #3c4149;
+
+  --btn-bg: #2b2f35;
+  --btn-fg: #e6e8ea;
+  --btn-border: #3c4149;
+  --btn-hover-bg: #33383f;
+
+  --bottombar-bg: var(--surface-frame);
+  --link: #7cb8ea;
+  --primary-bg: #0f766e;
+  --primary-fg: #ffffff;
+
+  --toggle-track: #3c4149;
+  --toggle-knob: #c9ced6;
+  --toggle-track-on: #0f766e;
+  --toggle-knob-on: #ffffff;
+
+  --accent: #8aeee7;
+  --accent-soft: #1f3331;
+  --accent-strong: #8aeee7;
+  --flag: #8aeee7;
+  --help-accent: #ff8fa3;
+  --focus: #6fb3ff;
+  --focus-on-primary: #ffffff;
+
+  --banner-info-bg: #1f2b38;
+  --banner-info-border: #35506a;
+  --banner-info-fg: #d6e6f3;
+  --banner-success-bg: #1c3128;
+  --banner-success-border: #2f5a44;
+  --banner-success-fg: #cdeada;
+  --banner-error-bg: #3a2c2c;
+  --banner-error-border: #5a3a3a;
+  --banner-error-fg: #f3d6d6;
+  /* Tema gelap: dulu token ini tidak punya nilai, jadi lencana memakai latar
+     terang #FDECEC dengan teks #F3D6D6 = 1,19:1. #4A2B2B dengan teks yang
+     sama = 9,21:1. */
+  --galat-latar: #4a2b2b;
+
+  --warn-bg: #3a3320;
+  --warn-border: #6d5a2c;
+  --warn-fg: #f6e2b0;
+
+  --status-ok: #45c07a;
+  --status-failed: #f87171;
+  --status-idle: #6b7280;
+
+  --overlay: rgba(0, 0, 0, 0.55);
+  --danger-bg: #c42b1c;
+  --on-danger: #ffffff;
+}
+
+html[data-theme="blue"] {
+  color-scheme: light;
+
+  --bg: #eaf2fb;
+  --fg: #0f2740;
+  --muted: #40607f;
+  --berhasil: #1a6b3c;
+  --titlebar-bg: #dbe9f8;
+  --border: #c2d8ef;
+  --hover-bg: #cfe3f8;
+  --chip-bg: #ffffff;
+
+  --panel-bg: #ffffff;
+  --panel-fg: #0f2740;
+  --panel-border: #c9dcf0;
+  --shadow: 0 12px 32px rgba(15, 39, 64, 0.18);
+
+  --menu-bg: #ffffff;
+  --menu-fg: #0f2740;
+  --menu-border: #c9dcf0;
+  --menu-hover-bg: #cfe3f8;
+  --menu-hover-fg: #0f2740;
+  --menu-sep: #d3e2f2;
+
+  --input-bg: #ffffff;
+  --input-off-bg: #d3e1f0;
+  --control-border: #b9d3ef;
+
+  --btn-bg: #f6fafd;
+  --btn-fg: #0f2740;
+  --btn-border: #b9d3ef;
+  --btn-hover-bg: #e4eefa;
+
+  --bottombar-bg: #dbe9f8;
+  --link: #1a5fb4;
+  --primary-bg: #0f766e;
+  --primary-fg: #ffffff;
+
+  --toggle-track: #4a6a8a;
+  --toggle-knob: #ffffff;
+  --toggle-track-on: #0f766e;
+  --toggle-knob-on: #ffffff;
+
+  --accent: #0f766e;
+  --accent-soft: #dcefe9;
+  --accent-strong: #0b5d56;
+  --flag: #0f766e;
+  --help-accent: #c81e4a;
+  --focus: #1a5fb4;
+  --focus-on-primary: #ffffff;
+
+  --banner-info-bg: #dceaf9;
+  --banner-info-border: #b9d3ef;
+  --banner-info-fg: #10365c;
+  --banner-success-bg: #e4f3ea;
+  --banner-success-border: #bfe3cd;
+  --banner-success-fg: #1d5c39;
+  --banner-error-bg: #fdecec;
+  --banner-error-border: #f3c9c9;
+  --banner-error-fg: #7a1f1f;
+  --galat-latar: #fdecec;
+
+  --warn-bg: #fdf0d6;
+  --warn-border: #dfbd7c;
+  --warn-fg: #6b4400;
+
+  --status-ok: #1f7a4d;
+  --status-failed: #b3261e;
+  --status-idle: #6b7f96;
+
+  --overlay: rgba(15, 39, 64, 0.25);
+}
+
+* { box-sizing: border-box; }
+
+.hidden { display: none !important; }
+
+/* Atribut hidden harus menang atas display milik komponen (.banner flex,
+   progress, dialog), kalau tidak elemen kosong tetap tampil. */
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Segoe UI", "Segoe UI Variable", system-ui, sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  /* Dulu min-height 520px: di jendela pendek (560) halaman jadi lebih tinggi
+     dari jendela, sehingga judul jendela ikut tergulir. Sekarang seluruh
+     aplikasi mengikuti tinggi jendela; bagian yang panjang menggulir di
+     dalam dirinya sendiri. */
+  min-height: 0;
+  position: relative;
+  /* Isi harus bisa DIGESER, seperti panel SQLsan: pada zoom 150 persen
+     viewport menyusut ke sekitar 573x373 CSS px, dan dengan overflow hidden
+     bagian kanan dan bawah tidak terjangkau sama sekali. Gulir dua arah di
+     sini memberi roda tetikus (vertikal), Shift+roda dan bilah gulir
+     (mendatar), serta Tab dan tombol panah lewat fokus. */
+  overflow: auto;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+/* ---------- title bar ---------- */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* Di atas tepi pengubah ukuran (.resize-edge z-index 60): tepi atas dan
+     sudut kanan-atas menutupi bilah judul, dan pada jendela maximize klik
+     tombol minimize bisa tertelan tepi itu. Sticky supaya bilah judul tetap
+     di tempatnya saat isi digeser, termasuk pada zoom 150 persen. */
+  position: sticky;
+  top: 0;
+  z-index: 70;
+  height: 34px;
+  padding: 0 6px 0 10px;
+  background: var(--titlebar-bg);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.title-icon {
+  width: 14px; height: 14px; border-radius: 3px;
+  /* Penanda merek yang sama pada 14 px, bukan kotak warna tanpa tanda. */
+  background-image: url("icon.png");
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
+  flex: none;
+}
+.title-text {
+  flex: 1;
+  font-size: 12px;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.win-buttons { display: flex; gap: 2px; }
+.win-btn {
+  width: 34px; height: 26px;
+  border: 0; background: transparent; color: var(--fg);
+  font-size: 11px; border-radius: 4px; cursor: default;
+}
+.win-btn.close:hover { background: var(--danger-bg); color: var(--on-danger); }
+
+/* ---------- top bar ---------- */
+.topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 10px 14px 0 14px;
+  height: 72px;
+}
+.menu-button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  color: var(--fg);
+}
+.mark {
+  width: 46px; height: 46px; border-radius: 10px;
+  /* Berkas ikon resmi yang sama dengan ikon jendela (disalin dari
+     src-tauri/icons/128x128.png oleh scripts/copy-assets.mjs). Dulu di sini
+     ada SVG yang digambar ulang dengan tangan, sehingga geometrinya
+     melenceng dari ikon asli. */
+  background-image: url("icon.png");
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
+  flex: none;
+}
+.menu-label { font-size: 15px; }
+.menu-button:hover .menu-label { text-decoration: underline; }
+
+.top-right { display: flex; align-items: center; gap: 8px; padding-top: 2px; }
+.chip {
+  font-size: 11px; color: var(--fg);
+  border: 1px solid var(--control-border); border-radius: 3px;
+  padding: 1px 6px; background: var(--chip-bg);
+}
+.icon-btn {
+  width: 22px; height: 22px; border: 0; background: transparent;
+  color: var(--fg); font-size: 13px; cursor: pointer; border-radius: 4px;
+}
+.icon-btn:hover { background: var(--hover-bg); }
+.icon-btn.help { color: var(--help-accent); font-weight: 700; }
+/* Tombol teks untuk Help dan About: dua ikon "h" dan "?" tidak bisa ditebak.
+   Bentuknya tetap kecil supaya sederet dengan ikon lain. */
+.top-text {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.top-text:hover { background: var(--hover-bg); }
+
+/* ---------- dashboard ---------- */
+.dashboard {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+  max-width: var(--page-max);
+  margin: 0 auto;
+  padding: 8px 44px 16px;
+  overflow: auto;
+  /* Spanduk Administrator menempel di dasar jendela (position: fixed). Tanpa
+     ruang bawah setinggi spanduk, baris situs terakhir tertutup dan tidak bisa
+     digulir ke atasnya. Ruangnya ikut tumbuh saat spanduk muncul, dan kembali
+     nol saat spanduk ditutup (--banner-space diatur syncBannerSpace). */
+  padding-bottom: calc(16px + var(--banner-space));
+}
+/* Kepala halaman: judul, ringkasan, pencarian, dan aksi utama. */
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.page-title { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); }
+.page-summary { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+.page-actions { display: flex; align-items: center; gap: 8px; }
+.site-search input {
+  width: 190px; height: 30px; padding: 4px 10px;
+  font: inherit; font-size: 12.5px;
+  border: 1px solid var(--control-border); border-radius: 4px;
+  background: var(--input-bg); color: var(--fg);
+}
+/* Kolom pencarian yang tidak bisa dipakai harus terlihat tidak bisa dipakai.
+   Atribut disabled saja tidak cukup: tanpa gaya, kotaknya tampak sama persis
+   dengan kotak yang aktif, dan pengguna akan mengetik di kotak yang tidak
+   melakukan apa pun. */
+.site-search input:disabled {
+  background: var(--input-off-bg);
+  color: var(--muted);
+  border-color: var(--btn-border);
+  cursor: default;
+}
+.site-search input:disabled::placeholder { color: var(--muted); opacity: 1; }
+
+/* Kepala bagian: satu label kecil dan satu aksi, bukan kotak. */
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 4px 6px;
+}
+.section-head h2 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.section-side { display: inline-flex; align-items: center; gap: 12px; }
+.section-note { font-size: 12px; color: var(--muted); }
+
+/* ---------- daftar situs ---------- */
+/* Isi yang lebih lebar dari jendela harus bisa digeser, bukan dipotong: baris
+   situs punya lebar minimum 582 px, jadi di jendela yang lebih sempit blok ini
+   menggulir mendatar. */
+.sites-block { display: flex; flex-direction: column; max-width: 1180px; overflow-x: auto; }
+.services-block { max-width: 1180px; }
+.site-head, .site-row {
+  display: grid;
+  grid-template-columns: minmax(104px, 1.1fr) minmax(126px, 1.2fr) minmax(104px, 1fr) 52px 68px 60px;
+  align-items: center;
+  gap: 12px;
+  /* Lebar minimum 582 px (kolom + celah + padding). Di bawah itu baris tidak
+     dipepetkan sampai tak terbaca, tetapi blok situs menggulir mendatar. */
+  min-width: 582px;
+}
+.site-head {
+  padding: 0 4px 6px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.site-row {
+  height: 41px;
+  padding: 0 4px;
+  border-top: 1px solid var(--border);
+  border-radius: 4px;
+}
+.site-row:hover { background: var(--hover-bg); }
+/* Nama situs panjang tidak boleh menambah tinggi baris (41 px): satu baris,
+   dipotong dengan elipsis, dan nama penuh ada di title tombolnya. */
+.link-btn.site-name {
+  display: block;
+  min-width: 0;
+  font-size: 13px; font-weight: 600; color: var(--fg); text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.site-tag { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+.site-paused .site-name { color: var(--muted); }
+/* Alamat situs panjang: maksimal dua baris, dipotong dengan elipsis, alamat
+   penuh ada di title. Tinggi baris 41 px tidak dinaikkan supaya daftar situs
+   tetap padat dan seragam; mulai baris ketiga teks akan menimpa baris
+   berikutnya. */
+.link-btn.site-address {
+  font-size: 12.5px; color: var(--accent); text-align: left;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  max-height: 2.6em;
+}
+.link-btn.site-address[disabled] { color: var(--muted); }
+.site-folder {
+  font-size: 12px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.site-php { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+/* Lencana peringatan PHP: kecil dan tidak menambah tinggi baris (41 px). */
+.site-badge-warn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+.site-badge-warn svg { width: 9px; height: 9px; }
+.site-https { font-size: 12px; }
+.site-off { color: var(--muted); }
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-strong);
+  font-size: 11px;
+}
+.badge svg { width: 11px; height: 11px; }
+.site-actions { display: flex; justify-content: flex-end; gap: 2px; }
+.site-icon { color: var(--muted); }
+.site-icon:hover { color: var(--fg); }
+/* Ikon situs yang dijeda: tombolnya benar-benar mati, jadi rupanya harus
+   berbeda dari ikon di baris yang aktif. Tanpa ini satu-satunya cara tahu
+   adalah mengkliknya. */
+.site-icon[disabled] { opacity: 0.45; cursor: default; }
+.site-icon[disabled]:hover { color: var(--muted); }
+
+/* Layanan yang programnya belum ada tidak mendapat sakelar: sakelar yang tidak
+   bisa ditekan tetap terbaca sebagai sakelar, dan warnanya tidak bisa dibuat
+   konsisten di dua tema (terang 3,90:1, gelap 1,64:1). Penanda diam selebar
+   kolom sakelar menjaga kolom kanan tetap lurus. Hurufnya memakai --muted:
+   7,18:1 di tema terang dan 6,55:1 di tema gelap, jadi terbaca sebagai teks,
+   bukan sebagai kontrol. */
+.toggle-none {
+  flex: none; width: 34px; text-align: center; color: var(--muted); cursor: default;
+}
+/* Masalah yang dilaporkan backend pada kartu situs: warnanya memakai token
+   peringatan yang sudah ada, bukan warna baru. */
+.site-card-problem { color: var(--warn-fg); }
+
+/* Satu kolom tindakan per baris: lebarnya tetap supaya sejajar dari baris ke
+   baris, dan isinya tidak pernah patah dua baris. */
+.svc-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
+.svc-action { flex: none; }
+
+/* Satu kelas yang sama: kontrol mati tidak boleh menampilkan kursor tangan.
+   Aturan ini menyapu tombol yang tidak punya aturan disabled sendiri. */
+button[disabled]:not(.link-btn):not(.panel-btn):not(.bar-btn) { cursor: default; }
+.sites-empty { padding: 2px 0 4px; }
+.site-none { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+
+/* ---------- panduan pertama kali ---------- */
+/* Panduan hanya ada saat belum ada situs sama sekali, dan saat itu ia berdiri
+   langsung di dalam #dashboard sebelum blok Services. Blok situs yang kosong
+   disembunyikan supaya tidak menyisakan celah kosong di bawah Services. */
+body.tanpa-situs .sites-block { display: none; }
+.first-run { max-width: 560px; padding: 4px 0 6px; }
+.first-run h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; color: var(--fg); }
+.first-intro { margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
+.first-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.first-step { display: flex; align-items: center; gap: 12px; }
+.first-mark { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--control-border); flex: none; }
+.first-step.done .first-mark { background: var(--accent); border-color: var(--accent); }
+.first-text { display: flex; flex-direction: column; gap: 2px; flex: 0 1 400px; }
+.first-text strong { font-size: 13px; font-weight: 600; color: var(--fg); }
+.first-hint { font-size: 12px; color: var(--muted); }
+.services { display: flex; flex-direction: column; gap: 4px; }
+.svc {
+  display: flex; align-items: center; gap: 10px;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: 4px;
+  /* Baris tidak boleh memaksa lebar: kalau kolomnya sempit, isinya menyusut
+     (teks memakai elipsis) alih-alih mendorong sakelar keluar jendela. */
+  min-width: 0;
+}
+.svc:hover { background: var(--hover-bg); }
+/* Titik keadaan: hijau menyala, kelabu berhenti, merah gagal. */
+.svc-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--status-idle);
+  flex: none;
+}
+.svc-running .svc-dot { background: var(--status-ok); }
+.svc-failed .svc-dot { background: var(--status-failed); }
+.svc-ports { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 78px; min-width: 54px; }
+.svc-noport { color: var(--muted); }
+.port-chip {
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  cursor: pointer;
+}
+.port-chip:hover { text-decoration: underline; }
+.svc .spacer { flex: 1; }
+/* Keterangan keadaan dari backend, satu baris kecil di bawah baris layanan.
+   Baris 28 px tidak berubah tinggi; keterangan ini yang turun ke bawahnya,
+   jadi tidak ada yang terpotong walau jendelanya sempit. */
+.svc-detail {
+  margin: -4px 0 0 22px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.link-btn.svc-address, .svc-address-gap { flex: 0 1 92px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-btn.svc-address { font-size: 12px; color: var(--accent); }
+.link-btn.svc-address[disabled] { color: var(--muted); }
+.link-btn.svc-log { flex: 0 1 66px; min-width: 52px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.svc-log:hover { color: var(--fg); }
+/* Sakelar harus muat di baris 28 px: 34x18 tanpa padding, kenop di tengah. */
+.toggle {
+  width: 34px;
+  height: 18px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--toggle-track);
+  border-radius: 999px;
+  background: var(--toggle-track);
+  position: relative;
+  flex: none;
+  cursor: pointer;
+}
+/* Sasaran klik dilebarkan tanpa mengubah ukuran kotak yang terukur. */
+.toggle::before {
+  content: "";
+  position: absolute;
+  inset: -5px -4px;
+}
+.toggle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--toggle-knob);
+  transform: translateY(-50%);
+  transition: left 0.12s ease;
+}
+.toggle.on { background: var(--toggle-track-on); border-color: var(--toggle-track-on); }
+.toggle.on::after { left: 18px; background: var(--toggle-knob-on); }
+.svc-name { flex: 0 1 132px; min-width: 92px; display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; overflow: hidden; }
+.svc-version { flex: 0 1 62px; min-width: 48px; font-size: 12px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.svc-flag { font-size: 12px; color: var(--flag); }
+.svc-idle .svc-name { color: var(--fg); }
+.svc-stopped .svc-name { color: var(--muted); }
+.svc-running .svc-state { color: var(--status-ok); }
+.svc-failed .svc-state { color: var(--status-failed); }
+
+/* Baris yang gagal menyalakan service menjelaskan dirinya di tempat:
+   pesan galat, tiga baris log terakhir, dan satu jalan ke log penuh. */
+.svc-failure {
+  margin: 2px 0 10px 22px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--status-failed);
+  border-radius: 4px;
+  background: var(--banner-error-bg);
+}
+.svc-failure-text { margin: 0; font-size: 12px; color: var(--banner-error-fg); }
+.svc-failure-log {
+  margin: 6px 0;
+  max-height: 76px;
+  overflow: auto;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  color: var(--banner-error-fg);
+}
+.svc-failure .link-btn { font-size: 12px; }
+.link-btn {
+  border: 0; background: transparent; color: var(--fg);
+  font-size: 13px; cursor: pointer; padding: 0;
+}
+.link-btn:hover { text-decoration: underline; }
+/* Tautan yang mati harus terlihat mati: warna saja tidak cukup, karena
+   --muted masih gelap. Opacity dipakai supaya bedanya terbaca di ketiga tema,
+   sama seperti .site-detail-actions .panel-btn[disabled]. */
+.link-btn[disabled] { color: var(--muted); cursor: default; text-decoration: none; opacity: 0.6; }
+
+/* ---------- keadaan galat dashboard ---------- */
+.dash-error {
+  grid-column: 1 / -1;
+  /* 720 px: sekitar 95 karakter per baris pada 12,5 px, jadi kalimat jalur A
+     muat dua baris. Selebar kolom (1180 px) memberi 150 karakter per baris,
+     terlalu panjang untuk dibaca. */
+  max-width: 720px;
+  margin: 8px 0 0;
+  padding: 14px 16px;
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+  border: 1px solid var(--panel-border);
+  border-left: 4px solid var(--banner-error-border);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
+/* Saat kartu galat tampil, isi dashboard yang butuh data disembunyikan
+   seluruhnya, bukan dikosongkan: kepala "Services" dengan Stop all dan kepala
+   tabel SITE/ADDRESS/... tanpa baris membuat layar terbaca "tidak ada situs",
+   padahal situsnya tidak terbaca. */
+.dashboard--fatal .services-block,
+.dashboard--fatal .sites-block {
+  display: none;
+}
+
+.dash-error h2 { margin: 0 0 6px; font-size: 14px; }
+.dash-error p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+.dash-error .dash-error-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.dash-error button {
+  font: inherit; padding: 5px 12px; border-radius: 4px;
+  border: 1px solid var(--btn-border); background: var(--btn-bg); color: var(--btn-fg);
+  cursor: pointer;
+}
+.dash-error button.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); }
+/* Alasan percobaan pemulihan yang gagal lagi: satu baris di bawah tombol.
+   Warnanya memakai pasangan warn-fg/warn-bg yang sudah diuji kontrasnya, supaya
+   baris ini terbaca di ketiga tema. */
+.dash-error .dash-error-reason {
+  margin: 10px 0 0;
+  padding: 7px 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12.5px;
+}
+.dash-error details { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.dash-error details pre {
+  margin: 6px 0 0; padding: 8px; overflow: auto; max-height: 120px;
+  background: var(--input-bg); border: 1px solid var(--control-border); border-radius: 4px;
+  font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; color: var(--panel-fg);
+  white-space: pre-wrap;
+}
+
+/* ---------- panel ---------- */
+.panel {
+  position: absolute; left: 44px; right: 44px; top: 116px;
+  bottom: calc(12px + var(--banner-space));
+  /* Sama dengan batas lebar halaman: di jendela lebar panel tidak lagi
+     melebar 1832 px sementara daftar situs berhenti di 1240 px. Di 900x600
+     dan 1280x800 sisa ruangnya sudah di bawah batas, jadi tidak berubah. */
+  max-width: var(--page-max);
+  margin: 0 auto;
+  background: var(--panel-bg); border: 1px solid rgba(15, 23, 42, 0.16); border-radius: 6px;
+  /* Panel adalah DIV di dalam .app, jadi dialog::backdrop tidak pernah
+     menjangkaunya. Bayangan yang tegas inilah peredupnya: daftar situs di
+     belakang panel tidak lagi sama terang dengan isi panel, dan garis tepinya
+     tidak menabrak teks di belakangnya. */
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28), 0 2px 8px rgba(15, 23, 42, 0.16);
+  display: flex; flex-direction: column; z-index: 5;
+  color: var(--panel-fg);
+}
+.panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px; border-bottom: 1px solid var(--panel-border);
+}
+.panel-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.panel-head .panel-tools { display: flex; align-items: center; gap: 12px; }
+.panel-body { padding: 12px 14px; overflow: auto; flex: 1; }
+.panel-body pre {
+  margin: 0; font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px; line-height: 1.5; color: var(--panel-fg); white-space: pre-wrap;
+}
+.panel-body .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: start; }
+/* Satu isian: label, isian, galat, lalu penjelasan satu baris di bawahnya. */
+.panel-body .field { display: grid; gap: 4px; align-content: start; }
+/* C24: lebar isian ditentukan oleh kelas isian, bukan oleh wadahnya. Tanpa ini
+   Port HTTP dan Port HTTPS tampil 279 px sementara Port MySQL dan Port PHP
+   FastCGI 1147 px di panel yang sama, karena keduanya memakai baris penuh. */
+.panel-body .field input[type="number"] { width: 100%; max-width: 160px; }
+/* C24: select juga isian. Tanpa aturan ini Web server tampil 319 px dan Theme
+   1307 px di panel yang sama, padahal keduanya select. */
+.panel-body select { width: 100%; max-width: 160px; }
+.field-label { font-size: 12px; color: var(--muted); }
+.field-value { font-size: 13px; color: var(--fg); }
+.panel-body label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.panel-body input, .panel-body select {
+  font: inherit; padding: 5px 8px; border: 1px solid var(--control-border); border-radius: 4px;
+  background: var(--input-bg); color: var(--fg);
+}
+.panel-body .full { grid-column: 1 / -1; }
+/* Kotak centang tidak ikut melar selebar sel grid. */
+.panel-body label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  justify-self: start;
+}
+.panel-body .panel-note { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.panel-body .panel-error {
+  margin: 0 0 10px; padding: 6px 8px; border-radius: 4px; font-size: 12px;
+  background: var(--banner-error-bg); border: 1px solid var(--banner-error-border);
+  color: var(--banner-error-fg);
+}
+.panel-body .panel-status { margin: 0 0 10px; font-size: 12.5px; color: var(--fg); }
+.panel-body .field-error { min-height: 0; font-size: 11.5px; color: var(--banner-error-fg); }
+.panel-body .field-error:empty { display: none; }
+.panel-body .field-error:not(:empty) {
+  padding: 3px 6px; border-radius: 3px;
+  background: var(--banner-error-bg); border: 1px solid var(--banner-error-border);
+}
+.panel-body input[aria-invalid="true"] { border-color: var(--banner-error-border); }
+/* Satu blok per mesin database: keterangan dan tombol SQLsan-nya bersama,
+   supaya tombolnya tidak berjauhan dari database yang dibukanya. */
+.panel-body .db-block {
+  display: grid; gap: 8px; margin: 0 0 14px;
+  padding: 10px 12px; border: 1px solid var(--panel-border); border-radius: 8px;
+}
+.panel-body .db-block > pre { margin: 0; }
+.panel-body .db-block .panel-note { margin: 0; }
+.panel-body .panel-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.panel-body .panel-actions .spacer { flex: 1; }
+/* Baris ekstensi tetap satu baris (flex), bukan grid seperti label biasa. */
+.panel-body label.ext-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: var(--fg); }
+.ext-row .ext-error { font-size: 11.5px; color: var(--banner-error-fg); }
+/* Status termuat: satu kata di kanan tiap ekstensi, dibaca dari `php -m`. */
+/* Status duduk tepat di sebelah nama: mata tidak perlu menyeberangi baris
+   kosong untuk memasangkan nama dengan keadaannya. */
+.ext-row .ext-state { font-size: 11.5px; color: var(--teks-redup, #5B616E); }
+.ext-row .ext-state-ok { color: var(--berhasil, #167A43); }
+.ext-row .ext-state-bad { color: var(--banner-error-fg); font-weight: 600; background: var(--galat-latar, #FDECEC); border-radius: 4px; padding: 0 4px; }
+/* Lokasi proyek dan peringatan lokasi di panel Preferences. */
+.settings-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; font-size: 12.5px; color: var(--teks-redup, #5B616E); }
+.settings-warning { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: var(--peringatan-latar, #FFF4E5); color: var(--fg); font-size: 12.5px; line-height: 1.45; }
+/* Catatan yang berlaku untuk seluruh kartu situs, bukan satu kartu. */
+.site-card-hint-wide { grid-column: 1 / -1; margin: 4px 2px 0; }
+
+/* ---------- banner ---------- */
+/* Banner melayang di atas dasar jendela, tidak lagi ikut alur dokumen: kalau ia
+   mengambil ruang, dashboard menyusut dan isi bergeser beberapa piksel tepat
+   saat pengguna sedang mengetik. Panel tetap dinaikkan lewat --banner-space
+   supaya tidak tertutup. */
+.banner {
+  /* Spanduk adalah bagian alur tata letak, bukan lapisan di atasnya. Sebagai
+     lapisan tetap ia menutupi baris situs terakhir di jendela pendek, dan di
+     320x180 barisnya bahkan lebih tinggi dari ruang yang tersisa sehingga tidak
+     bisa digulir ke atasnya sama sekali. Sebagai bagian alur, ruangnya diambil
+     dari daftar dan baris terakhir selalu bisa dicapai. */
+  position: static; margin: 0 44px 12px; z-index: 60;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  display: flex; align-items: flex-start; gap: 10px;
+  margin: 0; padding: 8px 10px; border-radius: 4px;
+  font-size: 12.5px; white-space: pre-wrap;
+  background: var(--banner-info-bg); border: 1px solid var(--banner-info-border); color: var(--banner-info-fg);
+}
+.banner--info { background: var(--banner-info-bg); border-color: var(--banner-info-border); color: var(--banner-info-fg); }
+.banner--success { background: var(--banner-success-bg); border-color: var(--banner-success-border); color: var(--banner-success-fg); }
+.banner--error { background: var(--banner-error-bg); border-color: var(--banner-error-border); color: var(--banner-error-fg); }
+.banner-text { flex: 1; }
+.banner-close {
+  flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 3px;
+  background: transparent; color: inherit; cursor: pointer; font: inherit; line-height: 1;
+}
+.banner-close::before { content: "\00d7"; font-size: 14px; }
+.banner-close:hover { background: var(--hover-bg); }
+
+/* ---------- bottom bar ---------- */
+.bottombar {
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  height: 66px; padding: 0 44px 12px;
+  background: var(--bottombar-bg);
+}
+.bar-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  flex: 1 1 0; max-width: 190px; height: 34px;
+  background: var(--btn-bg); border: 1px solid var(--btn-border); border-radius: 4px;
+  font-size: 13px; color: var(--btn-fg); cursor: pointer;
+}
+.bar-btn:hover { background: var(--btn-hover-bg); }
+.bar-btn[disabled] { color: var(--muted); cursor: default; opacity: 0.55; }
+.bar-btn[disabled]:hover { background: var(--btn-bg); }
+.bar-btn .ico { font-size: 12px; color: inherit; }
+
+/* ---------- menu ---------- */
+.menu {
+  position: absolute;
+  background: var(--menu-bg);
+  color: var(--menu-fg);
+  border: 1px solid var(--menu-border);
+  border-radius: 4px;
+  box-shadow: var(--shadow);
+  padding: 5px 0;
+  min-width: 190px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  z-index: 20;
+  font-size: 12.5px;
+}
+.menu-item {
+  position: relative;
+  display: flex; align-items: center; gap: 10px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  cursor: default;
+  white-space: nowrap;
+  color: var(--menu-fg);
+}
+.menu-item:hover, .menu-item.active, .menu-item:focus {
+  background: var(--menu-hover-bg); color: var(--menu-hover-fg); outline: none;
+}
+.menu-item .label { flex: 1; }
+.menu-item .mico { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: inherit; }
+.menu-item .arrow { color: inherit; font-size: 11px; }
+.menu-item .check { width: 12px; color: inherit; font-size: 11px; }
+.menu-item[aria-disabled="true"] { color: var(--muted); }
+.menu-sep { height: 1px; background: var(--menu-sep); margin: 4px 0; }
+.menu .submenu {
+  display: none;
+  /* Fixed: submenu tidak boleh terpotong oleh menu yang menggulir. Posisinya
+     dihitung main.ts dari ukuran item induk. */
+  position: fixed;
+  left: 0; top: 0;
+  background: var(--menu-bg); color: var(--menu-fg);
+  border: 1px solid var(--menu-border); border-radius: 4px;
+  box-shadow: var(--shadow);
+  padding: 5px 0; min-width: 220px;
+  max-height: calc(100vh - 16px); overflow-y: auto;
+}
+/* Submenu dibuka oleh hover dan oleh navigasi papan tik (kelas .open),
+   sehingga submenu tidak pernah tampil tanpa posisi yang dihitung. */
+.menu-item:hover > .submenu,
+.menu-item.open > .submenu { display: block; }
+/* Penanda bila submenu dibalik ke kiri item induk (posisi diatur main.ts). */
+.menu .submenu.flip { box-shadow: var(--shadow); }
+.menu .submenu.measure { display: block; visibility: hidden; }
+
+/* ---------- dialog ---------- */
+dialog {
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 16px;
+  width: min(480px, 92vw);
+  max-height: calc(100vh - 150px);
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+  /* Dialog berhenti di atas banner: pesan yang sama sudah ada di dalam
+     dialog, jadi banner tidak perlu tertutup separuh. */
+  margin-bottom: 86px;
+}
+#dialog-form { display: flex; flex-direction: column; max-height: calc(100vh - 182px); }
+dialog::backdrop { background: var(--overlay); }
+dialog h2 { margin: 0 0 12px; font-size: 14px; }
+.dialog-body { display: grid; gap: 10px; min-height: 0; overflow-y: auto; }
+.dialog-body label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.dialog-body input, .dialog-body select { font: inherit; padding: 5px 8px; border: 1px solid var(--control-border); border-radius: 4px; background: var(--input-bg); color: var(--fg); }
+.dialog-body .field-error { font-size: 11.5px; color: var(--banner-error-fg); }
+.dialog-body .field-error:empty { display: none; }
+.dialog-body input[aria-invalid="true"] { border-color: var(--banner-error-border); }
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: none;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-bg);
+}
+dialog button { font: inherit; padding: 5px 12px; border: 1px solid var(--btn-border); border-radius: 4px; background: var(--btn-bg); color: var(--btn-fg); cursor: pointer; }
+dialog button.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); }
+dialog button[disabled] { color: var(--muted); cursor: default; }
+dialog button.primary[disabled] {
+  background: var(--btn-bg); border-color: var(--btn-border); color: var(--muted);
+}
+
+/* Panel pembaruan: bilah progres dan tombol aksi. */
+progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent);
+}
+
+/* Tombol dan popover pembaruan di pojok kanan atas. Popover berada di
+   bodi dokumen dengan posisi fixed, supaya tidak tertutup tata letak lain. */
+.icon-btn.active { background: var(--hover-bg); }
+.update-popover {
+  position: fixed;
+  top: 78px;
+  right: 16px;
+  width: 280px;
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+  padding: 10px 12px 12px;
+  background: var(--panel-bg);
+  color: var(--panel-fg);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  z-index: 1000;
+  text-align: left;
+  pointer-events: auto;
+}
+.update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.update-head button {
+  position: relative;
+  z-index: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.update-status { margin: 0 0 8px; font-size: 12px; line-height: 1.45; color: var(--fg); }
+/* Peringatan yang harus terlihat tanpa interaksi apa pun: memasang pembaruan
+   menutup jendela Larasan, jadi pekerjaan yang belum disimpan bisa hilang.
+   Tooltip tombol saja tidak cukup karena pengguna tidak melayang di atasnya. */
+.update-note { margin: 0 0 8px; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+.update-bar { width: 100%; height: 8px; accent-color: var(--accent); margin-bottom: 8px; }
+.update-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+
+/* ---------- panel penyiapan komponen ---------- */
+.setup-list { display: flex; flex-direction: column; gap: 4px; }
+.setup-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.setup-name { color: inherit; }
+.setup-state { font-size: 12px; color: var(--muted); }
+.setup-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.setup-actions input { width: 140px; }
+
+/* Panel yang tingginya mengikuti isi: batas maksimum, lalu menggulir. */
+/* Preferences memuat banyak bagian: mulai lebih tinggi supaya isinya tidak
+   langsung habis di bawah judul. */
+.panel.panel-tall { top: 84px; }
+
+.panel.panel-auto {
+  bottom: auto;
+  max-height: calc(100% - 200px);
+}
+.panel.panel-auto .panel-body { overflow-y: auto; }
+
+/* ---------- aksesibilitas: target sentuh, status, kontras ---------- */
+.icon-btn {
+  min-width: 24px;
+  min-height: 24px;
+}
+.svc-state { font-size: 11px; color: var(--muted); }
+.svc-flag { color: var(--flag); }
+.bar-btn .ico svg, .svc-flag svg, .icon-btn svg { color: inherit; }
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* Baris komponen dua tingkat: nama dan kontrol di atas, pesan validasi di bawah. */
+.setup-row-block { display: block; }
+.setup-row-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.setup-row-block .field-error:empty { display: none; }
+.setup-row-block .field-error:not(:empty) { display: block; margin-top: 4px; }
+.help-heading { margin: 0 0 2px; font-size: 12.5px; font-weight: 600; color: var(--fg); }
+.panel-body .help-heading:not(:first-child) { margin-top: 12px; }
+
+/* ---------- panel keadaan port ---------- */
+.port-rows { display: flex; flex-direction: column; }
+.port-row {
+  display: grid;
+  grid-template-columns: 90px 1fr 80px;
+  gap: 12px;
+  align-items: center;
+  height: 28px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.port-row.current { background: var(--accent-soft); }
+.port-label { font-variant-numeric: tabular-nums; color: var(--fg); }
+.port-state, .port-free { color: var(--muted); }
+
+/* ---------- dialog situs baru ---------- */
+.dialog-row { display: grid; gap: 4px; margin-bottom: 10px; }
+.dialog-row label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.dialog-info { display: grid; gap: 2px; margin: 2px 0 10px; font-size: 12px; color: var(--muted); }
+.dialog-info p { margin: 0; }
+.dialog-body label.dialog-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg); margin-bottom: 10px; }
+.dialog-body label.dialog-check input { width: 16px; height: 16px; padding: 0; flex: none; }
+.steps { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 4px; font-size: 12.5px; }
+.steps li[data-state="done"] { color: var(--status-ok); }
+.steps li[data-state="running"] { color: var(--fg); font-weight: 600; }
+.steps li[data-state="failed"] { color: var(--status-failed); }
+.steps li[data-state="skipped"] { color: var(--muted); }
+.step-error { display: block; font-size: 11.5px; color: var(--status-failed); }
+.dialog-error { margin: 0; font-size: 12px; color: var(--banner-error-fg); }
+
+/* ---------- bagian Startup ---------- */
+.startup-body { display: grid; gap: 6px; }
+.startup-row { align-items: flex-start; }
+.startup-row input[type="checkbox"] { width: 16px; height: 16px; margin-top: 2px; flex: none; }
+.startup-text { display: grid; gap: 2px; }
+.startup-text strong { font-size: 13px; font-weight: 600; color: var(--fg); }
+.startup-status { font-size: 11.5px; color: var(--muted); padding-left: 26px; }
+.startup-matrix { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+.startup-matrix th {
+  padding: 0 10px 6px 0; text-align: left;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+}
+.startup-matrix td { padding: 7px 10px 7px 0; border-top: 1px solid var(--border); color: var(--muted); vertical-align: top; }
+.startup-matrix td:first-child { color: var(--fg); font-weight: 600; }
+.startup-matrix td.current { background: var(--accent-soft); color: var(--accent-strong); }
+
+/* ---------- halaman detail situs ---------- */
+/* Cincin fokus di kepala panel situs: latarnya --primary-bg, jadi cincin
+   memakai putih (5,47:1). --focus tidak diubah karena dipakai di latar biasa. */
+.site-detail-head :focus-visible { outline: 2px solid var(--focus-on-primary); outline-offset: 2px; }
+.site-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: -12px -14px 14px;
+  padding: 12px 16px 14px;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+}
+/* Remah "Sites" adalah tombol kembali ke daftar situs. Ia tetap satu baris
+   penuh di atas nama situs supaya kepala panel tidak bergeser, dan hiasan
+   tombolnya dibuang supaya bentuknya tetap remah. Opacity 1 memberi putih
+   penuh: 5,47:1 di atas --primary-bg, lolos ambang 4,5:1 pada 11 px. */
+.site-crumb {
+  flex: 1 0 100%; margin: 0; padding: 0; border: 0; background: none;
+  font: inherit; font-size: 11px; text-align: left; cursor: pointer;
+  color: var(--primary-fg); opacity: 1; position: relative;
+}
+/* Sasaran klik 23 px tanpa mengubah tinggi baris: pola yang sama dengan
+   .toggle::before. */
+.site-crumb::before { content: ""; position: absolute; inset: -5px -4px; }
+.site-crumb:hover { text-decoration: underline; }
+.site-detail-main { flex: 1 1 240px; display: grid; gap: 3px; }
+.site-detail-name { margin: 0; font-size: 20px; font-weight: 600; color: var(--primary-fg); }
+.link-btn.site-detail-address {
+  justify-self: start;
+  font-size: 12.5px;
+  color: var(--primary-fg);
+  text-decoration: underline;
+}
+.link-btn.site-detail-address[disabled] { color: var(--primary-fg); opacity: 0.7; text-decoration: none; }
+.site-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.site-detail-actions .panel-btn {
+  background: var(--panel-bg);
+  border-color: var(--panel-bg);
+  color: var(--accent-strong);
+}
+.site-detail-actions .panel-btn:hover { background: var(--panel-bg); text-decoration: underline; }
+.site-detail-actions .panel-btn[disabled] { background: transparent; border-color: var(--primary-fg); color: var(--primary-fg); opacity: 0.65; }
+.site-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.site-card { display: grid; gap: 3px; align-content: start; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; }
+.site-card-label { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.site-card-value { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
+.site-card-hint { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+.site-card .panel-btn { justify-self: start; margin-top: 6px; }
+/* Peringatan satu situs di panel detail: satu baris, tidak menutupi tombol. */
+.site-detail-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.site-detail-warning-icon { display: inline-flex; flex: none; margin-top: 2px; }
+.site-detail-warning-icon svg { width: 13px; height: 13px; }
+/* Berkas dan catatan: dua kartu berdampingan di jendela lebar, menumpuk
+   (Berkas dulu) di jendela sempit. */
+.site-detail-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+  align-items: start;
+}
+.site-detail-card { gap: 5px; }
+.site-files { display: grid; gap: 0; max-height: 260px; overflow-y: auto; margin-top: 2px; }
+.site-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 66px 148px;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.site-file:first-child { border-top: 0; }
+.site-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.site-file.is-folder .site-file-name { font-weight: 600; }
+.site-file-size, .site-file-time {
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: right;
+  white-space: nowrap;
+}
+.site-notes {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 96px;
+  resize: vertical;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--input-bg);
+  color: var(--fg);
+}
+.site-notes-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* Proses dari Procfile: satu baris per entri, perintahnya dipotong dengan
+   elipsis (lengkap di tooltip) supaya baris tidak pernah jadi dua tingkat. */
+.site-processes { margin-top: 12px; }
+.site-process-list { display: grid; gap: 0; margin-top: 2px; }
+.site-process {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 62px auto;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.site-process:first-child { border-top: 0; }
+.site-process-name { font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-process-command {
+  color: var(--muted);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.site-process-state { color: var(--muted); font-size: 11.5px; text-align: right; white-space: nowrap; }
+.site-process.is-running .site-process-state { color: var(--status-ok); }
+/* Dua tombol di satu baris proses; barisnya tetap setinggi 26 px. */
+.site-process-actions { display: inline-flex; gap: 6px; align-items: center; }
+/* Log proses tampil di bawah barisnya, membungkus, dan bisa digulir: satu
+   baris log panjang tidak boleh melebarkan panel. */
+.site-process-log {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+  border-radius: 6px;
+}
+.site-process .link-btn { font-size: 12px; }
+/* Tombol composer di kartu PHP: aksi kedua, sebaris, tidak menonjol. */
+.composer-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+/* Kartu Public link: dua tombol sejajar seperti kartu PHP, bukan teks yang
+   menempel satu sama lain. */
+.ngrok-site { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+.ngrok-site .link-btn { font-size: 12px; }
+.ngrok-site .site-card-hint { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.ngrok-site-link { flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere; }
+.composer-actions .link-btn { font-size: 12px; }
+.composer-status { margin: 0; overflow-wrap: anywhere; }
+.site-notes-status { margin: 0; }
+@media (max-width: 980px) {
+  .site-detail-head { gap: 6px 10px; padding: 10px 12px 12px; }
+  .site-detail-name { font-size: 17px; }
+  .site-detail-actions { gap: 6px; }
+  .site-cards { gap: 8px; }
+  .site-card { padding: 8px 10px; }
+  .site-card-hint { font-size: 11px; }
+  /* Jendela sempit: Berkas dan Catatan menumpuk, dan kolom waktu ubah hilang
+     supaya nama berkas tetap terbaca. */
+  .site-detail-columns { grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+  .site-file { grid-template-columns: minmax(0, 1fr) 62px; }
+  .site-file-time { display: none; }
+  .site-notes { min-height: 76px; }
+  .site-process { grid-template-columns: 74px minmax(0, 1fr) 56px auto; gap: 8px; }
+}
+
+/* ---------- bagian Preferences ---------- */
+/* Satu bagian: judul, satu baris penjelasan, isian, lalu aksinya sendiri.
+   Bagian dipisah garis tipis supaya tidak semuanya berbobot sama. */
+.settings-section {
+  padding: 0 0 12px;
+  margin: 0 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-section:last-of-type { border-bottom: 0; margin-bottom: 0; }
+.settings-title {
+  margin: 0 0 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.settings-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.settings-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 8px; }
+.field-hint { font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+/* Save dan Cancel tetap terjangkau walau daftar bagian memanjang. */
+.panel-body.settings-body { padding-bottom: 0; }
+.settings-footer {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -14px;
+  padding: 10px 14px;
+  background: var(--panel-bg);
+  border-top: 1px solid var(--border);
+}
+
+/* Tombol aksi di panel (Save, Cancel). Kelas link-btn tetap dipakai supaya
+   penguji yang mencari tombol lewat .link-btn tidak perlu diubah; panel-btn
+   yang menentukan tampilannya. */
+.panel-btn {
+  font-size: 13px;
+  padding: 4px 12px;
+  border: 1px solid var(--btn-border);
+  border-radius: 4px;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  cursor: pointer;
+}
+.panel-btn:hover { background: var(--btn-hover-bg); text-decoration: none; }
+.panel-btn.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-fg); }
+.panel-btn.primary:hover { background: var(--primary-bg); text-decoration: none; }
+.panel-btn[disabled],
+.panel-btn.primary[disabled] {
+  background: var(--btn-bg);
+  border-color: var(--btn-border);
+  color: var(--muted);
+  cursor: default;
+}
+
+/* ------------------------------------------------------------ jendela
+   Jendela Larasan tidak memakai bingkai bawaan Windows (decorations: false),
+   jadi tepi untuk mengubah ukuran harus disediakan sendiri: delapan jalur
+   tipis di pinggir jendela yang memanggil start_resize_dragging. Tanpa ini
+   jendela terlihat terkunci walau resizable: true. */
+.resize-edge {
+  position: fixed;
+  z-index: 60;
+  background: transparent;
+}
+/* C08: tepi tidak boleh menutupi tombol jendela. Tepi atas dan sudut atas
+   diberi jarak dari tombol minimize/maximize/Close; sudut juga menjauh 6 px
+   dari sudut jendela, karena tombol Close duduk tepat di sana. */
+.resize-edge.n { top: 0; left: 12px; right: 116px; height: 4px; cursor: ns-resize; }
+.resize-edge.s { bottom: 0; left: 12px; right: 12px; height: 4px; cursor: ns-resize; }
+.resize-edge.e { top: 8px; bottom: 8px; right: 0; width: 4px; cursor: ew-resize; }
+.resize-edge.w { top: 8px; bottom: 8px; left: 0; width: 4px; cursor: ew-resize; }
+.resize-edge.ne { top: 34px; right: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+.resize-edge.nw { top: 6px; left: 6px; width: 8px; height: 8px; cursor: nwse-resize; }
+.resize-edge.se { bottom: 0; right: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+.resize-edge.sw { bottom: 0; left: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+
+/* C1: baris log yang dipotong backend ditandai, bukan dipotong diam-diam.
+   Warnanya dari variabel tema, seperti aturan lain di berkas ini. */
+.log-line { display: inline; }
+.log-cut { color: var(--warn-fg); font-style: italic; }
+
+/* Ikon aplikasi di layar sambutan: berkas yang sama dengan ikon jendela,
+   ukurannya mengikuti penanda merek di tombol Menu. */
+.first-logo {
+  width: 46px; height: 46px;
+  border-radius: 10px;
+  display: block;
+  margin: 0 0 10px;
+  flex: none;
+}
+
+/* --------------------------------------------------------- ukuran jendela
+   Jendela bisa diperkecil sampai 860x560 dan diperbesar sampai layar penuh.
+   Daftar situs adalah bagian yang tumbuh: dengan banyak situs ia memakai
+   tinggi yang tersedia dan menggulir di dalam dirinya, bukan mendorong
+   daftar service keluar jendela. Bagian lain setinggi isinya. */
+.sites-block {
+  /* Tinggi mengikuti isinya: daftar situs yang panjang membuat halaman
+     menggulir di dalam area dashboard, bukan menimpa daftar service di
+     bawahnya. */
+  flex: 0 0 auto;
+}
+
+/* Di lebar minimum, jarak tepi halaman dikurangi supaya isi tidak perlu
+   digulir ke samping; tata letak lain tidak berubah. */
+@media (max-width: 980px) {
+  /* padding-bottom ikut ruang spanduk: aturan ini menimpa padding di atas,
+     jadi tanpa calc spanduk kembali menutupi baris terakhir di lebar ini. */
+  .dashboard { padding: 8px 24px calc(16px + var(--banner-space)); }
+  .panel { max-width: calc(100vw - 24px); }
+}
+@media (max-width: 900px) {
+  .dashboard { padding: 8px 16px calc(16px + var(--banner-space)); }
+  .site-search input { width: 150px; }
+}
+
+
+/* --------------------------------------------------- tata letak lebar
+   Dulu isi dibatasi 1240 px, jadi jendela 1440 menyisakan pita 100 px di
+   kiri dan kanan dan jendela 1920 menyisakan 340 px (35 persen). Batas
+   dinaikkan ke 1800 px, dan pada jendela lebar daftar situs serta Services
+   ditaruh berdampingan supaya keduanya terlihat tanpa menggulir. */
+@media (min-width: 1400px) {
+  .dashboard {
+    display: grid;
+    /* Kolom kanan harus memuat satu baris service utuh, termasuk tombol
+       "Set token..." dan "no token" pada baris ngrok; 340-460 px membuat
+       sakelar terdorong keluar jendela dan dashboard bisa digeser.
+       Kolom kiri memuat satu baris situs utuh: baris situs minimal 574 px
+       (104 + 126 + 104 + 52 + 68 + 60 + lima celah 12 + padding 8). Jadi
+       kedua kolom baru dipakai kalau 88 + 574 + 28 + 700 = 1390 px muat,
+       yaitu mulai 1400 px. Di 1200-1365 px kolom situs tinggal 384 px dan
+       kelebihannya melimpah menimpa kartu Services. */
+    /* Batas atas kolom kanan 640 px. Hitungannya pada 1400 px:
+       1400 - 88 (padding dashboard) - 28 (celah) - 640 = 644 px untuk kolom
+       situs, sedangkan satu baris situs butuh 582 px (104+126+104+52+68+60
+       kolom + lima celah 12 + padding 8). Kelonggaran 62 px. Dengan batas 700
+       (versi 0.1.11) kolom situs hanya 584 px dan kelonggarannya 2 px, jadi
+       satu label tambahan sudah cukup untuk membuatnya melimpah lagi.
+       1400 px adalah lebar jendela yang realistis di laptop Windows, jadi dua
+       kolom tetap aktif di sana. */
+    grid-template-columns: minmax(0, 1fr) minmax(560px, 640px);
+    grid-template-areas:
+      "head head"
+      "sites services";
+    align-content: start;
+    column-gap: 28px;
+  }
+  .page-head { grid-area: head; }
+  .sites-block { grid-area: sites; }
+  .services-block { grid-area: services; }
+  /* Di jendela lebar panduan tetap menempati kolom situs, bukan baris baru di
+     bawah kedua kolom: kolom itu kosong saat belum ada situs. */
+  .dashboard > .first-run { grid-area: sites; }
+}
+
+/* Di jendela sempit blok Services memang sudah berada sebelum daftar situs di
+   DOM, jadi tidak perlu aturan order: urutan fokus, urutan baca pembaca layar,
+   dan urutan visual sama. */
+
+/* Dua tautan aksi di kotak kegagalan (Show full log, Open Apache folder)
+   perlu jarak supaya tidak terbaca sebagai satu kalimat. */
+.svc-failure .link-btn + .link-btn { margin-left: 14px; }
+
+/* Keadaan 1 (katalog): kartu penuh pemindahan folder data gagal. */
+.dash-error .keadaan-judul { font-size: var(--fs-200, 20px); font-weight: 600; margin: 0 0 var(--sp-3, 6px); color: var(--text); }
+.keadaan-jaminan {
+  margin: 0 0 var(--sp-4, 10px);
+  padding: var(--sp-4, 10px);
+  border-left: 3px solid var(--accent);
+  background: var(--surface-alt);
+  border-radius: 4px;
+  font-size: var(--fs-125, 12.5px);
+  color: var(--text);
+}
+.keadaan-ket { margin: 0 0 var(--sp-4, 10px); font-size: var(--fs-125, 12.5px); color: var(--muted); }
+.keadaan-paths { margin: 0 0 var(--sp-4, 10px); display: grid; grid-template-columns: max-content 1fr; gap: 2px var(--sp-4, 10px); }
+.keadaan-paths dt { font-size: var(--fs-115, 11.5px); color: var(--muted); }
+.keadaan-paths dd { margin: 0; font-family: var(--mono); font-size: var(--fs-115, 11.5px); color: var(--text); overflow-wrap: anywhere; }
+.keadaan-actions { margin-bottom: var(--sp-4, 10px); }
+/* C07: di jendela pendek (mis. 150% pada layar kecil) tombol kartu keadaan
+   harus tetap terjangkau tanpa menggulir lebih dulu. Barisnya menempel di
+   dasar area gulir, jadi tombol tidak pernah berada di bawah tepi jendela. */
+.dash-error .keadaan-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-top: 4px;
+  background: var(--panel-bg);
+}
+/* Jendela pendek (mis. 150% di layar kecil): kalimat penjelas dan daftar path
+   dilipat ke dalam Details, supaya tombol kartu keadaan tetap terjangkau tanpa
+   menggulir. Isinya tidak hilang: kalimat lengkapnya tetap ada di Details. */
+@media (max-height: 420px) {
+  .dash-error .keadaan-ket,
+  .dash-error .keadaan-paths,
+  .dash-error .keadaan-saran { display: none; }
+  /* Details dilipat juga di jendela sangat pendek: isinya sudah disebut di
+     baris tombol (dua jalan keluar) dan di banner, dan tanpa ini tombol
+     terakhir tetap berada di bawah tepi jendela. */
+  .dash-error .keadaan-details { display: none; }
+}
+/* Kartu keadaan menggulir di dalam dirinya sendiri kalau isinya lebih tinggi
+   dari jendela, dan blok Details yang terbuka punya tinggi terbatas. Tanpa itu
+   tombol di dalam Details berada di luar tepi jendela pada 150%. */
+.dash-error { max-height: calc(100vh - 20px); overflow: auto; }
+.dash-error .keadaan-details { max-height: 96px; overflow: auto; }
+.keadaan-saran { margin: 0 0 var(--sp-4, 10px); font-size: var(--fs-115, 11.5px); color: var(--muted); }
+.keadaan-details { font-size: var(--fs-115, 11.5px); color: var(--muted); }
+.keadaan-details summary { cursor: pointer; }
+.keadaan-rincian { margin: var(--sp-3, 6px) 0; font-family: var(--mono); font-size: var(--fs-115, 11.5px); color: var(--text); overflow-wrap: anywhere; }
+.keadaan-salin { font: inherit; padding: 3px 10px; border-radius: 4px; border: 1px solid var(--btn-border); background: var(--btn-bg); color: var(--btn-fg); cursor: pointer; }
+
+/* Keadaan 3 (katalog): blok hosts hanya-baca di dalam panel. */
+.hosts-keadaan {
+  margin: 0 0 var(--sp-4, 10px);
+  padding: var(--sp-4, 10px);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--galat, #B3261E);
+  border-radius: 4px;
+  background: var(--galat-latar, #FDECEC);
+}
+.hosts-keadaan h3 { margin: 0 0 var(--sp-2, 4px); font-size: var(--fs-150, 15px); font-weight: 600; color: var(--text); }
+.hosts-jaminan { margin: 0 0 var(--sp-2, 4px); font-size: var(--fs-125, 12.5px); color: var(--text); }
+.hosts-path { margin: 0 0 var(--sp-2, 4px); font-family: var(--mono); font-size: var(--fs-115, 11.5px); color: var(--text); overflow-wrap: anywhere; }
+.hosts-actions { display: flex; gap: var(--sp-3, 6px); margin: 0 0 var(--sp-2, 4px); }
+.hosts-actions button { font: inherit; font-size: var(--fs-125, 12.5px); padding: 6px 14px; border-radius: 4px; border: 1px solid var(--btn-border); background: var(--btn-bg); color: var(--btn-fg); cursor: pointer; }
+.hosts-actions button.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: var(--primary-bg); }
+.hosts-actions button[disabled] { opacity: .5; cursor: default; }
+.hosts-keterangan { margin: 0; font-size: var(--fs-115, 11.5px); color: var(--muted); }
+.hosts-galat { margin: var(--sp-2, 4px) 0 0; font-size: var(--fs-115, 11.5px); color: var(--galat, #B3261E); }
+
+/* Jendela pendek (mis. 860x560): kartu kegagalan pemindahan harus muat tanpa
+   menggulir, karena tombolnya satu-satunya jalan keluar. Padding dan jarak
+   dikecilkan, ukuran huruf badan tetap terbaca. */
+@media (max-height: 640px) {
+  .dash-error { padding: 10px 12px; }
+  .dash-error .keadaan-judul { font-size: var(--fs-150, 15px); margin: 0 0 var(--sp-2, 4px); }
+  .keadaan-jaminan { margin: 0 0 var(--sp-2, 4px); padding: var(--sp-2, 4px) var(--sp-3, 6px); font-size: var(--fs-115, 11.5px); }
+  .keadaan-ket { margin: 0 0 var(--sp-2, 4px); font-size: var(--fs-115, 11.5px); }
+  .keadaan-paths { margin: 0 0 var(--sp-2, 4px); gap: 1px var(--sp-3, 6px); }
+  .keadaan-actions { margin-bottom: var(--sp-2, 4px); }
+  .keadaan-saran { margin: 0 0 var(--sp-2, 4px); }
+  .keadaan-details { margin-top: var(--sp-2, 4px); }
+  .keadaan-rincian { margin: var(--sp-2, 4px) 0; }
+}
+
+/* Salinan lain berjalan: daftar situs dan kepala tabelnya tidak boleh tampil
+   di bawah kartu, termasuk kalau polling memicu render ulang. */
+body.konflik-instance #site-list,
+body.konflik-instance #site-head,
+body.konflik-instance #sites-empty,
+/* Layar ini berarti "tidak ada yang terjadi, tidak ada yang berubah": judul
+   Services dan tombol Stop all tidak boleh bisa diklik di atasnya. Yang
+   disembunyikan hanya kepala bagian dan daftar layanan; kartu konfliknya
+   sendiri ada di dalam blok yang sama dan harus tetap tampil. */
+body.konflik-instance .services-block .section-head,
+body.konflik-instance .services-block #service-list { display: none !important; }
+
+/* Layar kegagalan migrasi: menutupi daftar situs sampai pengguna memilih. */
+.migrasi-panel { max-width: 620px; margin: 24px auto; padding: 18px 20px; border: 1px solid var(--border); border-left: 4px solid var(--banner-error-fg, #B3261E); border-radius: 8px; background: var(--panel-bg, #FFFFFF); }
+.migrasi-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--fg); }
+.migrasi-body { margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--teks-redup, #5B616E); overflow-wrap: anywhere; }
+.migrasi-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.settings-warning-text { margin: 0 0 8px; }
+.keadaan-aksi-kecil { display: flex; gap: var(--sp-3, 6px); flex-wrap: wrap; margin: var(--sp-3, 6px) 0; }
+
+/* Kartu Deploy di panel situs: dua kolom isian, dua tombol, satu baris status,
+   dan daftar temuan selebar kartu. */
+.site-deploy-input {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--control-border);
+  background: var(--input-bg);
+  color: inherit;
+  font: inherit;
+}
+
+.site-deploy-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.site-deploy-status {
+  margin-top: 8px;
+  word-break: break-all;
+}
+
+.site-deploy-list .site-file {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.site-deploy-list .site-file.is-warning .site-file-size {
+  color: var(--warn-fg);
+}
