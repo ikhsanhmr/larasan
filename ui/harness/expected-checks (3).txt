@@ -1,0 +1,354 @@
+# Daftar pemeriksaan yang harus dijalankan harness, satu nama per baris.
+#
+# Berkas ini yang jadi patokan, bukan hasil jalannya. Patokan yang dihitung
+# dari sumber tidak bisa menangkap pemeriksaan yang dihapus: jumlahnya ikut
+# mengecil dan hasilnya tetap hijau. Di sini nama yang hilang tetap terlihat
+# sebagai nama yang tidak muncul, dan pemeriksaan baru yang tidak terdaftar
+# membuat harness gagal sampai namanya ditambahkan dengan sengaja.
+#
+# Baris kosong dan baris yang mulai dengan # diabaikan.
+komponen: folder versi tanpa program disebut apa adanya
+backup otomatis dipanggil sekali saat aplikasi dibuka
+sakelar 34x18 muat di baris 28 px
+Quick app hanya menawarkan Blank project dan Laravel
+dialog Quick App satu kolom nama tanpa checksum
+dialog dibuka tanpa pesan galat merah
+Run aktif setelah nama diisi
+quick_app menerima kind dan nama saja
+banner pesan sukses bertahan
+TLD bertitik ditolak di kolomnya
+TLD tanpa titik diterima
+Save tanpa perubahan tidak mengirim apa pun
+Save nonaktif berupa tombol, bukan tautan
+Preferences punya tombol pilih port di dekat kolom port
+tombol pilih port mati saat service menyala
+alasan tombol mati juga ada di title
+ganti tema mengirim pengaturan lengkap
+tema gelap terpasang
+Preferences: kotak Download updates automatically ada dan menyala
+simpan mengirim auto_download_updates
+mematikan unduhan otomatis ikut tersimpan
+Preferences: tombol Bersihkan sisa PostgreSQL ada
+Preferences: pembersihan memanggil clean_postgres_remnants dan hasilnya tampil
+Preferences: banner menyebut sisa PostgreSQL dihapus
+menu klik kanan dijepit ke jendela
+menu punya role dan item bisa difokus
+panel tidak menutupi banner
+teks log memakai warna terang di tema gelap
+panel log punya tombol Refresh
+sync: Apache disebut restarted, bukan reloaded
+sync: Nginx disebut reloaded
+sync: konfigurasi tidak berubah tidak mengaku restart
+sync: web server berhenti disebut apa adanya
+sync: tanpa web server terpasang disebut
+sync: folder terlewat dihitung dan dinamai
+sync: laporan tanpa field reload tidak menebak
+sync: galat engine ditampilkan apa adanya
+Sites tanpa sync tidak mengarang daftar, tapi menyediakan tombol
+Sites: tombol Sync sites now memakai laporan yang sama
+Sites: tombol sync tetap ada setelah sync pertama
+Sites: Pause menyertakan hasil sync
+tombol pilih port hidup saat semua service berhenti
+tombol pilih port menampilkan status bekerja dan tidak mengirim dua perintah
+catatan port tampil sebagai banner
+catatan port tampil di baris status Preferences
+nilai Port HTTP di form ikut diperbarui tanpa menutup Preferences
+tombol pilih port pulih setelah selesai
+semua port kosong dilaporkan dengan jelas
+galat pilih port tampil apa adanya dan tombol hidup lagi
+Database: daftar backup dari manifest hanya menawarkan berkas berukuran
+Database: nama database tujuan ditampilkan
+Database: tombol Restore ada
+Database: konfirmasi menyebut data saat ini akan ditimpa
+Database: nama database yang salah menahan restore
+Database: restore_database menerima engine, database, berkas, dan konfirmasi
+Database: hasil restore menyebut cadangan pengaman
+Database: backup PostgreSQL ditawarkan di daftar pulihkan
+Database: tombol Restore mengirim mesin postgres untuk dump PostgreSQL
+ngrok: tanpa token barisnya tetap ada dengan tombol Set token
+ngrok: dengan token tersimpan barisnya muncul dan keadaan token terbaca
+ngrok: token dikirim sebagai kolom rahasia dan tidak ditampilkan lagi
+ngrok: penanda token berubah jadi token set sesudah disimpan
+ngrok: URL publik tampil saat tunnel menyala
+hosts: pratinjau hosts bisa dibuka dari Preferences
+Database: ukuran backup kecil tampil dalam byte, bukan 0.0 MB
+Database: backup besar tetap tampil dalam MB
+Database: backup kosong tidak ditawarkan untuk dipulihkan
+Database: berkas kosong disebut di catatan panel
+Database: restore yang gagal karena cadangan pengaman tampil apa adanya
+Database: tanpa daftar backup tidak ada tombol setengah jadi
+Database: galat daftar backup menyebut langkah berikutnya
+Database: manifest kosong menyebut cara membuat backup
+Preferences: tanpa sisa, pesannya jelas
+Preferences: pembersihan yang gagal ditampilkan apa adanya
+menu profil menawarkan lima profil bawaan
+klik profil memanggil start_profile
+banner profil menyebut hasilnya apa adanya
+panel profil jujur saat tidak ada profil yang cocok
+panel profil menampilkan profil yang sedang aktif
+profil yang gagal dilaporkan sebagai galat
+profil: tombol Stop profile muncul di profil yang sedang berjalan
+profil: Stop profile minta konfirmasi dulu, menyebut profil dan layanannya
+profil: sesudah dikonfirmasi, stop_profile dipanggil dengan nama profilnya
+profil: konfirmasi menyebut layanan yang dipakai profil lain yang berjalan
+profil: profil yang tidak berjalan tidak menawarkan Stop profile
+Sites: tombol Enable HTTPS ada untuk situs tanpa sertifikat
+Enable HTTPS memanggil make_cert untuk situs itu
+banner menyebut HTTPS aktif dan hasil sync-nya
+panel Sites menampilkan URL https setelah sertifikat dibuat
+header: Help dan About berupa teks, bukan ikon tunggal
+header: setiap tombol punya tooltip dan aria-label yang menyebut aksinya
+service: titik keadaan menyala dan berhenti berbeda warna
+service: Apache punya alamat yang bisa diklik
+service: klik alamat membuka peramban
+service: tautan View log membuka log service itu, 200 baris, dengan tombol muat ulang
+service: yang gagal menyala ditandai gagal dan menjelaskan dirinya di barisnya
+service: baris gagal menyediakan jalan ke log penuh
+Preferences: bagian bernama, bukan satu daftar datar
+Preferences: TLD, Port PHP FastCGI dan Keep backups punya penjelasan satu baris
+Preferences: tiap bagian yang punya aksi menampilkan tombolnya sendiri
+Preferences: Save dan Cancel tetap di kaki panel
+Preferences: Check for updates membuka popover pembaruan
+situs: satu baris per situs dengan nama, alamat, folder, PHP dan HTTPS
+situs: ringkasan menyebut jumlah situs dan layanan yang berjalan
+situs: tiap baris punya tombol peramban dan folder
+situs: alamat membuka peramban
+situs: situs yang dijeda tidak bisa dibuka
+situs: pencarian menyaring daftar
+situs: pencarian tanpa hasil menyebut cara membersihkannya
+situs: Clear search mengembalikan daftar
+situs: HTTPS menyala tampil sebagai lencana bergembok dan berteks
+situs: HTTPS mati ditulis apa adanya
+layanan: chip port membuka keadaan port
+situs baru: satu dialog dengan nama, TLD dan HTTPS
+situs baru: nama tidak sah ditolak validasi aplikasi
+situs baru: nama yang sudah dipakai ditolak
+situs baru: nama sah membuka tombol Create site
+situs baru: folder, vhost, hosts lalu peramban dijalankan berurutan
+situs baru: setiap langkah selesai atau dilewati dengan alasannya
+situs baru: hasil akhirnya disebut di banner
+situs baru: dialog tertutup setelah selesai
+kegagalan start Apache menawarkan buka folder Apache
+pemasangan ulang Apache dijelaskan di banner
+Repair mengirim checksum null dan versi yang terisi
+kolom versi di panel Components terisi versi aktif
+kolom checksum terisi checksum bawaan untuk versi terpasang
+tata letak lebar: tidak ada gulir mendatar dan semua sakelar service terlihat
+tata letak 860: tindakan baris ngrok utuh dan tidak bertumpuk dengan kolom sakelar
+lebar 1200 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+lebar 1280 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+lebar 1366 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+lebar 1400 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+lebar 1440 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+lebar 1600 px: tidak ada tumpang tindih dan tidak ada gulir mendatar
+banner tidak menggeser isi halaman
+zoom: perbesaran berhenti di batas dan tidak melewatinya
+zoom: Ctrl+0 mengembalikan ke 100 persen
+zoom: menu punya tombol reset ke 100 persen
+pembaruan: peringatan aplikasi akan ditutup terlihat tanpa interaksi
+pembaruan: tidak ada tombol Install now di popover
+pembaruan: keadaan siap menjelaskan pemasangan otomatis
+menu: Tab menutup menu dan tidak berhenti di body atau tombol jendela
+menu: Escape menutup menu walau fokus sudah di luar menu
+dialog New site: 40 Tab tidak pernah keluar ke body
+dialog punya nama aksesibel
+panel: punya nama, menerima fokus, dan Escape menutupnya
+layar sambutan menampilkan ikon aplikasi
+penanda merek memakai berkas ikon resmi
+chip judul jendela memakai ikon yang sama, bukan kotak warna
+judul jendela adalah daerah geser
+tepi jendela memanggil start_resize_dragging
+pertama kali: tiga langkah panduan, bukan daftar kosong
+pertama kali: langkahnya web server, PHP, lalu situs pertama
+Database: tombol Back up MariaDB now membuat backup database yang dipakai
+Database: hasil backup disebut di banner
+bar bawah diganti ringkasan halaman
+menu memuat aksi yang dulu di bar bawah
+Startup: dua centang terpisah dan yang pertama dibaca dari autostart()
+Startup: mengubah centang memanggil set_autostart dengan nilai barunya
+Startup: tabel penjelasan menyorot satu kemungkinan yang berlaku
+detail situs: dibuka dari nama situs dengan tiga aksi dan tujuh kartu
+blok hosts hanya-baca dirender dan bisa diklik pada 860x560
+blok hosts hanya-baca dirender dan bisa diklik pada 150 persen (573x373)
+lencana ekstensi 'not loaded' terbaca di tema gelap
+kartu salinan lain berjalan tampil saat jendela dibuka tanpa tindakan pengguna
+kartu kegagalan pemindahan muat di 860x560 dan tombolnya terlihat
+zoom 150 persen di 860x560: seluruh isi terjangkau dan tombol judul, menu, blok hosts tetap bisa diklik
+tombol maximize berubah menjadi Restore saat maximize dan kembali saat normal
+bilah judul menggeser jendela dan tombolnya tidak ikut menyeret
+permukaan kerangka memakai token yang sama dengan dua aplikasi lain
+detail situs: keterangan PHP tidak mengklaim ketersediaan versi per situs
+detail situs: Open in browser membuka alamat situs
+detail situs: SQLsan mati dengan alasan saat MariaDB berhenti
+Berkas: daftar satu tingkat dari list_site_files, urut seperti dikirim backend
+Berkas: folder dibedakan dari berkas dan ukurannya terbaca
+Berkas: waktu ubah tampil dan entri tanpa waktu dibiarkan kosong
+Catatan: berkas yang belum ada dibaca sebagai catatan kosong, bukan galat
+Catatan: Save mengirim isi kotak catatan dan menandai waktu tersimpan
+ngrok: kartu situs menyebut belum ada tunnel dan tidak menampilkan tautan
+ngrok: Copy link saat tunnel mati menyalin pesan, bukan tautan lama
+composer: dua tombol di kartu PHP, bukan aksi utama
+composer: install mengirim aksi install dan menyebut berkas lognya
+composer: hasil yang berhasil menyebut skrip proyek dilewati
+composer: jalan ke log membuka folder logs
+proses: situs tanpa Procfile tidak menampilkan bagian Processes
+composer: penolakan backend tampil apa adanya dan statusnya jujur
+composer: keluaran gagal menyebut kode keluar dan berkas lognya
+proses: bagian Processes tampil dari list_site_services
+proses: keadaan berjalan atau berhenti terbaca, perintah dipotong dengan tooltip lengkap
+proses: entri berhenti menawarkan Start, entri menyala menawarkan Stop
+proses: tombol Log menampilkan baris terakhir proses itu
+proses: Start mengirim nama situs dan nama entri, lalu keadaan diperbarui
+Catatan: penolakan karena lebih dari 1 MB ditampilkan apa adanya
+Berkas: folder kosong dikatakan kosong
+Startup: layanan tidak dinyalakan dua kali dari UI saat autostart_on_launch menyala
+lebar: isi halaman berbatas, tidak melar mengikuti jendela
+lebar: panel memakai batas lebar yang sama dengan halaman
+tata letak 860x560: halaman tidak melebar melewati jendela
+tata letak 860x560: daftar situs tidak terpotong
+tata letak 860x560: tombol kanan atas masih di dalam jendela
+tata letak 860x560: layar galat dan baris alasannya muat di jendela
+Database: tombol Open in SQLsan hidup saat MariaDB menyala
+Database: Open in SQLsan mengirim host, port, user dan database
+backup: entri yang berkasnya hilang tidak ditawarkan untuk dipulihkan
+backup: sebab entri yang hilang tidak ditawarkan dikatakan di panel
+backup: entri yang berkasnya ada tetap bisa dipulihkan
+phpMyAdmin: tombol ada di panel Database dan tetap aktif
+phpMyAdmin: tombol memanggil open_phpmyadmin dan menyebut alamatnya
+phpMyAdmin: penolakan backend tampil apa adanya
+php_masalah: field yang belum dikirim backend tidak menampilkan apa pun
+php_masalah: null secara eksplisit juga tidak menampilkan apa pun
+php_masalah: halaman dengan situs bermasalah siap diperiksa
+php_masalah: lencana hanya di situs yang bermasalah
+php_masalah: lencana tidak menggeser tata letak baris situs
+php_masalah: panel detail menampilkan kalimatnya apa adanya
+php_masalah: baris peringatan tidak menutupi tombol atau kartu
+php_masalah: situs sehat di daftar yang sama tetap tanpa lencana
+layar galat: tombol pemulihan muncul saat backend mengizinkan
+layar galat: Try again dan Open data folder tetap ada di sebelahnya
+layar galat: izin pemulihan ditanyakan ke backend, bukan ditebak dari teks galat
+layar galat: tombol pemulihan memanggil start_with_defaults
+layar galat: backend yang menolak pemulihan tidak menampilkan tombolnya
+layar galat: galat izin tidak menawarkan pengaturan bawaan
+layar galat: kepala Services dan Stop all tidak tampil
+layar galat: kepala tabel situs tidak tampil
+layar galat: Search, Sync, dan New site tidak bisa dipakai
+layar galat: kotak Search yang nonaktif terlihat berbeda dari yang aktif
+pembaruan: versi sekarang di spanduk adalah versi aplikasi, versi barunya di atasnya
+detail situs: kartu HTTPS dimulai dengan masalahnya, bukan kata On
+layanan: keadaan bawaan memuat empat layanan terpasang dan baris ngrok yang belum terpasang
+layanan: yang tidak terpasang memakai penanda diam, bukan sakelar, dan keterangannya tidak diulang
+layanan: web server terpilih yang tidak terpasang punya baris dengan tombol pasang
+catatan: isi yang berbeda dari teks tersimpan ditandai Unsaved changes
+catatan: draf bertahan dan tetap bertanda sesudah panel dibangun ulang
+catatan: ketikan bertahan sesudah Close lalu situs dibuka lagi
+panel situs: remah Sites adalah tombol kembali, bukan teks mati
+layar galat: kartu galat selebar 720 px, bukan 560
+layar galat: kartu muat di 860x560 dan tombolnya terlihat tanpa menggulir
+keadaan normal: blok layanan tampil dan Search, Sync, New site aktif
+layar galat: sebab galat izin tetap terbaca di Details
+layar galat: perintah yang tidak ada di build lama tidak menampilkan tombol atau galat
+layar galat: Try again yang gagal lagi menampilkan alasannya
+layar galat: percobaan kedua benar-benar dijalankan dan layarnya berubah
+layar galat: tombol Try again bisa dipakai lagi setelah gagal
+layar galat: pemulihan yang ditolak backend menampilkan alasannya
+layar galat: pemulihan menyebut berkas state lama yang dipindahkan
+menu Stop: hasilnya tampil dengan kata kerja berhenti dan kegagalan sebagian disebut
+Database: tautan yang mati terlihat mati, bukan sama dengan yang hidup
+Quick app: selama berjalan banner menyebut Working dan sebabnya kalau lama
+Quick app: banner yang berjalan menyebut waktu berjalan yang bertambah
+Quick app: sesudah selesai ringkasannya menyebut folder dan catatan backend
+Quick app: banner gagal memuat alasannya, bukan menunjuk pesan yang sudah ditimpa
+banner hasil aksi tidak ditimpa catatan startup
+catatan startup tertunda tampil setelah banner aksi ditutup
+Database: hasil restore menyebut berkas cadangan pengaman beserta ukurannya
+Database: tanpa cadangan pengaman yang pasti, kalimatnya tidak menunjuk berkas
+Sites: ikon situs yang dijeda terlihat mati di ketiga tema
+kontrol mati tidak memakai kursor tangan
+Profiles: profil yang menyebut layanan tak didukung menyatakan itu dan Start-nya mati
+Profiles: nginx yang terpasang tidak dilaporkan tidak didukung
+Profiles: Switch menampilkan apa yang berhenti dan apa yang menyala sebelum dikirim
+Profiles: Switch now mengirim start_profile sekali
+Profiles: Delete mati untuk profil bawaan, dengan alasannya
+Profiles: editor menolak profil tanpa layanan sebelum Save
+Profiles: Save mengirim profil yang diedit ke backend
+Profiles: panel menyatakan Node.js dan Python tidak disediakan, beserta jalannya
+Database: sebelum backup, database dan tujuannya disebut
+Database: hasil backup menyebut nama berkas dan ukurannya
+Sites: catatan menyebut nama folder sebagai sebab dilewati, bukan index file
+Database: database bawaan belum dibuat tidak menawarkan backup
+Database: keterangan database yang belum dibuat sejalan dengan blok status
+Database: backup yang gagal menunjuk banner yang memang ada di bawahnya
+Preferences: pesan pilih port yang gagal menunjuk banner di bawah, bukan di atas
+composer: folder log yang tidak bisa dibuka menampilkan alasannya
+Stop all: layanan yang dihentikan disebut stopped, bukan started
+Start all: layanan yang dinyalakan disebut started
+service: keterangan dari backend tampil di bawah baris layanannya
+service: keterangan yang hanya mengulang keadaan tidak ditulis dua kali
+service: keterangan kosong tidak menampilkan apa pun
+menu: ada item Quit yang menjalankan aksi tutup jendela
+log: panel Log punya tombol Open logs folder yang membuka folder logs
+composer: catatan yang gagal ditulis tidak menunjuk berkas log
+database: galat backup tampil sebagai kalimat dari backend apa adanya
+database: jadwal otomatis menyebut MariaDB dan PostgreSQL
+penutup: seluruh pemeriksaan dijalankan sampai akhir
+Preferences: semua isian angka sama lebar
+layar galat: jalur buka menyatakan tidak ada yang berubah
+layar galat: tidak ada kalimat yang mendorong penghapusan berkas
+layar galat: jalur pemulihan menyebut nama berkas karantina
+layar galat: jalur pemulihan tidak mengaku tidak ada yang berubah
+spanduk Administrator tidak menutupi baris situs pada tiga ukuran
+detail situs: menyebut waktu pemeriksaan dan menyegarkan diri saat jendela fokus
+Catatan: penyegaran panel mempertahankan ketikan dan tidak membaca ulang berkasnya
+layanan: selama menyalakan, banner menyebut pekerjaannya lalu hilang sesudah selesai
+Database: manifest rusak menawarkan pemulihan paksa dan menyebut berkasnya
+Database: pemulihan paksa menyebut berkas dan database tujuan sebelum berjalan
+Preferences: select memakai lebar yang sama
+jendela: tepi pengubah ukuran tidak menutupi tombol minimize dan Close
+layar galat: kalimat karantina bertahan sesudah penyegaran yang gagal lagi
+detail situs: penyegaran menampilkan keadaan baru, bukan hanya cap waktu
+kartu salinan lain berjalan tetap utuh sesudah jendela kembali fokus
+penampil log menandai baris yang dipotong dan membiarkan baris lain apa adanya
+penampil log menolak berkas biner dengan pesan yang menyebut sebabnya
+pertama kali: panduan berdiri sebelum blok Services
+tata letak 860x560: panduan pertama kali muat tanpa menggulir
+tata letak 860x560: ketiga tombol panduan terlihat penuh di dalam jendela
+detail situs: kartu Port menyebut port dan berkas vhostnya
+layanan: chip port memakai port konfigurasi, bukan port pengaturan
+detail situs: port yang berbeda dari pengaturan ditandai jelas
+layanan: port yang tidak terbaca ditulis unknown beserta berkas yang dicoba
+detail situs: port yang tidak terbaca ditulis unknown, bukan angka pengaturan
+layanan: port PostgreSQL yang tidak terbaca ditulis unknown beserta berkasnya
+layanan: port PostgreSQL tampil sebagai chip dari konfigurasinya
+Database: PostgreSQL disebut dengan port konfigurasinya dan tombol SQLsan
+Database: tombol buat database contoh memanggil perintahnya
+komponen: daftar versi Node.js dibaca dari indeks vendor
+komponen: memilih versi mengisi kolom versi, bukan langsung memasang
+komponen: daftar versi Composer dibaca dari getcomposer.org
+komponen: versi preview Composer disebut preview dan checksum tidak perlu diketik
+komponen: daftar versi phpMyAdmin dibaca dari phpmyadmin.net
+komponen: memilih phpMyAdmin mengisi versi dan menyebut checksum diambil dari vendornya
+composer: versi terpasang disebut dari backend, bukan ditebak UI
+Database: tombol backup PostgreSQL ada dan mati saat database contohnya belum dibuat
+Database: tombol backup PostgreSQL meminta dump engine postgres
+Database: hasil backup PostgreSQL disebut dengan namanya
+Database: nama mesin ditulis sebagai PostgreSQL, bukan postgres huruf kecil
+Database: penjelasan pg_dump tetap ada sesudah backup berhasil
+Database: dump PostgreSQL ditawarkan untuk dipulihkan
+Preferences: Jump to berisi sebelas bagian
+detail situs: PHP punya pengalih versi dengan daftar dari backend
+detail situs: mengganti PHP memanggil set_site_php dengan versi yang dipilih
+detail situs: kepala kartu PHP memakai versi situs sesudah ganti
+detail situs: kepala kartu PHP berubah tanpa menunggu pembangunan ulang panel
+layar galat: snapshotfail menampilkan panel galat dengan pesan dan tombol
+Database: tombol Open in SQLsan menyebut mesinnya dan tidak kembar
+Database: tombol SQLsan MariaDB duduk di blok MariaDB
+Database: tombol SQLsan PostgreSQL duduk di blok PostgreSQL
+Database: tidak ada tombol SQLsan di luar blok databasenya
+panel: punya bayangan tegas sebagai peredup, bukan hanya ::backdrop
+Deploy: panel situs punya tombol Check for Linux dan Build package
+Deploy: Build package mati selama alamat hosting kosong
+Deploy: Build package hidup sesudah alamat hosting diisi
+Deploy: Check for Linux memanggil cek_linux dan menyebut jumlah berkas
+Deploy: temuan tampil dengan berkas, baris, dan ejaan disk
+Deploy: Build package mengirim alamat hosting dan menampilkan zip hasilnya
