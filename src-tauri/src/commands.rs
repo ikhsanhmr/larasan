@@ -952,6 +952,32 @@ pub async fn write_site_notes(
     state.with(|core| core.write_site_notes(&name, &text).map_err(error_text))
 }
 
+/// Cek Linux: rujukan berkas yang ejaannya berbeda dari nama di disk.
+///
+/// Tidak ada argumen keadaan di sini: yang dikirim balik hanya temuan, dan
+/// UI menampilkannya apa adanya.
+#[tauri::command]
+pub async fn cek_linux(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::cek_linux::LaporanCek, String> {
+    state.with(|core| core.cek_linux_situs(&name).map_err(error_text))
+}
+
+/// Paket hosting: zip berisi berkas situs dan dump yang sudah dirapikan.
+#[tauri::command]
+pub async fn paket_hosting(
+    name: String,
+    url_live: String,
+    sql: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<larasan_core::paket_hosting::Laporan, String> {
+    state.with(|core| {
+        core.paket_hosting_situs(&name, &url_live, sql.as_deref())
+            .map_err(error_text)
+    })
+}
+
 #[tauri::command]
 pub async fn open_sqlsan(
     host: String,

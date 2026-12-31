@@ -692,6 +692,48 @@
         { port: 3306, free: true, state: "free" },
         { port: 9000, free: false, state: "in-use" }
       ];
+      // Deploy: cek Linux dan paket hosting. `ceklinux=kosong` tidak menemukan
+      // apa pun, `paket=gagal` menolak alamat hosting.
+      if (cmd === "cek_linux") {
+        if (PARAMS.get("ceklinux") === "gagal") {
+          throw "Larasan could not read the site folder: Access is denied (os error 5)";
+        }
+        if (PARAMS.get("ceklinux") === "kosong") {
+          return { temuan: [], berkas_diperiksa: 4, dipotong: false };
+        }
+        return {
+          temuan: [
+            {
+              berkas: "app/Http/Controller.php",
+              baris: 14,
+              rujukan: "app/http/controller.php",
+              ejaan_disk: "App/Http/Controller.php",
+            },
+            {
+              berkas: "resources/views/home.blade.php",
+              baris: 3,
+              rujukan: "images/Logo.png",
+              ejaan_disk: "images/logo.png",
+            },
+          ],
+          berkas_diperiksa: 9,
+          dipotong: false,
+        };
+      }
+      if (cmd === "paket_hosting") {
+        if (PARAMS.get("paket") === "gagal") {
+          throw "the live address must start with http:// or https://";
+        }
+        return {
+          zip: "C:\\larasan\\data\\paket\\larasan-app-hosting-20261231-104307.zip",
+          berkas: 42,
+          byte_berkas: 1048576,
+          byte_zip: 524288,
+          dilewati: 3,
+          sql: args.sql !== null && args.sql !== undefined,
+          penggantian: 7,
+        };
+      }
       if (cmd === "list_site_files") {
         if (args.name !== "laravel-app") throw "there is no site named " + args.name;
         if (PARAMS.get("emptyfiles") === "1") return [];

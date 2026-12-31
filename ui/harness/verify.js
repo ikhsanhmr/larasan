@@ -2894,6 +2894,57 @@ const openPath = async (doc, labels) => {
     (notesAfterRefresh ? JSON.stringify(notesAfterRefresh.value) : "tidak ada kotak catatan") +
       " / baca " + String(bacaCatatan));
 
+  // Deploy: cek Linux dan paket hosting. Kartu ini hanya memanggil perintah
+  // dan menampilkan hasilnya, jadi yang diperiksa adalah panggilan yang
+  // dikirim dan teks yang muncul.
+  {
+    const cekTombol = [...document.querySelectorAll("#panel-body .site-deploy-actions .panel-btn")]
+      .find((b) => b.textContent === "Check for Linux");
+    const paketTombol = [...document.querySelectorAll("#panel-body .site-deploy-actions .panel-btn")]
+      .find((b) => b.textContent === "Build package");
+    const alamat = document.querySelector("#panel-body .site-deploy-input");
+    const statusDeploy = document.querySelector("#panel-body .site-deploy-status");
+    ok("Deploy: panel situs punya tombol Check for Linux dan Build package",
+      !!cekTombol && !!paketTombol && !!alamat && !!statusDeploy,
+      [cekTombol ? "cek" : "tanpa cek", paketTombol ? "paket" : "tanpa paket"].join(" / "));
+    ok("Deploy: Build package mati selama alamat hosting kosong",
+      !!paketTombol && paketTombol.disabled === true, paketTombol ? String(paketTombol.disabled) : "");
+    if (alamat) {
+      alamat.value = "https://toko.example.com";
+      alamat.dispatchEvent(new Event("input", { bubbles: true }));
+      await wait(150);
+    }
+    ok("Deploy: Build package hidup sesudah alamat hosting diisi",
+      !!paketTombol && paketTombol.disabled === false, paketTombol ? String(paketTombol.disabled) : "");
+    if (cekTombol) {
+      cekTombol.click();
+      await wait(450);
+    }
+    const cekPanggilan = window.__CALLS__.filter((c) => c.cmd === "cek_linux").pop();
+    const barisTemuan = [...document.querySelectorAll("#panel-body .site-deploy-list .site-file")];
+    ok("Deploy: Check for Linux memanggil cek_linux dan menyebut jumlah berkas",
+      !!cekPanggilan && cekPanggilan.args.name === "laravel-app" && !!statusDeploy &&
+        statusDeploy.textContent.includes("9 file(s)"),
+      (cekPanggilan ? cekPanggilan.args.name : "tidak ada panggilan") + " / " +
+        (statusDeploy ? statusDeploy.textContent : ""));
+    ok("Deploy: temuan tampil dengan berkas, baris, dan ejaan disk",
+      barisTemuan.length === 2 &&
+        barisTemuan[0].textContent.includes("app/Http/Controller.php:14") &&
+        barisTemuan[0].textContent.includes("app/http/controller.php -> App/Http/Controller.php"),
+      barisTemuan.map((r) => r.textContent).join(" | "));
+    if (paketTombol) {
+      paketTombol.click();
+      await wait(550);
+    }
+    const paketPanggilan = window.__CALLS__.filter((c) => c.cmd === "paket_hosting").pop();
+    ok("Deploy: Build package mengirim alamat hosting dan menampilkan zip hasilnya",
+      !!paketPanggilan && paketPanggilan.args.name === "laravel-app" &&
+        paketPanggilan.args.urlLive === "https://toko.example.com" &&
+        !!statusDeploy && statusDeploy.textContent.includes("larasan-app-hosting-"),
+      (paketPanggilan ? JSON.stringify(paketPanggilan.args) : "tidak ada panggilan") + " / " +
+        (statusDeploy ? statusDeploy.textContent : ""));
+  }
+
   // F3 diukur pada kontrak backend yang sebenarnya: baris hanya ada untuk
   // layanan yang punya program, jadi layanan yang tidak terpasang tidak punya
   // baris - bukan baris "not installed".

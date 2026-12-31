@@ -62,6 +62,20 @@ Ada satu syarat penting: **updater tidak bisa membaca rilis dari repo privat**. 
 
 Kunci penandatangan updater sudah dibuat untuk repo ini dengan generator resmi Tauri, tanpa kata sandi. Yang ada di repo hanya public key di `tauri.conf.json`; kunci privatnya disimpan sebagai secret GitHub `TAURI_SIGNING_PRIVATE_KEY`, tidak pernah di repo. Rinciannya di `docs/UPDATE.md`.
 
+## Deploy ke hosting
+
+Panel satu situs punya kartu **Deploy** dengan dua tombol.
+
+**Check for Linux** membaca rujukan berkas di dalam folder situs (`include`/`require` PHP, atribut `src` dan `href`, serta `url(...)` di CSS) lalu membandingkannya dengan ejaan sebenarnya di disk. Berkas yang ditulis `assets/Logo.png` padahal di disk bernama `assets/logo.png` berjalan di Windows dan 404 di hosting Linux. Hasilnya satu baris per temuan: berkas, nomor baris, rujukan, dan ejaan yang benar. Rujukan yang dibentuk dari variabel tidak dinilai, dan berkas yang memang tidak ada tidak dilaporkan: keduanya bukan soal huruf besar-kecil. Yang dibaca hanya berkas teks sampai 512 KB, tanpa mengikuti symlink, dan tanpa menyentuh service atau berkas hosts.
+
+**Build package** membuat satu zip di `data/paket/`:
+
+- isi folder situs di `files/`, tanpa `.env`, `.env.local`, `.git`, `node_modules`, dan catatan Larasan; `.env.example` tetap ikut
+- `database.sql` dari dump yang Anda sebutkan (path relatif di dalam folder situs), dengan `CREATE DATABASE`, `USE`, dan `DEFINER=` dibuang, collation khusus MySQL 8 diganti `utf8mb4_unicode_ci`, dan alamat lokal diganti alamat hosting, termasuk di dalam nilai serial WordPress yang panjangnya ikut dihitung ulang
+- `README-HOSTING.md` berisi langkah unggah dan apa saja yang tidak ikut
+
+Alamat lokal yang diganti diambil dari alamat situs di pengaturan, jadi tidak ada alamat yang perlu diketik ulang. Kalau folder situs lebih besar dari 512 MB, atau dump-nya lebih dari 256 MB, paketnya ditolak dengan alasan yang jelas: paket setengah jadi lebih berbahaya daripada tidak ada paket.
+
 ## Port yang dipakai program lain
 
 Kalau port 80, 443, atau 3306 sudah dipegang program lain, Larasan bisa memindahkannya sendiri. Buka **Preferences**, lalu klik **Choose other ports** di bawah kolom port. Larasan memeriksa port yang tercatat di pengaturan: port yang benar-benar dipakai program lain dipindahkan ke port bebas berikutnya, ditulis ke pengaturan dan konfigurasi service, lalu dilaporkan apa adanya, misalnya `HTTP port 80 was in use (PID 4242), so Larasan switched to 8889`. Port yang kosong tidak diubah. Catatannya tampil di baris status Preferences dan di banner, dan nilai port di form langsung ikut diperbarui tanpa menutup panel.

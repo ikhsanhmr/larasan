@@ -346,3 +346,9 @@ Database: tombol SQLsan MariaDB duduk di blok MariaDB
 Database: tombol SQLsan PostgreSQL duduk di blok PostgreSQL
 Database: tidak ada tombol SQLsan di luar blok databasenya
 panel: punya bayangan tegas sebagai peredup, bukan hanya ::backdrop
+Deploy: panel situs punya tombol Check for Linux dan Build package
+Deploy: Build package mati selama alamat hosting kosong
+Deploy: Build package hidup sesudah alamat hosting diisi
+Deploy: Check for Linux memanggil cek_linux dan menyebut jumlah berkas
+Deploy: temuan tampil dengan berkas, baris, dan ejaan disk
+Deploy: Build package mengirim alamat hosting dan menampilkan zip hasilnya

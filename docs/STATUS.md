@@ -36,6 +36,8 @@ Seluruh logika ada di crate `larasan-core` dan dites dengan `cargo test -p laras
 | `ssl`, `ngrok`, `quicksite`, `profiles` | rencana perintah, validasi, penyimpanan token |
 | `secret` | kata sandi 32 byte dari CSPRNG, berkas rahasia berizin 600, tanpa berkas sementara tertinggal |
 | `dbinit` | SQL user/database awal MariaDB, penanda selesai yang dibuktikan dengan koneksi, kata sandi root MariaDB acak, galat yang menyebut klien yang hilang |
+| `cek_linux` | rujukan `include`/`require` (termasuk bentuk `__DIR__ . '/x'`), `src`/`href`, dan `url(...)` dibandingkan dengan ejaan di disk; ejaan yang sama tidak dilaporkan, berkas yang tidak ada tidak dilaporkan, alamat web dan rujukan dinamis dilewati, symlink tidak diikuti, `node_modules` dan `.git` dilewati, batas temuan menandai hasil dipotong |
+| `paket_hosting` | isi zip dan `README-HOSTING.md`, `.env`/`.env.local`/`.git`/`node_modules`/catatan Larasan tidak ikut, `.env.example` ikut, dump dirapikan (`CREATE DATABASE`, `USE`, `DEFINER=`, collation MySQL 8), alamat lokal diganti termasuk panjang nilai serial, symlink ke luar tidak ikut, folder kosong dan dump terlalu besar ditolak |
 | `cleanup` | pembersihan sisa PostgreSQL: hanya `data/postgres` dan `data/secrets/postgres-*.txt`, menolak path di luar folder data, tidak mengikuti symlink, nama yang hanya mirip tidak disentuh, otomatis sekali saat aplikasi dibuka |
 
 ## Sudah ditulis, belum bisa diuji di sini
@@ -51,6 +53,7 @@ Ini kode yang hanya berjalan di Windows, atau butuh aplikasi pihak ketiga yang t
 | PHP FastCGI (`php-cgi.exe -b`) | sama | pasang PHP, buka file `.php` |
 | MariaDB (`mysqld --defaults-file`) | sama | pasang MariaDB, Start All, cek port 3306 |
 | `mysqldump` | butuh database yang benar-benar jalan | tombol Backup |
+| Kartu Deploy (Check for Linux, Build package) | perintah Tauri-nya hanya bisa dikompilasi di Windows; lapisan Tauri tidak bisa dibangun di mesin Linux, dan kartunya belum pernah diklik di aplikasi yang berjalan | buka panel satu situs, isi alamat hosting, klik Check for Linux lalu Build package, dan lihat zip di `data/paket/` |
 | mkcert | binary tidak ada | tombol SSL di situs |
 | ngrok | binary + akun ngrok | isi authtoken, Start |
 | Laravel lewat Quick App | butuh Composer dan internet | Quick App |

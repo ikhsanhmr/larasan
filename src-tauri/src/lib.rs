@@ -268,6 +268,8 @@ pub fn run() -> Result<(), String> {
             commands::list_site_files,
             commands::read_site_notes,
             commands::write_site_notes,
+            commands::cek_linux,
+            commands::paket_hosting,
             commands::window_action,
             commands::window_state,
             commands::open_url,

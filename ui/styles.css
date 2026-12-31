@@ -1584,3 +1584,35 @@ body.konflik-instance .services-block #service-list { display: none !important; 
 .migrasi-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .settings-warning-text { margin: 0 0 8px; }
 .keadaan-aksi-kecil { display: flex; gap: var(--sp-3, 6px); flex-wrap: wrap; margin: var(--sp-3, 6px) 0; }
+
+/* Kartu Deploy di panel situs: dua kolom isian, dua tombol, satu baris status,
+   dan daftar temuan selebar kartu. */
+.site-deploy-input {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--control-border);
+  background: var(--input-bg);
+  color: inherit;
+  font: inherit;
+}
+
+.site-deploy-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.site-deploy-status {
+  margin-top: 8px;
+  word-break: break-all;
+}
+
+.site-deploy-list .site-file {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.site-deploy-list .site-file.is-warning .site-file-size {
+  color: var(--warn-fg);
+}

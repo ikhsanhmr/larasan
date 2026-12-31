@@ -255,6 +255,32 @@ type SiteFileEntry = {
   modified_at: number;
 };
 
+// Cek Linux: rujukan berkas yang ejaannya berbeda dari nama di disk. Satu
+// baris per rujukan, dengan berkas dan nomor barisnya.
+type CekLinuxTemuan = {
+  berkas: string;
+  baris: number;
+  rujukan: string;
+  ejaan_disk: string;
+};
+
+type CekLinuxLaporan = {
+  temuan: CekLinuxTemuan[];
+  berkas_diperiksa: number;
+  dipotong: boolean;
+};
+
+// Paket hosting: zip yang sudah ditulis backend, beserta angkanya.
+type PaketHostingLaporan = {
+  zip: string;
+  berkas: number;
+  byte_berkas: number;
+  byte_zip: number;
+  dilewati: number;
+  sql: boolean;
+  penggantian: number;
+};
+
 // Hasil restore_database: database yang dipulihkan dan berkas cadangan pengaman
 // isi lama (null kalau engine tidak menulisnya).
 type RestoreReport = {
@@ -3997,6 +4023,123 @@ function openSiteDetail(name: string): void {
 
     columns.append(filesBox, notesBox);
     body.appendChild(columns);
+
+    // Deploy: apa yang akan rusak di hosting Linux, lalu satu zip untuk
+    // diunggah. Semua keputusan berkas ada di backend (berkas mana yang tidak
+    // ikut, batas ukuran, symlink); kartu ini hanya memanggil dan menampilkan
+    // hasilnya apa adanya.
+    const deployBox = document.createElement("section");
+    deployBox.className = "site-card site-detail-card";
+    const deployLabel = document.createElement("p");
+    deployLabel.className = "site-card-label";
+    deployLabel.textContent = "Deploy";
+    const deployHint = document.createElement("p");
+    deployHint.className = "site-card-hint";
+    deployHint.textContent =
+      "Check what breaks on a Linux host, then build a zip with the site files and a cleaned database dump.";
+    const liveInput = document.createElement("input");
+    liveInput.className = "site-deploy-input";
+    liveInput.type = "text";
+    liveInput.placeholder = "https://example.com";
+    liveInput.setAttribute("aria-label", "Live address");
+    const sqlInput = document.createElement("input");
+    sqlInput.className = "site-deploy-input";
+    sqlInput.type = "text";
+    sqlInput.placeholder = "Database dump inside the site folder (optional)";
+    sqlInput.setAttribute("aria-label", "Database dump");
+    const deployActions = document.createElement("div");
+    deployActions.className = "site-deploy-actions";
+    const cekButton = document.createElement("button");
+    cekButton.className = "link-btn panel-btn";
+    cekButton.textContent = "Check for Linux";
+    const paketButton = document.createElement("button");
+    paketButton.className = "link-btn panel-btn";
+    paketButton.textContent = "Build package";
+    // Tanpa alamat hosting paket tidak bisa dibuat: alamat itu yang mengganti
+    // alamat lokal di dump, jadi tombolnya mati sampai kolomnya diisi.
+    paketButton.disabled = true;
+    const deployStatus = document.createElement("p");
+    deployStatus.className = "site-card-hint site-deploy-status";
+    deployStatus.textContent = "";
+    const deployList = document.createElement("div");
+    deployList.className = "site-files site-deploy-list";
+    deployActions.append(cekButton, paketButton);
+    deployBox.append(
+      deployLabel,
+      deployHint,
+      liveInput,
+      sqlInput,
+      deployActions,
+      deployStatus,
+      deployList,
+    );
+    body.appendChild(deployBox);
+
+    liveInput.addEventListener("input", () => {
+      paketButton.disabled = liveInput.value.trim() === "";
+    });
+
+    cekButton.addEventListener("click", () => {
+      void (async () => {
+        cekButton.disabled = true;
+        deployStatus.textContent = "Checking the file references...";
+        deployList.innerHTML = "";
+        try {
+          const laporan = await call<CekLinuxLaporan>("cek_linux", { name: site.name });
+          const temuan = Array.isArray(laporan?.temuan) ? laporan.temuan : [];
+          const diperiksa = laporan?.berkas_diperiksa ?? 0;
+          deployStatus.textContent =
+            temuan.length === 0
+              ? `No case mismatch in ${diperiksa} file(s).`
+              : `${temuan.length} reference(s) do not match the case on disk in ${diperiksa} file(s).`;
+          for (const temuanSatu of temuan) {
+            const row = document.createElement("div");
+            row.className = "site-file is-warning";
+            const where = document.createElement("span");
+            where.className = "site-file-name";
+            where.textContent = `${temuanSatu.berkas}:${temuanSatu.baris}`;
+            const detail = document.createElement("span");
+            detail.className = "site-file-size";
+            detail.textContent = `${temuanSatu.rujukan} -> ${temuanSatu.ejaan_disk}`;
+            row.append(where, detail);
+            deployList.appendChild(row);
+          }
+        } catch {
+          // call() sudah menampilkan pesan backend di banner.
+          deployStatus.textContent = "The check could not run.";
+        } finally {
+          cekButton.disabled = false;
+        }
+      })();
+    });
+
+    paketButton.addEventListener("click", () => {
+      void (async () => {
+        paketButton.disabled = true;
+        deployStatus.textContent = "Building the package...";
+        const sql = sqlInput.value.trim();
+        try {
+          const laporan = await call<PaketHostingLaporan>("paket_hosting", {
+            name: site.name,
+            urlLive: liveInput.value.trim(),
+            sql: sql === "" ? null : sql,
+          });
+          const bagian = [`${laporan.berkas} file(s)`];
+          if (laporan.dilewati > 0) {
+            bagian.push(`${laporan.dilewati} left out`);
+          }
+          if (laporan.sql) {
+            bagian.push(`database.sql, ${laporan.penggantian} address(es) replaced`);
+          }
+          deployStatus.textContent = `${bagian.join(", ")}: ${laporan.zip}`;
+          banner(`Hosting package built: ${laporan.zip}`, "success");
+        } catch {
+          deployStatus.textContent = "The package could not be built.";
+        } finally {
+          paketButton.disabled = liveInput.value.trim() === "";
+        }
+      })();
+    });
 
     // Proses dari Procfile situs ini. Situs tanpa Procfile tidak mendapat
     // bagian ini sama sekali, bukan bagian kosong.

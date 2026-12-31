@@ -3664,6 +3664,74 @@ impl Larasan {
         crate::sitefiles::tulis_catatan(&self.layout, name, teks)
     }
 
+    /// Cek Linux: rujukan berkas di folder situs yang ejaannya berbeda dari
+    /// nama di disk.
+    ///
+    /// Hanya membaca berkas. Tidak ada service, port, atau berkas hosts yang
+    /// disentuh, jadi cek ini aman dijalankan sambil semua service menyala.
+    pub fn cek_linux_situs(&self, name: &str) -> Result<crate::cek_linux::LaporanCek> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        crate::cek_linux::cek(&root)
+    }
+
+    /// Paket hosting satu situs: zip berisi berkas situs dan dump yang sudah
+    /// dirapikan untuk hosting Linux.
+    ///
+    /// Paket ditulis ke `data/paket`, bukan ke folder situs: folder situs
+    /// disajikan web server, dan zip yang bisa diunduh siapa pun bukan cara
+    /// mengirim paket ke pemiliknya sendiri. Alamat lokal yang diganti diambil
+    /// dari alamat situs di pengaturan, jadi pengguna tidak perlu menulisnya
+    /// lagi dan tidak ada alamat yang salah ketik.
+    ///
+    /// `sql` boleh berupa path relatif terhadap folder situs, karena berkas
+    /// dump biasanya diletakkan di samping proyeknya.
+    pub fn paket_hosting_situs(
+        &self,
+        name: &str,
+        url_live: &str,
+        sql: Option<&str>,
+    ) -> Result<crate::paket_hosting::Laporan> {
+        let root = crate::sitefiles::root_situs(&self.layout.www(), name)?;
+        let url_live = crate::paket_hosting::rapikan_url_live(url_live)?;
+        let mut url_lokal = vec![vhost::site_url_with_port(
+            name,
+            &self.state.settings.tld,
+            false,
+            self.state.settings.http_port,
+        )];
+        if self.state.site_state(name).tls {
+            url_lokal.push(vhost::site_url_with_port(
+                name,
+                &self.state.settings.tld,
+                true,
+                self.state.settings.https_port,
+            ));
+        }
+        let sql_path = match sql.map(str::trim).filter(|teks| !teks.is_empty()) {
+            Some(teks) => {
+                let path = PathBuf::from(teks);
+                Some(if path.is_absolute() {
+                    path
+                } else {
+                    root.join(path)
+                })
+            }
+            None => None,
+        };
+        let folder = self.layout.data().join("paket");
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|delta| delta.as_secs())
+            .unwrap_or(0);
+        let keluar = folder.join(crate::paket_hosting::nama_paket(name, epoch));
+        let opsi = crate::paket_hosting::Opsi {
+            url_lokal,
+            url_live,
+            sql: sql_path,
+        };
+        crate::paket_hosting::buat(&root, &keluar, &opsi)
+    }
+
     pub fn sites(&self) -> Result<Vec<SiteView>> {
         let discovery = vhost::discover_sites(&self.layout.www())?;
         let mut daftar = discovery.sites;
